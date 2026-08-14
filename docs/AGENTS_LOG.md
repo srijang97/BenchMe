@@ -41,6 +41,51 @@ model-independent.
 
 ## Session register
 
+### claude-code agent 2 — 2026-08-14 (review + handoff)
+- **Model / surface**: `claude-opus-5` via Claude Code
+- **Scope**: Review the team's execution of the adjudication plan and the v2-era
+  sweep as lead researcher; write a handoff for continuation on Codex.
+- **Artifacts produced**: `docs/CLAUDE_AGENT_2_HANDOFF.md` — project state plus
+  the working methodology, each rule paired with the incident that produced it.
+- **Review verdict**: strong execution. **402 validated capsules, all 402
+  `anchored=True`.** `_measure` 370→172 lines and 19→5 status assignments; 164
+  tests; apparatus 47.6%→8.2%, under the tripwire; 21/21 on predictions
+  committed before the run.
+- **The team overrode a decision of mine, correctly.** I said table the
+  environment work. They found pydantic used `pdm.lock` through 2024Q3, so the
+  uv-only builder was falling back to unpinned fresh resolution and stamping it
+  as an environment. Their locked-profile abstraction fails closed instead, and
+  **240 of 402 capsules (60%) exist because of it**.
+- **Defects found**:
+  - `import_block_kind` labels 29 of 30 cases `other`. **My defect** — it assumes
+    `"ExcName: message"` where pytest emits `"ImportError while importing test
+    module '<path>'"`. I skipped the measure-first habit on the one function
+    that felt obvious.
+  - The team's own prediction caught it (`missing_symbol` predicted, `other`
+    actual) and recorded it as a HIT with the miss in a Notes column. The
+    mechanism worked; the finding got softened.
+  - 44 unresolved `error` records, 27 of them retryable infrastructure.
+  - `select_pdm_rerun_queue` sits in `compare_rerun.py` after `if __name__ ==
+    "__main__"`, with a bottom-of-file import.
+- **The number to be careful with**: 79.4% conversion is against *adjudicated*.
+  Against the denominator the published 2.2% uses — all commits in range — it is
+  **14.18%**, a 6.4× gap explained by pydantic being selected as the
+  highest-yield repo of 18.
+- **Open questions left**:
+  - **No oracle-strength control has ever run** — no mutation testing, no
+    alternate implementation, no near-miss probe. 402 capsules, zero evidence any
+    oracle rejects a wrong patch, against a recorded 77% wrong-patch admission
+    rate for SWE-bench Verified. Largest risk in the project.
+  - 63% single-test oracles; one capsule has 115 fail-to-pass tests. A
+    capsule-size policy is needed before the experiment set is chosen.
+  - `rejected:unstable` is 0 across 402 and zero partial reproductions. Consistent
+    with the screener's measured 0.0 flake rate, so probably genuine — but the
+    determinism check has **never fired negatively**. Unproven, not proven.
+  - **Statement provenance is still undecided** and blocks stage 3 entirely.
+- **Cost / effort**: one review session, no subagents.
+
+---
+
 ### claude-code agent 2 — 2026-08-12
 - **Model / surface**: `claude-opus-5` via Claude Code, with subagents on `claude-opus-5` and
   `claude-sonnet-5`. Council seats on seven models across five labs (see below).
@@ -290,6 +335,11 @@ Round 1 ruled on the oracle contract; round 2 revised round 1 on evidence from r
 | `miner/` | claude-code agent 2 | Stages 0–2. `outcomes.py` is the pure core; `reporter_plugin.py` runs *inside* the container and is never imported by the miner |
 | `miner/out/REPORT.md` | claude-code agent 2 | Funnel, oracle composition by failure label, apparatus tripwire |
 | `docs/miner/2025Q3-rerun.md` | claude-code agent 2 | Known-answer regression: 1 → 7 validated, and an honest account of which predictions failed |
+| `docs/CLAUDE_AGENT_2_HANDOFF.md` | claude-code agent 2 | **Read after this log.** Project state and, more importantly, the working methodology — each rule with the incident that produced it |
+| `docs/superpowers/specs/2026-08-12-miner-adjudication-and-sweep-design.md` | claude-code agent 2 | Adjudicator split, the verdict table, `not_minable:*`, and §5.4's deferred near-miss probe |
+| `docs/superpowers/specs/2026-08-13-locked-environment-profiles-design.md` | founder's team | Lockfile-native environment profiles. Unlocked 240 of 402 capsules (2023Q3–2024Q3 use `pdm.lock`) |
+| `miner/adjudicate.py` | claude-code agent 2 + team | **The verdict table.** Pure, no I/O, guard-tested against imports that would make it untestable |
+| `docs/miner/2026-08-12-sweep-predictions.md` | founder's team | Predictions committed before the run; 21/21 on status |
 
 ---
 
