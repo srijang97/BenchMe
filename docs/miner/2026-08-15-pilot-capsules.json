@@ -1,0 +1,492 @@
+{
+  "header": {
+    "selection_rule": "Stratified on oracle size (1 test -> 19, 2-5 -> 8, 6+ -> 3), spread across quarter and dominant failure label, sorted by sha",
+    "corpus_counts": {
+      "1_test": 252,
+      "2-5_tests": 112,
+      "6+_tests": 38,
+      "total": 402
+    },
+    "bucket_quotas": {
+      "1_test": 19,
+      "2-5_tests": 8,
+      "6+_tests": 3,
+      "total": 30
+    },
+    "generated_at": "2026-08-15T01:01:37.041133+00:00"
+  },
+  "capsules": [
+    {
+      "sha": "02f963cc91e4363c3ebaaa2754c2af3c46999368",
+      "parent": "f468466f6b401b4edea2a9be09dde7c436867b36",
+      "quarter": "2023Q3",
+      "f2p": [
+        "tests/test_types.py::test_enum_fails_error_msg"
+      ],
+      "oracle_size": 1,
+      "bucket": "1_test",
+      "dominant_failure_label": "assertion",
+      "source_files": [
+        "pydantic/_internal/_std_types_schema.py"
+      ]
+    },
+    {
+      "sha": "0ca1cf2649fc2f0d7fa795a65d9c84aef62ef462",
+      "parent": "419398d1dd9f3c0babdcfde1d52c249266f59ef0",
+      "quarter": "2023Q4",
+      "f2p": [
+        "tests/test_dataclasses.py::test_inherited_dataclass_signature"
+      ],
+      "oracle_size": 1,
+      "bucket": "1_test",
+      "dominant_failure_label": "assertion",
+      "source_files": [
+        "pydantic/_internal/_dataclasses.py",
+        "pydantic/_internal/_generate_schema.py",
+        "pydantic/_internal/_model_construction.py"
+      ]
+    },
+    {
+      "sha": "09d2036f872e5ab2a8df229c6315311d2ec454b9",
+      "parent": "f22c8b077b4f1c6d4f7a3cfc5f3ec08a457dfb40",
+      "quarter": "2024Q1",
+      "f2p": [
+        "tests/test_main.py::test_shadow_attribute_warn_for_redefined_fields"
+      ],
+      "oracle_size": 1,
+      "bucket": "1_test",
+      "dominant_failure_label": "assertion",
+      "source_files": [
+        "pydantic/_internal/_fields.py"
+      ]
+    },
+    {
+      "sha": "2241983a84a508e1e88411399ef7a6113b5c65bc",
+      "parent": "6aab43e47e32f667319aaf63c6345a6525ba2e09",
+      "quarter": "2024Q2",
+      "f2p": [
+        "tests/test_root_model.py::test_model_with_field_description"
+      ],
+      "oracle_size": 1,
+      "bucket": "1_test",
+      "dominant_failure_label": "assertion",
+      "source_files": [
+        "pydantic/_internal/_generate_schema.py"
+      ]
+    },
+    {
+      "sha": "0061aabcfd6a521d9801282af88e5b2f146b2780",
+      "parent": "cb8d3002ab6febd3f2d579acf46006cbb4f6fcfe",
+      "quarter": "2024Q3",
+      "f2p": [
+        "tests/test_annotated.py::test_predicate_success_python"
+      ],
+      "oracle_size": 1,
+      "bucket": "1_test",
+      "dominant_failure_label": "assertion",
+      "source_files": [
+        "pydantic/_internal/_known_annotated_metadata.py"
+      ]
+    },
+    {
+      "sha": "050972eb42e0d42fa5a7cf0da8cd480506e2af3e",
+      "parent": "eb4110e4b1eff77cb3ea7ed487baa045d4b05890",
+      "quarter": "2024Q4",
+      "f2p": [
+        "tests/test_types.py::test_ser_ip_python_and_json"
+      ],
+      "oracle_size": 1,
+      "bucket": "1_test",
+      "dominant_failure_label": "assertion",
+      "source_files": [
+        "pydantic/_internal/_generate_schema.py",
+        "pydantic/_internal/_validators.py"
+      ]
+    },
+    {
+      "sha": "1c698d7a6e3159070884bb8ba1a14ef7476e8194",
+      "parent": "8311d1ac6d23e82e96045c933f4d67ef2b2b5693",
+      "quarter": "2025Q1",
+      "f2p": [
+        "tests/test_config.py::test_invalid_extra"
+      ],
+      "oracle_size": 1,
+      "bucket": "1_test",
+      "dominant_failure_label": "assertion",
+      "source_files": [
+        "pydantic/_internal/_core_utils.py"
+      ]
+    },
+    {
+      "sha": "0d33ece12cd7c03af997c2ecde6dd7718d1bd044",
+      "parent": "477e67c06c468d3f88f003ad2af76c5c93ab1b1a",
+      "quarter": "2025Q2",
+      "f2p": [
+        "tests/test_dataclasses.py::test_override_default_stdlib_dataclass"
+      ],
+      "oracle_size": 1,
+      "bucket": "1_test",
+      "dominant_failure_label": "assertion",
+      "source_files": [
+        "pydantic/_internal/_dataclasses.py",
+        "pydantic/dataclasses.py",
+        "pydantic/json_schema.py"
+      ]
+    },
+    {
+      "sha": "9c5eb6e59e3fe3b4f553929c62cd9f578cefc4de",
+      "parent": "be5ca62e8909465349ad1cda7232043866fbac4b",
+      "quarter": "2025Q3",
+      "f2p": [
+        "tests/test_fields.py::test_computed_field_raises_correct_attribute_error"
+      ],
+      "oracle_size": 1,
+      "bucket": "1_test",
+      "dominant_failure_label": "assertion",
+      "source_files": [
+        "pydantic/main.py"
+      ]
+    },
+    {
+      "sha": "05b973b30671795c19ee30ad90617186340b1ab8",
+      "parent": "d83910ef4b89a4f78c5887679f792626a66caacb",
+      "quarter": "2025Q4",
+      "f2p": [
+        "tests/test_json.py::test_json_ensure_ascii"
+      ],
+      "oracle_size": 1,
+      "bucket": "1_test",
+      "dominant_failure_label": "assertion",
+      "source_files": [
+        "pydantic/type_adapter.py"
+      ]
+    },
+    {
+      "sha": "0b7b855b5ef468c2d0f7928df7fe37f732ff18e7",
+      "parent": "fc68422064fefb4414eb6c391b78595dddd67ac2",
+      "quarter": "2026Q1",
+      "f2p": [
+        "tests/test_edge_cases.py::test_model_fields_set_includes_extra_after_assignment"
+      ],
+      "oracle_size": 1,
+      "bucket": "1_test",
+      "dominant_failure_label": "assertion",
+      "source_files": [
+        "pydantic/main.py"
+      ]
+    },
+    {
+      "sha": "b1bf19445d8ac144a7a0e82674d2d87eebab6c18",
+      "parent": "17a35e371bdff348c0690651d324c91fc7c9ff9e",
+      "quarter": "2026Q2",
+      "f2p": [
+        "tests/test_main.py::test_extra_equality_runtime_override"
+      ],
+      "oracle_size": 1,
+      "bucket": "1_test",
+      "dominant_failure_label": "assertion",
+      "source_files": [
+        "pydantic/main.py"
+      ]
+    },
+    {
+      "sha": "05bc5da8b40540eee8491ec5e81622b36f7db12f",
+      "parent": "a187a65467a588ccc00761d80f325b45381ca819",
+      "quarter": "2026Q3",
+      "f2p": [
+        "tests/test_edge_cases.py::test_safe_get_annotations_from_dict"
+      ],
+      "oracle_size": 1,
+      "bucket": "1_test",
+      "dominant_failure_label": "assertion",
+      "source_files": [
+        "pydantic/_internal/_typing_extra.py"
+      ]
+    },
+    {
+      "sha": "38bc2da1a68a71c9f36c61c000bb95ebc77764ef",
+      "parent": "734d3f9362a9b5751a0c536ac6a5ae96a0a8da34",
+      "quarter": "2023Q3",
+      "f2p": [
+        "tests/test_edge_cases.py::test_recursive_walk_fails_on_double_diamond_composition"
+      ],
+      "oracle_size": 1,
+      "bucket": "1_test",
+      "dominant_failure_label": "exception:KeyError",
+      "source_files": [
+        "pydantic/_internal/_core_utils.py",
+        "pydantic/_internal/_generate_schema.py"
+      ]
+    },
+    {
+      "sha": "8ff235ae86344b4963444466785d97a3e6cb8108",
+      "parent": "082ea6c92f5a3be1abd5d0bdc01cdabe85d7ac72",
+      "quarter": "2023Q4",
+      "f2p": [
+        "tests/test_types.py::test_secretstr[True]"
+      ],
+      "oracle_size": 1,
+      "bucket": "1_test",
+      "dominant_failure_label": "exception:NotImplementedError",
+      "source_files": [
+        "pydantic/types.py"
+      ]
+    },
+    {
+      "sha": "57922bac42e3b485d858fc6cb80361057b3ec6d9",
+      "parent": "3810c7b5c88a56c0aced7faa4bcce5159970e351",
+      "quarter": "2024Q1",
+      "f2p": [
+        "tests/test_create_model.py::test_type_field_in_the_same_module"
+      ],
+      "oracle_size": 1,
+      "bucket": "1_test",
+      "dominant_failure_label": "exception:KeyError",
+      "source_files": [
+        "pydantic/_internal/_model_construction.py"
+      ]
+    },
+    {
+      "sha": "131cfa73aa6ea1c9a6b973fd01f94d29b832475b",
+      "parent": "cff0f37339c09deabea1d139c0ca6b86b048d51c",
+      "quarter": "2024Q2",
+      "f2p": [
+        "tests/test_json_schema.py::test_importstring_json_schema"
+      ],
+      "oracle_size": 1,
+      "bucket": "1_test",
+      "dominant_failure_label": "exception:PydanticInvalidForJsonSchema",
+      "source_files": [
+        "pydantic/types.py"
+      ]
+    },
+    {
+      "sha": "2f4723f64b8e034fcc9c35eb756c8b4c724e3408",
+      "parent": "2e38ec444b4db0a3da5498fe6c39c4e58d7af142",
+      "quarter": "2024Q3",
+      "f2p": [
+        "tests/test_json_schema.py::test_arbitrary_ref_in_json_schema"
+      ],
+      "oracle_size": 1,
+      "bucket": "1_test",
+      "dominant_failure_label": "exception:KeyError",
+      "source_files": [
+        "pydantic/json_schema.py"
+      ]
+    },
+    {
+      "sha": "47ba4a5d196973e88d60bdb5f9e4cd117ee39e87",
+      "parent": "26379711fda08d1c455fbf28df663dd77f68dac1",
+      "quarter": "2024Q4",
+      "f2p": [
+        "tests/test_json_schema.py::test_json_schema_input_type_with_refs[validator0]"
+      ],
+      "oracle_size": 1,
+      "bucket": "1_test",
+      "dominant_failure_label": "exception:KeyError",
+      "source_files": [
+        "pydantic/_internal/_core_metadata.py",
+        "pydantic/_internal/_core_utils.py",
+        "pydantic/functional_validators.py",
+        "pydantic/json_schema.py"
+      ]
+    },
+    {
+      "sha": "095ff12cb95ab7bcb8b0221d58ac65918d789c1d",
+      "parent": "1f59075c69e7172f8019b0cf621f0d9fde406307",
+      "quarter": "2023Q3",
+      "f2p": [
+        "tests/test_generics.py::test_mix_default_and_constraints",
+        "tests/test_generics.py::test_serialize_unsubstituted_typevars_bound[default]"
+      ],
+      "oracle_size": 2,
+      "bucket": "2-5_tests",
+      "dominant_failure_label": "assertion",
+      "source_files": [
+        "pydantic/_internal/_generate_schema.py"
+      ]
+    },
+    {
+      "sha": "24272b4f856829dc10660d3f9e1f4607246afa84",
+      "parent": "7f4cfe552b83f8cdef7bd072e5918fd08e4400d2",
+      "quarter": "2023Q4",
+      "f2p": [
+        "tests/test_types.py::test_infinite_float_json_serialization[constants--inf--Infinity--inf]",
+        "tests/test_types.py::test_infinite_float_json_serialization[constants-inf-Infinity-inf]",
+        "tests/test_types.py::test_infinite_float_json_serialization[constants-nan-NaN-IsFloatNan]"
+      ],
+      "oracle_size": 3,
+      "bucket": "2-5_tests",
+      "dominant_failure_label": "assertion",
+      "source_files": [
+        "pydantic/_internal/_config.py",
+        "pydantic/config.py"
+      ]
+    },
+    {
+      "sha": "332eac4beb9f620fe8b13dc1aa59ef59ac5c67ae",
+      "parent": "4541142df5e0b007bdac976aaca7b2f6007d67e0",
+      "quarter": "2024Q1",
+      "f2p": [
+        "tests/test_fields.py::test_model_field_default_info",
+        "tests/test_forward_ref.py::test_forward_ref_auto_update_no_model",
+        "tests/test_forward_ref.py::test_self_forward_ref_collection"
+      ],
+      "oracle_size": 3,
+      "bucket": "2-5_tests",
+      "dominant_failure_label": "assertion",
+      "source_files": [
+        "pydantic/fields.py"
+      ]
+    },
+    {
+      "sha": "00b4b4fe9548cdf9195f5909d922b1de8f59850f",
+      "parent": "fc0cb917c9462466661ed5402179ce4687abbb8d",
+      "quarter": "2024Q2",
+      "f2p": [
+        "tests/test_json_schema.py::test_literal_types",
+        "tests/test_types.py::test_none_literal"
+      ],
+      "oracle_size": 2,
+      "bucket": "2-5_tests",
+      "dominant_failure_label": "assertion",
+      "source_files": [
+        "pydantic/json_schema.py"
+      ]
+    },
+    {
+      "sha": "061e62ca0900a6d7c09d280792f6532192c06921",
+      "parent": "2fd2e7863294e32bafba87f71787a1fe7dabdbe6",
+      "quarter": "2024Q3",
+      "f2p": [
+        "tests/test_json_schema.py::test_literal_schema",
+        "tests/test_json_schema.py::test_literal_types"
+      ],
+      "oracle_size": 2,
+      "bucket": "2-5_tests",
+      "dominant_failure_label": "assertion",
+      "source_files": [
+        "pydantic/json_schema.py"
+      ]
+    },
+    {
+      "sha": "2e454031dd0d777d2565188555cc9140989f3343",
+      "parent": "372d4e2f51f348bcb6b4f00966872e8efe9e4d13",
+      "quarter": "2024Q4",
+      "f2p": [
+        "tests/test_type_adapter.py::test_ta_repr[List-List[int]]",
+        "tests/test_type_adapter.py::test_ta_repr[SimpleDataclass-SimpleDataclass]",
+        "tests/test_type_adapter.py::test_ta_repr[int-int]"
+      ],
+      "oracle_size": 3,
+      "bucket": "2-5_tests",
+      "dominant_failure_label": "assertion",
+      "source_files": [
+        "pydantic/type_adapter.py"
+      ]
+    },
+    {
+      "sha": "1dcddac2c5e1ac2361fc897f804f44338a1d8067",
+      "parent": "024fdae2b55bd41866418586d48009956cfa9e1b",
+      "quarter": "2025Q1",
+      "f2p": [
+        "tests/test_type_alias_type.py::test_type_alias_type_with_metadata",
+        "tests/test_type_alias_type.py::test_type_alias_type_with_serialization"
+      ],
+      "oracle_size": 2,
+      "bucket": "2-5_tests",
+      "dominant_failure_label": "assertion",
+      "source_files": [
+        "pydantic/_internal/_generate_schema.py"
+      ]
+    },
+    {
+      "sha": "625dd4284b266c17f0b70d282f237dd3ee7ec9f2",
+      "parent": "72a76efff8e98d0b616394a4444306dabd755d7b",
+      "quarter": "2025Q2",
+      "f2p": [
+        "tests/test_generics.py::test_deep_generic_with_referenced_inner_generic",
+        "tests/test_generics.py::test_generics_reused"
+      ],
+      "oracle_size": 2,
+      "bucket": "2-5_tests",
+      "dominant_failure_label": "assertion",
+      "source_files": [
+        "pydantic/main.py"
+      ]
+    },
+    {
+      "sha": "12fde9c8b270cc5e73b0cf8bce1fb2aff718fd70",
+      "parent": "48a6a527c950e0403a25f335defb2998c7420188",
+      "quarter": "2023Q3",
+      "f2p": [
+        "tests/test_dataclasses.py::test_cross_module_cyclic_reference_dataclass",
+        "tests/test_forward_ref.py::test_undefined_types_warning_1a_raised_by_default_2a_future_annotations",
+        "tests/test_forward_ref.py::test_undefined_types_warning_1a_raised_by_default_2b_forward_ref",
+        "tests/test_forward_ref.py::test_undefined_types_warning_raised_by_usage",
+        "tests/test_json_schema.py::test_deferred_json_schema",
+        "tests/test_main.py::test_deferred_core_schema"
+      ],
+      "oracle_size": 6,
+      "bucket": "6+_tests",
+      "dominant_failure_label": "assertion",
+      "source_files": [
+        "pydantic/_internal/_mock_validator.py",
+        "pydantic/_internal/_model_construction.py"
+      ]
+    },
+    {
+      "sha": "18d39febf00cb07954e19ebbdbd8168ef20e3df1",
+      "parent": "3423213d4e5218b1b05b39788564882fa45abe32",
+      "quarter": "2024Q1",
+      "f2p": [
+        "tests/test_dataclasses.py::test_discriminated_union_basemodel_instance_value",
+        "tests/test_discriminated_union.py::test_nested_discriminator",
+        "tests/test_discriminated_union.py::test_sequence_discriminated_union",
+        "tests/test_discriminated_union.py::test_union_in_submodel",
+        "tests/test_edge_cases.py::test_recursive_root_models_in_discriminated_union",
+        "tests/test_forward_ref.py::test_discriminated_union_forward_ref",
+        "tests/test_generics.py::test_generic_enum_bound",
+        "tests/test_generics.py::test_generic_intenum_bound",
+        "tests/test_json_schema.py::test_alias_same",
+        "tests/test_json_schema.py::test_deeper_nested_discriminated_annotated_union",
+        "tests/test_json_schema.py::test_discriminated_annotated_union",
+        "tests/test_json_schema.py::test_discriminated_annotated_union_literal_enum",
+        "tests/test_json_schema.py::test_discriminated_union",
+        "tests/test_json_schema.py::test_discriminated_union_in_list",
+        "tests/test_json_schema.py::test_literal_enum",
+        "tests/test_json_schema.py::test_literal_schema",
+        "tests/test_json_schema.py::test_literal_types",
+        "tests/test_json_schema.py::test_nested_discriminated_union",
+        "tests/test_types.py::test_none_literal"
+      ],
+      "oracle_size": 19,
+      "bucket": "6+_tests",
+      "dominant_failure_label": "assertion",
+      "source_files": [
+        "pydantic/json_schema.py"
+      ]
+    },
+    {
+      "sha": "52599452379995ce14f369ed7debe6410cc78c67",
+      "parent": "c48850877745c3a9b2f5a717f0758d312a212975",
+      "quarter": "2024Q2",
+      "f2p": [
+        "tests/test_json_schema.py::test_deprecated_classes_json_schema[BaseModel]",
+        "tests/test_json_schema.py::test_deprecated_classes_json_schema[TypedDict]",
+        "tests/test_json_schema.py::test_deprecated_classes_json_schema[builtin-dataclass]",
+        "tests/test_json_schema.py::test_deprecated_classes_json_schema[pydantic-dataclass]",
+        "tests/test_json_schema.py::test_deprecated_subclasses_json_schema[BaseModel]",
+        "tests/test_json_schema.py::test_deprecated_subclasses_json_schema[TypedDict]",
+        "tests/test_json_schema.py::test_deprecated_subclasses_json_schema[builtin-dataclass]",
+        "tests/test_json_schema.py::test_deprecated_subclasses_json_schema[pydantic-dataclass]"
+      ],
+      "oracle_size": 8,
+      "bucket": "6+_tests",
+      "dominant_failure_label": "assertion",
+      "source_files": [
+        "pydantic/json_schema.py"
+      ]
+    }
+  ]
+}
