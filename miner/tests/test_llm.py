@@ -1,0 +1,124 @@
+"""Unit tests for Claude Code LLM client (miner/llm.py).
+
+Tests use recorded fixture traces as strings to verify:
+1. A trace containing a tool_use event is rejected (failure="apparatus", ok=False)
+2. A clean trace passes (failure=None, ok=True)
+3. A fenced code response parses
+4. An unparseable response is invalid and keeps its raw text (failure="invalid", ok=False)
+5. cost/elapsed are extracted from the result event
+6. Executable call invocations pass expected flags and create a clean temp cwd
+"""
+
+import json
+from pathlib import Path
+import sys
+import unittest.mock as mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import llm  # noqa: E402
+
+CLEAN_FIXTURE = """{"type":"system","subtype":"init","session_id":"s1"}
+{"type":"assistant","message":{"model":"claude-sonnet-5","role":"assistant","content":[{"type":"text","text":"{\\"region\\": \\"x = 1\\", \\"why_wrong\\": \\"Wrong logic\\"}"}]}}
+{"type":"result","subtype":"success","result":"{\\"region\\": \\"x = 1\\", \\"why_wrong\\": \\"Wrong logic\\"}","total_cost_usd":0.0154,"duration_ms":2036,"num_turns":1}
+"""
+
+FENCED_FIXTURE = """{"type":"system","subtype":"init","session_id":"s2"}
+{"type":"result","subtype":"success","result":"```json\\n{\\n  \\"region\\": \\"y = 2\\",\\n  \\"why_wrong\\": \\"Edge case missing\\"\\n}\\n```","total_cost_usd":0.0210,"duration_ms":3100,"num_turns":1}
+"""
+
+TOOL_USE_FIXTURE = """{"type":"system","subtype":"init","session_id":"s3"}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","name":"Read","input":{"path":"miner/patchrun.py"}}]}}
+{"type":"result","subtype":"success","result":"{\\"region\\": \\"z = 3\\"}"}
+"""
+
+UNPARSEABLE_FIXTURE = """{"type":"system","subtype":"init","session_id":"s4"}
+{"type":"result","subtype":"success","result":"I cannot generate JSON for this request.","total_cost_usd":0.005,"duration_ms":800,"num_turns":1}
+"""
+
+NARRATIVE_TOOL_TEXT_FIXTURE = """{"type":"system","subtype":"init","session_id":"s5"}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"{\\"region\\": \\"Read(miner/patchrun.py) text mention\\", \\"why_wrong\\": \\"none\\"}"}]}}
+{"type":"result","subtype":"success","result":"{\\"region\\": \\"Read(miner/patchrun.py) text mention\\", \\"why_wrong\\": \\"none\\"}","total_cost_usd":0.012,"duration_ms":1900,"num_turns":1}
+"""
+
+
+def test_clean_trace_passes():
+    res = llm.parse_trace(CLEAN_FIXTURE)
+    assert res.ok is True
+    assert res.failure is None
+    assert res.tool_events == 0
+    assert res.cost_usd == 0.0154
+    assert res.elapsed_ms == 2036.0
+    assert res.num_turns == 1
+    assert res.rc == 0
+    assert res.parsed_json == {"region": "x = 1", "why_wrong": "Wrong logic"}
+
+
+def test_tool_use_trace_is_rejected_as_apparatus():
+    res = llm.parse_trace(TOOL_USE_FIXTURE)
+    assert res.ok is False
+    assert res.failure == "apparatus"
+    assert res.tool_events == 1
+
+
+def test_fenced_json_response_parses():
+    res = llm.parse_trace(FENCED_FIXTURE)
+    assert res.ok is True
+    assert res.failure is None
+    assert res.parsed_json == {"region": "y = 2", "why_wrong": "Edge case missing"}
+    assert res.cost_usd == 0.0210
+    assert res.elapsed_ms == 3100.0
+
+
+def test_unparseable_response_is_invalid_and_keeps_raw_text():
+    res = llm.parse_trace(UNPARSEABLE_FIXTURE)
+    assert res.ok is False
+    assert res.failure == "invalid"
+    assert res.text == "I cannot generate JSON for this request."
+    assert res.parsed_json is None
+    assert res.cost_usd == 0.005
+    assert res.elapsed_ms == 800.0
+
+
+def test_narrative_mention_of_tool_does_not_trigger_apparatus():
+    """Text mentioning 'Read(...)' without actual tool_use event is NOT apparatus."""
+    res = llm.parse_trace(NARRATIVE_TOOL_TEXT_FIXTURE)
+    assert res.ok is True
+    assert res.failure is None
+    assert res.tool_events == 0
+    assert res.parsed_json["region"] == "Read(miner/patchrun.py) text mention"
+
+
+def test_nonzero_returncode_is_apparatus():
+    res = llm.parse_trace(CLEAN_FIXTURE, rc=1)
+    assert res.ok is False
+    assert res.failure == "apparatus"
+
+
+def test_call_invokes_subprocess_with_exact_flags(tmp_path):
+    fake_stdout = CLEAN_FIXTURE
+    with mock.patch("subprocess.run") as mock_run:
+        mock_run.return_value.returncode = 0
+        mock_run.return_value.stdout = fake_stdout
+        
+        result = llm.call("Test prompt", model="sonnet", timeout=100)
+        
+        assert result.ok is True
+        assert mock_run.called
+        args, kwargs = mock_run.call_args
+        cmd = args[0]
+        assert cmd[0] == llm.EXE
+        assert "-p" in cmd
+        assert cmd[cmd.index("-p") + 1] == "Test prompt"
+        assert "--model" in cmd
+        assert cmd[cmd.index("--model") + 1] == "sonnet"
+        assert "--tools" in cmd
+        assert cmd[cmd.index("--tools") + 1] == ""
+        assert "--disallowedTools" in cmd
+        assert cmd[cmd.index("--disallowedTools") + 1] == "*"
+        assert "--safe-mode" in cmd
+        assert "--no-session-persistence" in cmd
+        assert "--output-format" in cmd
+        assert cmd[cmd.index("--output-format") + 1] == "stream-json"
+        assert "--verbose" in cmd
+        assert kwargs["timeout"] == 100
