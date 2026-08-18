@@ -32,6 +32,18 @@ def load(path=MANIFEST):
 def _pct(n, d):
     return '%d of %d (%.0f%%)' % (n, d, 100.0 * n / d) if d else '0 of 0'
 
+# validate_response's own failure vocabulary: these mean the RESPONSE did not
+# parse or did not match its schema. Everything else is a downstream gate on a
+# response that already conformed.
+FORMAT_FAILURES = ('unparseable', 'missing_key', 'wrong_type',
+                   'empty_field', 'bad_enum', 'unknown_kind')
+
+# splice_error was measured to be OURS, not the generator's: all 16 records
+# re-validate cleanly, and the two causes were an off-by-one module window and
+# a region demanded for a file never shown to the model. See
+# docs/miner/2026-08-18-invalid-diagnosis.md.
+HARNESS_OWNED_GATES = ('splice_error',)
+
 
 def render(rows):
     out = []
@@ -63,9 +75,35 @@ def render(rows):
     llm = [r for r in rows if r.get('family') in ('semantic', 'alternate')]
     real = [r for r in llm if r.get('validation_reason') != 'apparatus']
     made = [r for r in real if r.get('patch_path')]
-    add('**LLM conformance: %s** -- denominator is LLM calls that actually ran'
-        % _pct(len(made), len(real)))
-    add('(apparatus excluded: the harness failed, the model did not)')
+    # THREE different questions, three different numbers. An earlier version
+    # printed the yield rate under the name "conformance", which is a third
+    # meaning of a word this codebase has already overloaded. Measured: every
+    # one of the 113 calls that ran parsed and matched its schema, so
+    # conformance is 100% while yield is 73%. Collapsing them hid that the
+    # generator's FORMAT was never the problem.
+    fmt_fail = [r for r in real
+                if r.get('validation_reason') in FORMAT_FAILURES]
+    ours = [r for r in real
+            if r.get('validation_reason') in HARNESS_OWNED_GATES]
+    gen_reject = [r for r in real
+                  if not r.get('patch_path')
+                  and r.get('validation_reason') not in HARNESS_OWNED_GATES]
+    add('**Format conformance: %s** -- denominator is LLM calls that actually '
+        'ran' % _pct(len(real) - len(fmt_fail), len(real)))
+    add('(the response parsed and matched its schema: unparseable, missing_key,')
+    add('wrong_type, empty_field and bad_enum are the only format failures)')
+    add('')
+    add('**Patch yield: %s** -- same denominator' % _pct(len(made), len(real)))
+    add('(a conforming response that ALSO cleared splice, syntax and drift and')
+    add('became a patch -- a strictly harder bar than conformance)')
+    add('')
+    add('**Generator-attributable rejection: %s** -- same denominator'
+        % _pct(len(gen_reject), len(real)))
+    add('(the %d splice_error records are OUR harness defects, diagnosed in'
+        % len(ours))
+    add('docs/miner/2026-08-18-invalid-diagnosis.md, and are excluded here)')
+    add('')
+    add('(apparatus excluded from all three: the harness failed, the model did not)')
     add('')
 
     reasons = collections.Counter(
