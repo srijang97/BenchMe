@@ -41,6 +41,45 @@ model-independent.
 
 ## Session register
 
+### codex agent 1 - 2026-08-18 (fifth session: closing the audit)
+
+- **Model / surface**: `claude-opus-5` via Codex (OpenCodex).
+- **Scope**: Finish the reading of the alternate survivors, resolve the >=90% conformance
+  clause, and reconcile the results document with its own later evidence.
+- **Artifacts**: Finding 7 and the Finding 4 addendum in
+  `docs/miner/2026-08-18-oracle-strength-results.md`. Commits `58aaff6`, `c24126a`.
+  Suite 305 green.
+- **Decisions made**:
+  - **All 12 alternate survivors are now read.** 6 reproduce the real fix exactly (confirmed
+    by AST equality as well as byte equality, so it is not a whitespace artefact); the
+    other 6 are equivalent solutions written differently -- one of them additionally adds a
+    docstring documenting the new opt-in contract. **Zero are evidence of a weak oracle.**
+  - **Finding 3 marked SUPERSEDED, not rewritten.** Its reasoning was right and it named
+    the reading as the next step; the reading answered it. Keeping the superseded text
+    preserves that the claim was falsifiable and was falsified.
+  - **The >=90% conformance bar is resolved arithmetically.** Under the definition
+    `validate_response.py` itself states -- format compliance, five enumerated failure
+    kinds -- it is **113 of 113 = 100%**. Under the yield reading it is 72.6% and
+    **arithmetically unreachable**: even if all 34 never-ran generations were regenerated
+    AND every one produced a patch, yield reaches only **78.9%**, because the 31 downstream
+    rejections stay in the denominator. Reaching 90% would need **197 additional flawless
+    calls**, roughly tripling the pilot's LLM volume.
+  - **And regeneration is blocked regardless**: all 17 capsules affected by the 43
+    apparatus generations are already graded, so adding patches would change a denominator
+    after the result is known -- the goal's own stop condition.
+  - Escalated rather than decided. Choosing the flattering definition after seeing the
+    result is the failure mode this project exists to avoid.
+- **Conclusions overturned**: Finding 3's framing (superseded, see above).
+- **Open questions left**: three, all for the founder -- (1) which reading of requirement
+  (a) governs; (2) whether an uncollectable oracle is `killed` or stays `error`; (3)
+  whether to regenerate the 34 now the argv bug is fixed, accepting that it trips the stop
+  condition and still cannot reach 90%.
+- **Final state**: 336/336 patches graded; killed 213, killed:regression 49, survived 44,
+  unstable 0; error 25 and apparatus 5 excluded from every denominator; controls 60/60;
+  **16 of 30 capsules admitted at least one execution-adjudicated divergent patch under
+  panel v1**; single-test oracles 2.3x weaker (14.1% vs 6.1%); 305 tests green from a 263
+  baseline.
+
 ### codex agent 1 - 2026-08-18 (fourth session: apparatus root cause, survivor reading)
 
 - **Model / surface**: `claude-opus-5` via Codex (OpenCodex), delegating to DeepSeek V4
