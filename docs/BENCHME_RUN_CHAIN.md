@@ -143,3 +143,21 @@ Goal to create:
 Each stage's goal must be marked complete (or blocked, per the strict audit) before the
 next is created. Never run two goals at once. Each automation carries enough context to
 build the next stage from this file without the founder in the loop.
+
+## STALL RULE (binding on every stage)
+
+**While a long run is executing, the goal is STALLED and the automation is the only thing
+that checks on it.** The orchestrator must not poll a running job from inside the goal.
+
+A goal turn that arrives while a run is in flight should: confirm in one cheap check that
+the run is alive and the tripwire is clear, say so briefly, and stop. It must NOT loop on
+sleep-and-recheck, re-derive progress statistics, or re-run reports that the automation
+already produces. That is duplicated work and it burns the orchestrator's context for
+numbers nobody reads.
+
+The goal resumes real work only when the automation reports the run COMPLETE, or when it
+reports a condition the automation is explicitly forbidden to handle alone: a traceback
+that is not a container fault, or the tripwire firing.
+
+Rule of thumb: **if the automation's instructions already cover it, the goal does not do
+it.** Two things watching one run is one thing too many.
