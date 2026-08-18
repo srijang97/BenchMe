@@ -249,6 +249,20 @@ def workdir_slug(provenance, patch_path=None):
     return cleaned or 'patch'
 
 
+def patchruns_path_for(capsules_path):
+    """The results file for a capsule source.
+
+    The pilot (no --capsules) writes to miner/out/patchruns.jsonl exactly as
+    before. A custom capsule set (--capsules) writes to a SEPARATE file
+    derived from the capsules file name -- miner/out/patchruns-<stem>.jsonl --
+    so a held-out run can never pool its results into the fitted sample's
+    patchruns.jsonl, which would silently destroy the experiment.
+    """
+    if capsules_path is None or Path(capsules_path) == PILOT:
+        return PATCHRUNS
+    return record.OUT / ('patchruns-' + Path(capsules_path).stem + '.jsonl')
+
+
 def load_pilot(path=PILOT):
     """The pre-registered pilot selection, enriched with what the runner needs.
 
@@ -465,7 +479,8 @@ def run_one(container, cap, provenance, patch_text, logs, gold_baseline,
             pass
 
 
-def run_pilot(capsules, dry_run=False, limit=None):
+def run_pilot(capsules, dry_run=False, limit=None, patchruns_path=None,
+              capsules_path=None):
     """Run every control patch for every pilot capsule, batched by quarter.
 
     ONE image build and ONE container per quarter, many patches inside it:
@@ -473,6 +488,12 @@ def run_pilot(capsules, dry_run=False, limit=None):
     ~20 minutes on nine builds, not on pytest). Each patch still gets a fresh
     workdir, removed after use, so no patch can observe another's state.
     """
+    if patchruns_path is not None:
+        patchruns = patchruns_path
+    elif capsules_path is not None:
+        patchruns = patchruns_path_for(capsules_path)
+    else:
+        patchruns = PATCHRUNS
     by_quarter = {}
     for cap in capsules:
         by_quarter.setdefault(cap['quarter'], []).append(cap)
@@ -500,7 +521,7 @@ def run_pilot(capsules, dry_run=False, limit=None):
             for cap in caps:
                 for prov, _p, _req in [(CONTROL_NULL, '', ''),
                                        (CONTROL_GOLD, '', '')]:
-                    record.append(PATCHRUNS, {
+                    record.append(patchruns, {
                         'sha': cap['sha'], 'quarter': q, 'provenance': prov,
                         'verdict': 'apparatus',
                         'reason': ('image build: %s' % img.reason)[:300]})
@@ -530,7 +551,7 @@ def run_pilot(capsules, dry_run=False, limit=None):
                     # recomputed (design spec, plan Task 3).
                     if prov == CONTROL_GOLD and rec.get('phase_reached') == 'phase2':
                         gold_baseline = rec.get('phase2_after_map') or gold_baseline
-                    record.append(PATCHRUNS, rec)
+                    record.append(patchruns, rec)
                     written += 1
                     flag = '  <-- DEVIATION' if rec['deviation'] else ''
                     print('    %s %-14s %-18s %sms%s' % (
@@ -538,15 +559,22 @@ def run_pilot(capsules, dry_run=False, limit=None):
                         rec.get('total_ms'), flag), flush=True)
         finally:
             quarters.stop_container(cid)
-    print('appended %d record(s) to %s' % (written, PATCHRUNS))
+    print('appended %d record(s) to %s' % (written, patchruns))
     return 0
 
 
 
 
 def run_candidates(capsules, candidate_records, dry_run=False, limit=None,
-                   resume=False, quarter=None):
+                   resume=False, quarter=None, patchruns_path=None,
+                   capsules_path=None):
     """Run candidate patches against validated capsules, batched by quarter."""
+    if patchruns_path is not None:
+        patchruns = patchruns_path
+    elif capsules_path is not None:
+        patchruns = patchruns_path_for(capsules_path)
+    else:
+        patchruns = PATCHRUNS
     cap_map = {c['sha']: c for c in capsules}
     valid_cands = [r for r in candidate_records if r.get('sha') in cap_map]
     if quarter:
@@ -574,8 +602,8 @@ def run_candidates(capsules, candidate_records, dry_run=False, limit=None,
         return 0
 
     existing_records = []
-    if PATCHRUNS.exists():
-        with open(PATCHRUNS, encoding='utf-8') as fh:
+    if patchruns.exists():
+        with open(patchruns, encoding='utf-8') as fh:
             for line in fh:
                 if line.strip():
                     existing_records.append(json.loads(line))
@@ -622,7 +650,7 @@ def run_candidates(capsules, candidate_records, dry_run=False, limit=None,
                         'regressions': [], 'n_regressions': 0, 'phase_reached': 'none',
                         'total_ms': 0,
                     }
-                    record.append(PATCHRUNS, rec)
+                    record.append(patchruns, rec)
                     done_candidate_paths.add(cand_patch_path)
                     written += 1
             continue
@@ -659,7 +687,7 @@ def run_candidates(capsules, candidate_records, dry_run=False, limit=None,
                             gold_baselines[sha] = rec_gold.get('phase2_after_map') or {}
 
                         if (sha, CONTROL_GOLD) not in done_controls:
-                            record.append(PATCHRUNS, rec_gold)
+                            record.append(patchruns, rec_gold)
                             done_controls.add((sha, CONTROL_GOLD))
                             written += 1
                             flag = '  <-- DEVIATION' if rec_gold['deviation'] else ''
@@ -693,7 +721,7 @@ def run_candidates(capsules, candidate_records, dry_run=False, limit=None,
                             'phase_reached': 'none',
                             'total_ms': 0,
                         }
-                        record.append(PATCHRUNS, rec)
+                        record.append(patchruns, rec)
                         done_candidate_paths.add(cand_patch_path)
                         written += 1
                         print('    %s %-14s %-16s %-18s %sms' % (
@@ -718,7 +746,7 @@ def run_candidates(capsules, candidate_records, dry_run=False, limit=None,
                             'phase_reached': 'none',
                             'total_ms': 0,
                         }
-                        record.append(PATCHRUNS, rec)
+                        record.append(patchruns, rec)
                         done_candidate_paths.add(cand_patch_path)
                         written += 1
                         print('    %s %-14s %-16s %-18s %sms' % (
@@ -732,7 +760,7 @@ def run_candidates(capsules, candidate_records, dry_run=False, limit=None,
                     rec['angle'] = cand.get('angle')
                     rec['patch_sha256'] = cand['patch_sha256']
                     rec['patch_path'] = cand_patch_path
-                    record.append(PATCHRUNS, rec)
+                    record.append(patchruns, rec)
                     done_candidate_paths.add(cand_patch_path)
                     written += 1
                     print('    %s %-14s %-16s %-18s %sms' % (
@@ -740,7 +768,7 @@ def run_candidates(capsules, candidate_records, dry_run=False, limit=None,
         finally:
             quarters.stop_container(cid)
 
-    print('appended %d record(s) to %s' % (written, PATCHRUNS))
+    print('appended %d record(s) to %s' % (written, patchruns))
     return 0
 
 
@@ -750,6 +778,10 @@ def main(argv=None):
                     'their oracles say.')
     parser.add_argument('--pilot', action='store_true',
                         help='run the pre-registered pilot selection')
+    parser.add_argument('--capsules', default=None,
+                        help='path to a custom capsules JSON file; results '
+                             'are written to a separate patchruns file '
+                             'derived from its name')
     parser.add_argument('--candidates', action='store_true',
                         help='run candidate patches catalogued in manifest.jsonl')
     parser.add_argument('--resume', action='store_true',
@@ -764,7 +796,10 @@ def main(argv=None):
     if not args.pilot and not args.candidates:
         parser.error('nothing to do: pass --pilot or --candidates')
 
-    _header, capsules = load_pilot()
+    capsules_path = args.capsules
+    _header, capsules = load_pilot(PILOT if capsules_path is None
+                                   else capsules_path)
+    patchruns_path = patchruns_path_for(capsules_path)
     if args.quarter:
         capsules = [c for c in capsules if c['quarter'] == args.quarter]
     record.OUT.mkdir(parents=True, exist_ok=True)
@@ -774,9 +809,13 @@ def main(argv=None):
         candidate_records = load_manifest_candidates()
         return run_candidates(capsules, candidate_records, dry_run=args.dry_run,
                               limit=args.limit, resume=args.resume,
-                              quarter=args.quarter)
+                              quarter=args.quarter,
+                              patchruns_path=patchruns_path,
+                              capsules_path=capsules_path)
 
-    return run_pilot(capsules, dry_run=args.dry_run, limit=args.limit)
+    return run_pilot(capsules, dry_run=args.dry_run, limit=args.limit,
+                     patchruns_path=patchruns_path,
+                     capsules_path=capsules_path)
 
 
 if __name__ == '__main__':

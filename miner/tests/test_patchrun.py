@@ -6,10 +6,12 @@ so this decision is the part that must not regress: every arm of the spec
 section 4 verdict table is pinned here with plain dicts, plus the orderings
 that can invert and the no-defaulting-to-survived guards.
 """
+import json
 from pathlib import Path
 
 import outcomes
 import patchrun
+import pytest
 
 ORACLE = "tests/test_capsule.py::test_oracle"
 OTHER = "tests/test_capsule.py::test_other"
@@ -452,3 +454,154 @@ def test_workdir_slug_controls_unchanged():
     # exactly what the pilot used before.
     assert patchrun.workdir_slug('control:null') == 'control-null'
     assert patchrun.workdir_slug('control:gold') == 'control-gold'
+
+
+# --------------------------------------------------------------------------
+# Capsule-source selection (--capsules) and results-file routing. The
+# held-out run must read its own committed capsules file, keep the
+# corpus-divergence guard, and write to a SEPARATE results file -- never
+# pooling a fitted sample's results with the held-out one.
+# --------------------------------------------------------------------------
+
+
+def test_load_pilot_default_path_is_pilot():
+    """--capsules omitted: load_pilot reads the committed pilot file and
+    joins the full file list from the validated corpus, exactly as today."""
+    header, capsules = patchrun.load_pilot()
+    assert Path(patchrun.PILOT).name == '2026-08-15-pilot-capsules.json'
+    assert len(capsules) == 30
+    assert all('files' in c for c in capsules)
+
+
+def test_load_pilot_custom_capsules_honoured(tmp_path, monkeypatch):
+    """A custom capsules file is honoured: load_pilot reads that exact file
+    and joins corpus files by sha, like the pilot file."""
+    sha_a = 'a' * 40
+    sha_b = 'b' * 40
+    p = tmp_path / 'holdout.json'
+    p.write_text(json.dumps({
+        'header': {'selection_rule': 'holdout'},
+        'capsules': [
+            {'sha': sha_a, 'parent': 'p1', 'quarter': '2023Q3',
+             'f2p': ['tests/test_a.py::test_1'], 'source_files': ['mod_a.py']},
+            {'sha': sha_b, 'parent': 'p2', 'quarter': '2024Q1',
+             'f2p': ['tests/test_b.py::test_2'], 'source_files': ['mod_b.py']},
+        ],
+    }), encoding='utf-8')
+    monkeypatch.setattr(
+        patchrun.record, 'read_all',
+        lambda kind: {
+            sha_a: {'sha': sha_a, 'files': ['mod_a.py', 'tests/test_a.py'],
+                    'core_pin': None},
+            sha_b: {'sha': sha_b, 'files': ['mod_b.py', 'tests/test_b.py'],
+                    'core_pin': 'pin-b'},
+        })
+    header, capsules = patchrun.load_pilot(str(p))
+    assert header == {'selection_rule': 'holdout'}
+    assert [c['sha'] for c in capsules] == [sha_a, sha_b]
+    assert capsules[0]['files'] == ['mod_a.py', 'tests/test_a.py']
+    assert capsules[1]['core_pin'] == 'pin-b'
+
+
+def test_load_pilot_missing_capsule_raises(tmp_path, monkeypatch):
+    """A capsule in the selection but absent from the validated corpus must
+    raise, never silently skip: selection and corpus have diverged."""
+    sha_a = 'a' * 40
+    sha_missing = 'f' * 40
+    p = tmp_path / 'diverged.json'
+    p.write_text(json.dumps({
+        'header': {},
+        'capsules': [
+            {'sha': sha_a, 'parent': 'p1', 'quarter': '2023Q3',
+             'f2p': ['t1'], 'source_files': ['m.py']},
+            {'sha': sha_missing, 'parent': 'p2', 'quarter': '2023Q3',
+             'f2p': ['t2'], 'source_files': ['n.py']},
+        ],
+    }), encoding='utf-8')
+    monkeypatch.setattr(
+        patchrun.record, 'read_all',
+        lambda kind: {sha_a: {'sha': sha_a, 'files': ['m.py', 'tests/t1.py']}})
+    with pytest.raises(SystemExit):
+        patchrun.load_pilot(str(p))
+
+
+def test_run_candidates_results_go_to_separate_file_with_custom_capsules(
+        tmp_path, monkeypatch):
+    """With --capsules the held-out results must NOT land in the pilot's
+    patchruns.jsonl; they go to the derived separate file. Here the capsule
+    source is a custom file, so a patchruns_path derived from it is used and
+    the default PATCHRUNS path must be untouched."""
+    import json as _json
+    from types import SimpleNamespace
+    import quarters
+
+    sha = 'c' * 40
+    caps_file = tmp_path / '2026-08-19-holdout-capsules.json'
+    caps_file.write_text(_json.dumps({
+        'header': {},
+        'capsules': [
+            {'sha': sha, 'parent': 'p1', 'quarter': '2023Q3',
+             'f2p': ['tests/test_c.py::test_1'], 'source_files': ['mod_c.py']},
+        ],
+    }), encoding='utf-8')
+
+    # The default (pilot) results file is what must stay untouched.
+    default_pr = tmp_path / 'pilot-patchruns.jsonl'
+    default_pr.write_text('{"sha": "pilot-record"}\n', encoding='utf-8')
+    monkeypatch.setattr(patchrun, 'PATCHRUNS', default_pr)
+    # Derive the results path under tmp_path, never the real miner/out.
+    monkeypatch.setattr(patchrun.record, 'OUT', tmp_path)
+    monkeypatch.setattr(
+        patchrun.record, 'read_all',
+        lambda kind: {sha: {'sha': sha, 'files': ['mod_c.py', 'tests/test_c.py'],
+                            'core_pin': None}})
+    monkeypatch.setattr(quarters, 'build_quarter_image',
+                        lambda repo, q, logs: SimpleNamespace(
+                            tag=None, reason='no docker in test'))
+
+    caps = patchrun.load_pilot(str(caps_file))[1]
+    cand_records = [{
+        'sha': sha, 'family': 'operator', 'provenance': 'operator:1',
+        'patch_path': 'miner/out/patches/' + sha[:12] + '/op.patch',
+        'patch_sha256': '0' * 64, 'angle': None,
+    }]
+    patchrun.run_candidates(caps, cand_records, capsules_path=str(caps_file))
+
+    # Results went to the derived separate file, not the pilot's.
+    derived = tmp_path / 'patchruns-2026-08-19-holdout-capsules.jsonl'
+    assert derived.exists()
+    lines = [l for l in derived.read_text(encoding='utf-8').splitlines() if l.strip()]
+    assert len(lines) == 1
+    assert _json.loads(lines[0])['sha'] == sha
+    # The pilot results file is untouched.
+    assert default_pr.read_text(encoding='utf-8').strip() == '{"sha": "pilot-record"}'
+
+
+def test_run_candidates_default_results_path_is_pilot_file(tmp_path, monkeypatch):
+    """Without --capsules, results still go to the pilot's patchruns.jsonl."""
+    import json as _json
+    from types import SimpleNamespace
+    import quarters
+
+    sha = 'd' * 40
+    pr_file = tmp_path / 'patchruns.jsonl'
+    monkeypatch.setattr(patchrun, 'PATCHRUNS', pr_file)
+    monkeypatch.setattr(quarters, 'build_quarter_image',
+                        lambda repo, q, logs: SimpleNamespace(
+                            tag=None, reason='no docker in test'))
+
+    caps = [{
+        'sha': sha, 'parent': 'p1', 'quarter': '2023Q3',
+        'files': ['mod_d.py', 'tests/test_d.py'],
+        'f2p': ['tests/test_d.py::test_1'],
+    }]
+    cand_records = [{
+        'sha': sha, 'family': 'operator', 'provenance': 'operator:1',
+        'patch_path': 'miner/out/patches/' + sha[:12] + '/op.patch',
+        'patch_sha256': '0' * 64, 'angle': None,
+    }]
+    patchrun.run_candidates(caps, cand_records)
+
+    lines = [l for l in pr_file.read_text(encoding='utf-8').splitlines() if l.strip()]
+    assert len(lines) == 1
+    assert _json.loads(lines[0])['sha'] == sha

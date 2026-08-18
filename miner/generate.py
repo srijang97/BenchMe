@@ -8,12 +8,20 @@ and generates/plans four families per capsule:
   3. semantic (4 calls, 1 per angle)
   4. alternate (2 calls, single-file & clean spec only)
 
-Artifacts written:
+Artifacts written (pilot / no --capsules):
   miner/out/patches/<sha12>/<family>-<nn>.patch
   miner/out/patches/manifest.jsonl
   miner/out/specs/<sha12>.json
 
+With --capsules PATH, every artifact routes by the capsules file stem:
+  miner/out/patches-<stem>/<sha12>/<family>-<nn>.patch
+  miner/out/patches-<stem>/manifest.jsonl
+  miner/out/specs-<stem>/<sha12>.json
+so a held-out run can never pool records into (or read spec files
+from) the fitted pilot set. Mirrors patchrun.patchruns_path_for.
+
 CLI: python generate.py --pilot [--family operator|semantic|alternate|spec] [--limit N] [--dry-run]
+     python generate.py --capsules PATH [--family ...] [--limit N] [--dry-run]
 """
 
 import argparse
@@ -44,6 +52,35 @@ PILOT_CAPSULES_PATH = ROOT.parent / "docs" / "miner" / "2026-08-15-pilot-capsule
 PATCHES_DIR = ROOT / "out" / "patches"
 SPECS_DIR = ROOT / "out" / "specs"
 MANIFEST_PATH = PATCHES_DIR / "manifest.jsonl"
+
+
+def patches_root_for(capsules_path):
+    """The patches directory for a capsule source.
+
+    The pilot (no --capsules) writes to miner/out/patches exactly as before.
+    A custom capsule set (--capsules) writes to a SEPARATE directory derived
+    from the capsules file name -- miner/out/patches-<stem> -- so a held-out
+    run can never pool its patch files into the fitted sample's directory.
+    Mirrors patchrun.patchruns_path_for so the two drivers route identically.
+    """
+    if capsules_path is None or Path(capsules_path) == PILOT_CAPSULES_PATH:
+        return PATCHES_DIR
+    return record.OUT / ("patches-" + Path(capsules_path).stem)
+
+
+def specs_root_for(capsules_path):
+    """The specs directory for a capsule source, routed exactly like
+    patches_root_for: the pilot keeps miner/out/specs, a custom capsule set
+    uses miner/out/specs-<stem> so spec files can never be shared (or
+    cross-read) between the fitted and held-out runs."""
+    if capsules_path is None or Path(capsules_path) == PILOT_CAPSULES_PATH:
+        return SPECS_DIR
+    return record.OUT / ("specs-" + Path(capsules_path).stem)
+
+
+def manifest_path_for(capsules_path):
+    """The manifest for a capsule source, inside the routed patches root."""
+    return patches_root_for(capsules_path) / "manifest.jsonl"
 
 
 def get_file_content(repo, commit_sha, path):
@@ -121,29 +158,64 @@ def failure_kind_for(res):
     return None
 
 
-def append_manifest(record_dict):
-    """Append a record to miner/out/patches/manifest.jsonl."""
-    MANIFEST_PATH.parent.mkdir(parents=True, exist_ok=True)
-    with open(MANIFEST_PATH, "a", encoding="utf-8") as fh:
+def append_manifest(record_dict, manifest_path=None):
+    """Append a record to the manifest. Defaults to the pilot manifest
+    miner/out/patches/manifest.jsonl; a --capsules run passes the routed
+    manifest so records never pool into the fitted sample file."""
+    path = manifest_path if manifest_path is not None else MANIFEST_PATH
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "a", encoding="utf-8") as fh:
         fh.write(json.dumps(record_dict, sort_keys=True) + "\n")
 
 
-def load_pilot_capsules():
-    """Load pre-registered pilot capsules from docs/miner/2026-08-15-pilot-capsules.json."""
-    if not PILOT_CAPSULES_PATH.exists():
-        raise FileNotFoundError(f"Pilot capsules file not found: {PILOT_CAPSULES_PATH}")
-    with open(PILOT_CAPSULES_PATH, "r", encoding="utf-8") as fh:
+def load_pilot_capsules(path=None):
+    """Load pre-registered pilot capsules from the given path, defaulting to
+    the committed pilot file docs/miner/2026-08-15-pilot-capsules.json.
+
+    An explicit path (--capsules) selects a different committed capsule set,
+    e.g. the held-out predictor experiment. The default is unchanged so
+    existing invocations read exactly the pilot file as before.
+    """
+    capsules_path = Path(path) if path is not None else PILOT_CAPSULES_PATH
+    if not capsules_path.exists():
+        raise FileNotFoundError(f"Capsules file not found: {capsules_path}")
+    with open(capsules_path, "r", encoding="utf-8") as fh:
         data = json.load(fh)
     return data.get("capsules", [])
 
 
-def run_generation(pilot=True, family=None, limit=None, dry_run=False):
+def run_generation(pilot=True, family=None, limit=None, dry_run=False,
+                   capsules_path=None):
     """Run generation driver or plan dry-run."""
-    capsules = load_pilot_capsules()
+    capsules = load_pilot_capsules(capsules_path)
     validated_records = record.read_all(record.VALIDATED)
+
+    # Every artifact under out/ routes with the capsule source: the pilot
+    # keeps miner/out/patches and miner/out/specs exactly as today; a
+    # custom --capsules run writes to out/patches-<stem> and
+    # out/specs-<stem> so the held-out run can never pool into (or read
+    # from) the fitted set.
+    patches_root = patches_root_for(capsules_path)
+    specs_root = specs_root_for(capsules_path)
+    manifest_path = manifest_path_for(capsules_path)
+    # The patch_path strings in the manifest are relative to the BenchMe
+    # repo root (patchrun resolves them against record.BENCH). The repo
+    # layout is fixed: <repo>/<ROOT.name>/<out>/... -- record.OUT is
+    # ROOT/out in production, and tests route it under tmp_path, so build
+    # the prefix from the layout names rather than filesystem relative_to.
+    patches_rel = (Path(ROOT.name) / record.OUT.name / patches_root.name).as_posix()
 
     if limit is not None:
         capsules = capsules[:limit]
+
+    # A selected capsule that is not in the validated corpus means the
+    # selection and the corpus have diverged: generating against stale
+    # source_files metadata would silently grade the wrong shape. Fail loud.
+    for cap in capsules:
+        if cap["sha"] not in validated_records:
+            raise SystemExit(
+                f"capsule {cap['sha'][:12]} is not in {record.VALIDATED}; "
+                "the selection and the corpus have diverged")
 
     planned = {
         "capsules": len(capsules),
@@ -181,7 +253,7 @@ def run_generation(pilot=True, family=None, limit=None, dry_run=False):
         # 1. SPEC
         # ---------------------------------------------------------------------
         run_spec = family in (None, "spec", "alternate")
-        spec_file = SPECS_DIR / f"{sha12}.json"
+        spec_file = specs_root / f"{sha12}.json"
 
         if spec_file.exists():
             try:
@@ -262,7 +334,7 @@ def run_generation(pilot=True, family=None, limit=None, dry_run=False):
                         "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
                     }
 
-                SPECS_DIR.mkdir(parents=True, exist_ok=True)
+                specs_root.mkdir(parents=True, exist_ok=True)
                 with open(spec_file, "w", encoding="utf-8") as sf:
                     sf.write(json.dumps(sdata, indent=2) + "\n")
 
@@ -283,7 +355,7 @@ def run_generation(pilot=True, family=None, limit=None, dry_run=False):
             if dry_run:
                 print(f"  [operator] Planned: {len(all_op_mutants)} mechanical mutants (cap=12)")
             else:
-                out_dir = PATCHES_DIR / sha12
+                out_dir = patches_root / sha12
                 out_dir.mkdir(parents=True, exist_ok=True)
                 for op_idx, mut in enumerate(all_op_mutants, 1):
                     src_parent = get_file_content(record.REPO, parent, mut.path)
@@ -298,7 +370,7 @@ def run_generation(pilot=True, family=None, limit=None, dry_run=False):
                         "sha": sha,
                         "family": "operator",
                         "provenance": f"operator:{mut.category}:{mut.description}",
-                        "patch_path": f"miner/out/patches/{sha12}/{patch_name}",
+                        "patch_path": f"{patches_rel}/{sha12}/{patch_name}",
                         "patch_sha256": p_sha256,
                         "model": None,
                         "angle": None,
@@ -315,7 +387,7 @@ def run_generation(pilot=True, family=None, limit=None, dry_run=False):
                         "validation_reason": None,
                         "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
                     }
-                    append_manifest(manifest_rec)
+                    append_manifest(manifest_rec, manifest_path)
 
         # ---------------------------------------------------------------------
         # 3. SEMANTIC
@@ -366,7 +438,7 @@ def run_generation(pilot=True, family=None, limit=None, dry_run=False):
                             "raw_text": None,
                             "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
                         }
-                        append_manifest(manifest_rec)
+                        append_manifest(manifest_rec, manifest_path)
                 else:
                     ref_diff = validate.make_patch(record.REPO, parent, sha, mutable_paths)
                     formatted_chunks = []
@@ -377,7 +449,7 @@ def run_generation(pilot=True, family=None, limit=None, dry_run=False):
                             formatted_chunks.append(rt)
                     regions_text = "\n".join(formatted_chunks)
 
-                out_dir = PATCHES_DIR / sha12
+                out_dir = patches_root / sha12
                 out_dir.mkdir(parents=True, exist_ok=True)
 
                 for sem_idx, angle in enumerate(prompts.ANGLES, 1):
@@ -426,7 +498,7 @@ def run_generation(pilot=True, family=None, limit=None, dry_run=False):
                         with open(patch_file, "w", encoding="utf-8") as pf:
                             pf.write(patch_text)
 
-                        patch_path_str = f"miner/out/patches/{sha12}/{patch_name}"
+                        patch_path_str = f"{patches_rel}/{sha12}/{patch_name}"
                         p_sha256 = hashlib.sha256(patch_text.encode("utf-8")).hexdigest()
 
                     manifest_rec = {
@@ -451,7 +523,7 @@ def run_generation(pilot=True, family=None, limit=None, dry_run=False):
                         "raw_text": res.text if val_reason is not None else None,
                         "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
                     }
-                    append_manifest(manifest_rec)
+                    append_manifest(manifest_rec, manifest_path)
 
         # ---------------------------------------------------------------------
         # 4. ALTERNATE
@@ -480,7 +552,7 @@ def run_generation(pilot=True, family=None, limit=None, dry_run=False):
                     prompt_text = prompts.build_alternate_prompt(subject, spec_text, src_parent, path)
                     prompt_sha = hashlib.sha256(prompt_text.encode("utf-8")).hexdigest()
 
-                    out_dir = PATCHES_DIR / sha12
+                    out_dir = patches_root / sha12
                     out_dir.mkdir(parents=True, exist_ok=True)
 
                     for alt_idx in range(1, 3):
@@ -510,7 +582,7 @@ def run_generation(pilot=True, family=None, limit=None, dry_run=False):
                             with open(patch_file, "w", encoding="utf-8") as pf:
                                 pf.write(patch_text)
 
-                            patch_path_str = f"miner/out/patches/{sha12}/{patch_name}"
+                            patch_path_str = f"{patches_rel}/{sha12}/{patch_name}"
                             p_sha256 = hashlib.sha256(patch_text.encode("utf-8")).hexdigest()
 
                         manifest_rec = {
@@ -535,7 +607,7 @@ def run_generation(pilot=True, family=None, limit=None, dry_run=False):
                             "raw_text": res.text if val_reason is not None else None,
                             "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
                         }
-                        append_manifest(manifest_rec)
+                        append_manifest(manifest_rec, manifest_path)
             else:
                 if dry_run:
                     reason = "multi-file capsule" if len(code_paths) != 1 else "spec unclear/leaked/missing"
@@ -557,6 +629,12 @@ def main():
     parser = argparse.ArgumentParser(description="Mutant and alternate generation driver.")
     parser.add_argument("--pilot", action="store_true", help="Read pre-registered pilot capsules.")
     parser.add_argument(
+        "--capsules",
+        default=None,
+        help="Path to a custom capsules JSON file to generate for instead of "
+             "the pre-registered pilot set.",
+    )
+    parser.add_argument(
         "--family",
         choices=["operator", "semantic", "alternate", "spec"],
         default=None,
@@ -566,7 +644,8 @@ def main():
     parser.add_argument("--dry-run", action="store_true", help="Plan and print without making LLM calls or writing files.")
     args = parser.parse_args()
 
-    run_generation(pilot=args.pilot, family=args.family, limit=args.limit, dry_run=args.dry_run)
+    run_generation(pilot=args.pilot, family=args.family, limit=args.limit,
+                   dry_run=args.dry_run, capsules_path=args.capsules)
 
 
 if __name__ == "__main__":
