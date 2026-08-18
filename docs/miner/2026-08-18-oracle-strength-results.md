@@ -569,12 +569,30 @@ Next gate: hand-reading the 12 alternate survivors (and the 9 operator + 23 sema
 `cd C:\Users\Srijan\Documents\BenchMe\miner ; python -m pytest tests -q`
 
 ```
-........................................................................ [ 24%]
-........................................................................ [ 48%]
-........................................................................ [ 72%]
-........................................................................ [ 96%]
-.........                                                                [100%]
-297 passed in 1.63s
+........................................................................ [ 23%]
+........................................................................ [ 47%]
+........................................................................ [ 70%]
+........................................................................ [ 94%]
+.................                                                        [100%]
+305 passed in 1.72s
+```
+
+`python genreport.py` (the three rates, each with its denominator)
+
+```
+**Format conformance: 113 of 113 (100%)** -- denominator is LLM calls that actually ran
+(the response parsed and matched its schema: unparseable, missing_key,
+wrong_type, empty_field and bad_enum are the only format failures)
+
+**Patch yield: 82 of 113 (73%)** -- same denominator
+(a conforming response that ALSO cleared splice, syntax and drift and
+became a patch -- a strictly harder bar than conformance)
+
+**Generator-attributable rejection: 15 of 113 (13%)** -- same denominator
+(the 16 splice_error records are OUR harness defects, diagnosed in
+docs/miner/2026-08-18-invalid-diagnosis.md, and are excluded here)
+
+(apparatus excluded from all three: the harness failed, the model did not)
 ```
 
 `python patchreport.py`
