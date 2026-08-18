@@ -152,6 +152,40 @@ def failure_kind_for(res):
 
 
 def readable_parent_paths(repo, parent, paths):
+    return _readable_parent_paths_impl(repo, parent, paths)
+
+
+SESSION_LIMIT_PREFIX = "You've hit your session limit"
+
+
+def completed_capsules(manifest_path):
+    """Capsules already generated CLEANLY, safe to skip on a resumed run.
+
+    A capsule counts as complete only if it has manifest records and NONE of
+    them is a session-limit apparatus. A capsule the limit interrupted is
+    deliberately NOT complete: its panel is partial, and a partial panel is the
+    exact defect that made the pilot's headline a floor rather than a measure.
+    Better to regenerate it than to grade an unevenly-probed capsule.
+
+    Returns (complete, interrupted) so the caller can report both.
+    """
+    import collections as _c
+    path = Path(manifest_path)
+    if not path.exists():
+        return set(), set()
+    seen, limited = set(), set()
+    with open(path, encoding="utf-8") as fh:
+        for line in fh:
+            if not line.strip():
+                continue
+            rec = json.loads(line)
+            seen.add(rec["sha"])
+            if (rec.get("raw_text") or "").startswith(SESSION_LIMIT_PREFIX):
+                limited.add(rec["sha"])
+    return seen - limited, limited
+
+
+def _readable_parent_paths_impl(repo, parent, paths):
     """The subset of `paths` that actually exists at `parent`, plus what was skipped.
 
     A commit frequently ADDS a file -- a changelog entry, a new doc -- and
@@ -220,7 +254,7 @@ def load_pilot_capsules(path=None):
 
 
 def run_generation(pilot=True, family=None, limit=None, dry_run=False,
-                   capsules_path=None):
+                   capsules_path=None, resume=False):
     """Run generation driver or plan dry-run."""
     capsules = load_pilot_capsules(capsules_path)
     validated_records = record.read_all(record.VALIDATED)
@@ -242,6 +276,20 @@ def run_generation(pilot=True, family=None, limit=None, dry_run=False,
 
     if limit is not None:
         capsules = capsules[:limit]
+
+    # --resume skips capsules already generated CLEANLY and RETRIES any the
+    # session limit interrupted. A limit-interrupted capsule has a partial
+    # panel, and an unevenly-probed capsule is exactly what made the pilot's
+    # headline a floor rather than a measurement -- so it is regenerated, not
+    # kept. Skipping is by capsule, so no capsule is ever half-written twice.
+    if resume:
+        done, interrupted = completed_capsules(manifest_path)
+        before = len(capsules)
+        capsules = [c for c in capsules if c["sha"] not in done]
+        print("resume: %d already complete, %d interrupted and will be redone, "
+              "%d of %d capsules to run"
+              % (len(done), len(interrupted & {c["sha"] for c in capsules}),
+                 len(capsules), before))
 
     # A selected capsule that is not in the validated corpus means the
     # selection and the corpus have diverged: generating against stale
@@ -698,10 +746,13 @@ def main():
     )
     parser.add_argument("--limit", type=int, default=None, help="Limit number of capsules to process.")
     parser.add_argument("--dry-run", action="store_true", help="Plan and print without making LLM calls or writing files.")
+    parser.add_argument("--resume", action="store_true",
+                        help="Skip capsules already generated cleanly; retry any the session limit interrupted.")
     args = parser.parse_args()
 
     run_generation(pilot=args.pilot, family=args.family, limit=args.limit,
-                   dry_run=args.dry_run, capsules_path=args.capsules)
+                   dry_run=args.dry_run, capsules_path=args.capsules,
+                   resume=args.resume)
 
 
 if __name__ == "__main__":
