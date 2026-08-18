@@ -1,4 +1,5 @@
 import json
+import argparse
 import sys
 from pathlib import Path
 
@@ -9,8 +10,49 @@ ROOT = Path(__file__).resolve().parent
 PATCHRUNS = ROOT / "out" / "patchruns.jsonl"
 PILOT_CAPSULES = ROOT / "out" / "pilot_capsules.json"
 VALIDATED = ROOT / "out" / "validated.jsonl"
+PILOT_CAPSULES_TRACKED = ROOT.parent / "docs" / "miner" / "2026-08-15-pilot-capsules.json"
 
 DIVERGENT_FAMILIES = ("operator", "semantic")
+
+
+def _is_pilot_capsules(capsules_path):
+    """True when a capsules path denotes the pilot selection: either the
+    tracked pre-registration (docs/miner/2026-08-15-pilot-capsules.json,
+    exactly what patchrun.PILOT and generate.PILOT_CAPSULES_PATH accept) or
+    the out/ copy patchreport defaults to."""
+    if capsules_path is None:
+        return True
+    p = Path(capsules_path)
+    return p == PILOT_CAPSULES or p == PILOT_CAPSULES_TRACKED
+
+
+def resolve_patchruns_path(capsules_path):
+    """The results file for a capsule source.
+
+    The pilot (no --capsules) reads miner/out/patchruns.jsonl exactly as
+    before. A custom capsule set (--capsules) reads a SEPARATE file derived
+    from the capsules file name -- miner/out/patchruns-<stem>.jsonl -- so a
+    held-out run can never pool its results into the fitted sample's
+    patchruns.jsonl, which would silently destroy the experiment. Mirrors
+    patchrun.patchruns_path_for and generate.manifest_path_for so the three
+    drivers route identically.
+    """
+    if _is_pilot_capsules(capsules_path):
+        return PATCHRUNS
+    return ROOT / "out" / ("patchruns-" + Path(capsules_path).stem + ".jsonl")
+
+
+def resolve_capsules_path(capsules_path):
+    """The capsules file that pairs with a results file.
+
+    The pilot (no --capsules) uses miner/out/pilot_capsules.json; a custom
+    capsule set (--capsules) uses that file itself. Mirrors
+    patchrun.manifest_for_capsules so the capsules list can never drift from
+    the results file it was generated from.
+    """
+    if _is_pilot_capsules(capsules_path):
+        return PILOT_CAPSULES
+    return Path(capsules_path)
 
 # Verdicts that mean OUR tooling failed, not a verdict about the patch itself.
 # They are never pooled into a survival denominator.
@@ -548,17 +590,31 @@ def generate_report_text(records, capsules_path=PILOT_CAPSULES,
 
 
 def main(argv=None):
-    if argv is None:
-        argv = sys.argv
-    path = PATCHRUNS
-    by_band = False
-    for arg in argv[1:]:
-        if arg == "--by-band":
-            by_band = True
-        elif not arg.startswith("-"):
-            path = arg
+    parser = argparse.ArgumentParser(
+        description='Report on patch-run results. The pilot (no --capsules) '
+                    'reads miner/out/patchruns.jsonl with the pilot capsule '
+                    'list; --capsules PATH routes to '
+                    'miner/out/patchruns-<stem>.jsonl and uses PATH as the '
+                    'capsule list, exactly like patchrun.py and generate.py.')
+    parser.add_argument('--capsules', default=None,
+                        help='path to a custom capsules JSON file; results '
+                             'are read from patchruns-<stem>.jsonl and the '
+                             'capsule list is taken from this file')
+    parser.add_argument('--by-band', action='store_true',
+                        help='include the by-band predictor experiment')
+    parser.add_argument('path', nargs='?', default=None,
+                        help='results JSONL path (overrides --capsules '
+                             'routing for the results file only)')
+    args = parser.parse_args(argv)
+
+    capsules_path = resolve_capsules_path(args.capsules)
+    if args.path:
+        path = Path(args.path)
+    else:
+        path = resolve_patchruns_path(args.capsules)
     records = read_patchruns(path)
-    print(generate_report_text(records, by_band=by_band))
+    print(generate_report_text(records, capsules_path=capsules_path,
+                               by_band=args.by_band))
     return 0
 
 

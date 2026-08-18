@@ -1,6 +1,7 @@
 """Unit tests for miner/patchreport.py offline reporter."""
 
 import json
+import pytest
 import patchreport
 
 
@@ -317,4 +318,120 @@ def test_by_band_exploratory_patch_level_present_with_seed(tmp_path):
     assert "cluster permutation test" in text
     assert "PREDICTED_WEAK patch survival: 1 / 1" in text
     assert "PREDICTED_STRONG patch survival: 0 / 2" in text
+
+
+def test_cli_no_capsules_resolves_pilot_results_and_pilot_capsules(tmp_path):
+    """Omitted --capsules must resolve to today's pilot results file and the
+    pilot capsule list -- the behaviour the existing 372 tests rely on."""
+    resolved = patchreport.resolve_patchruns_path(None)
+    capsules = patchreport.resolve_capsules_path(None)
+    assert resolved == patchreport.PATCHRUNS
+    assert capsules == patchreport.PILOT_CAPSULES
+    # Both must actually exist so the no-flag path is the live pilot.
+    assert patchreport.PATCHRUNS.exists()
+    assert patchreport.PILOT_CAPSULES.exists()
+
+
+def test_cli_capsules_resolves_heldout_results_and_heldout_capsules(tmp_path):
+    """--capsules PATH must route the results file and the capsule list to the
+    held-out pair, never the pilot's."""
+    caps = tmp_path / "2026-08-19-holdout-capsules.json"
+    caps.write_text(json.dumps({"capsules": [{"sha": "a"}]}), encoding="utf-8")
+    resolved = patchreport.resolve_patchruns_path(str(caps))
+    capsules = patchreport.resolve_capsules_path(str(caps))
+    assert resolved.name == "patchruns-2026-08-19-holdout-capsules.jsonl"
+    assert resolved.parent == patchreport.ROOT / "out"
+    assert capsules == caps
+    # A --capsules run must never read the pilot results file or the pilot
+    # capsule list.
+    assert resolved != patchreport.PATCHRUNS
+    assert capsules != patchreport.PILOT_CAPSULES
+    assert resolved != patchreport.resolve_patchruns_path(None)
+    assert capsules != patchreport.resolve_capsules_path(None)
+
+
+def test_cli_pilot_path_is_normalized_to_pilot_defaults(tmp_path):
+    """Passing the pilot capsules file explicitly is the pilot, exactly like
+    patchrun.patchruns_path_for and generate.manifest_path_for."""
+    caps = patchreport.PILOT_CAPSULES_TRACKED
+    assert caps.exists()
+    resolved = patchreport.resolve_patchruns_path(str(caps))
+    capsules = patchreport.resolve_capsules_path(str(caps))
+    assert resolved == patchreport.PATCHRUNS
+    assert capsules == patchreport.PILOT_CAPSULES
+
+
+def test_cli_results_path_never_collides_with_pilot(tmp_path):
+    """The two results paths can never be equal -- a held-out run pooling its
+    records into patchruns.jsonl would silently destroy the experiment."""
+    caps = tmp_path / "holdout.json"
+    caps.write_text(json.dumps({"capsules": []}), encoding="utf-8")
+    assert patchreport.resolve_patchruns_path(str(caps)) != patchreport.resolve_patchruns_path(None)
+    assert patchreport.resolve_patchruns_path(str(caps)) != patchreport.PATCHRUNS
+
+
+def test_controls_denominator_from_capsule_count_50(tmp_path):
+    """50-capsule file -> 100 planned controls, printed and named."""
+    caps = tmp_path / "holdout-capsules.json"
+    caps.write_text(
+        json.dumps({"capsules": [{"sha": "c%02d" % i} for i in range(50)]}),
+        encoding="utf-8",
+    )
+    records = []
+    for i in range(50):
+        sha = "c%02d" % i
+        records.append({"sha": sha, "provenance": "control:null", "required_verdict": "killed", "verdict": "killed"})
+        records.append({"sha": sha, "provenance": "control:gold", "required_verdict": "survived", "verdict": "survived"})
+    text = patchreport.generate_report_text(
+        patchreport.read_patchruns(_write_patchruns(tmp_path, records)),
+        capsules_path=caps,
+    )
+    assert "All 100 control pairs have run" in text
+    assert "Matched required verdict: 100 / 100 (denominator: 50 pilot capsules x 2 controls)" in text
+
+
+def test_controls_denominator_from_capsule_count_30(tmp_path):
+    """30-capsule file -> 60 planned controls, exactly as the pilot today."""
+    caps = tmp_path / "pilot-capsules.json"
+    caps.write_text(
+        json.dumps({"capsules": [{"sha": "p%02d" % i} for i in range(30)]}),
+        encoding="utf-8",
+    )
+    records = []
+    for i in range(30):
+        sha = "p%02d" % i
+        records.append({"sha": sha, "provenance": "control:null", "required_verdict": "killed", "verdict": "killed"})
+        records.append({"sha": sha, "provenance": "control:gold", "required_verdict": "survived", "verdict": "survived"})
+    text = patchreport.generate_report_text(
+        patchreport.read_patchruns(_write_patchruns(tmp_path, records)),
+        capsules_path=caps,
+    )
+    assert "All 60 control pairs have run" in text
+    assert "Matched required verdict: 60 / 60 (denominator: 30 pilot capsules x 2 controls)" in text
+
+
+def test_cli_help_exits_without_running_report(monkeypatch, capsys):
+    """--help must print usage and exit 0 WITHOUT running the report."""
+    called = {"report": False}
+
+    def _no_report(*a, **k):
+        called["report"] = True
+        return "SHOULD NOT RUN"
+
+    monkeypatch.setattr(patchreport, "generate_report_text", _no_report)
+    with pytest.raises(SystemExit) as excinfo:
+        patchreport.main(["--help"])
+    assert excinfo.value.code == 0
+    out = capsys.readouterr().out
+    assert "--capsules" in out
+    assert "usage" in out.lower()
+    assert not called["report"]
+
+
+def test_cli_unknown_flag_is_an_error(monkeypatch):
+    """Routing is explicit: an unknown flag must fail loudly, never silently
+    run the pilot report (the --help bug was exactly this silence)."""
+    with pytest.raises(SystemExit) as excinfo:
+        patchreport.main(["--not-a-real-flag"])
+    assert excinfo.value.code == 2
 
