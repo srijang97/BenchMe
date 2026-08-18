@@ -186,3 +186,559 @@ def decide(m: PatchMeasurements) -> PatchVerdict:
     # passing test regressed. Every missing value and unrecognised status was
     # caught by an arm above; nothing defaults into this outcome.
     return PatchVerdict("survived", None, fields)
+
+# ---------------------------------------------------------------------------
+# The container half. Everything above stays pure: the guard test reads this
+# module's source and fails if `decide` gains an I/O import, so the driver's
+# imports sit below it and are used only here.
+# ---------------------------------------------------------------------------
+import argparse
+import hashlib
+import json
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+
+import quarters
+import record
+import runner
+import validate
+
+PILOT = (Path(__file__).resolve().parents[1] / 'docs' / 'miner'
+         / '2026-08-15-pilot-capsules.json')
+PATCHRUNS = record.OUT / 'patchruns.jsonl'
+MANIFEST = record.OUT / 'patches' / 'manifest.jsonl'
+
+CONTROL_NULL = 'control:null'
+CONTROL_GOLD = 'control:gold'
+
+
+def load_pilot(path=PILOT):
+    """The pre-registered pilot selection, enriched with what the runner needs.
+
+    Read from the TRACKED path, never from miner/out/: that directory is
+    gitignored, and the whole point of the selection is that it was committed
+    to git BEFORE the pilot ran (design spec 6.1). Reading the untracked copy
+    would silently defeat the pre-registration gate.
+
+    The selection file deliberately carries only what a HUMAN needs to audit
+    the choice -- sha, parent, quarter, oracle ids, bucket, label. Rebuilding
+    a capsule additionally needs its full touched-file list and core pin,
+    which live on the mined record. Those are joined here, by sha, from the
+    append-only store rather than copied into the selection: the selection is
+    a COMMITMENT about which capsules, and must not silently drift if a record
+    is later re-derived.
+    """
+    data = json.loads(Path(path).read_text(encoding='utf-8'))
+    mined = record.read_all(record.VALIDATED)
+    caps = []
+    for cap in data['capsules']:
+        rec = mined.get(cap['sha'])
+        if rec is None:
+            raise SystemExit(
+                'pilot capsule %s is not in %s; the selection and the corpus '
+                'have diverged' % (cap['sha'][:12], record.VALIDATED))
+        merged = dict(cap)
+        merged['files'] = rec['files']
+        merged['core_pin'] = rec.get('core_pin')
+        caps.append(merged)
+    return data['header'], caps
+
+
+def load_manifest_candidates(manifest_path=MANIFEST):
+    """Load candidate patch records from manifest.jsonl.
+
+    Filters to records with a non-null patch_path.
+    """
+    p = Path(manifest_path)
+    if not p.exists():
+        return []
+    records = []
+    with open(p, encoding='utf-8') as fh:
+        for line in fh:
+            line = line.strip()
+            if line:
+                rec = json.loads(line)
+                if rec.get('patch_path'):
+                    records.append(rec)
+    return records
+
+
+def verify_patch_file(patch_path_str, expected_sha256):
+    """Verify that a candidate patch file exists on disk and its sha256 matches.
+
+    Normalizes CRLF to LF to handle Windows host line ending conversions.
+    Returns (ok, text_or_error_reason).
+    """
+    p = record.BENCH / patch_path_str
+    if not p.exists():
+        return False, f'patch file missing: {patch_path_str}'
+    try:
+        data = p.read_bytes()
+        norm_data = data.replace(b'\r\n', b'\n')
+        actual_sha256 = hashlib.sha256(norm_data).hexdigest()
+        if actual_sha256 != expected_sha256:
+            return False, (f'sha256 mismatch for {patch_path_str}: expected '
+                           f'{expected_sha256[:12]}, got {actual_sha256[:12]}')
+        return True, norm_data.decode('utf-8')
+    except Exception as exc:
+        return False, f'failed to read patch file {patch_path_str}: {exc}'
+
+def control_patches(repo, cap):
+    """The two control patches for one capsule, in run order.
+
+    NULL is an empty diff, leaving the base state with only the test patch
+    applied -- exactly the state the capsule was mined from. Its oracle was
+    MEASURED failing there, so the required verdict is `killed`. A survival
+    means the oracle passes with no fix at all, and the capsule is not a
+    capsule.
+
+    GOLD is the commit's real code patch. Its oracle was measured passing
+    there and reproducing in pass 2, so the required verdict is `survived`.
+    A kill means the runner is broken, not the capsule.
+
+    Returns [(provenance, patch_text, required_verdict)].
+    """
+    _tests, code_paths = validate.split_paths(cap['files'])
+    gold = validate.make_patch(repo, cap['parent'], cap['sha'], code_paths)
+    return [(CONTROL_NULL, '', 'killed'),
+            (CONTROL_GOLD, gold, 'survived')]
+
+
+def _oracle_args(oracle_ids):
+    """pytest arguments selecting exactly the oracle node ids."""
+    return list(oracle_ids)
+
+
+def _setup_state(container, cap, workdir):
+    """Rebuild the capsule's base state: parent checkout, core-pin alignment,
+    the capsule's own TEST patch. Returns (targets, err).
+
+    Every failure here is OURS (design spec 4.2). The capsule could not be
+    reconstructed, so nothing was measured about the candidate patch. These
+    must NOT be routed through `decide` as applied=False, which would book
+    `invalid` and blame the generator for our own setup failure.
+    """
+    tests, _code = validate.split_paths(cap['files'])
+    if not tests:
+        return None, 'no test paths in candidate files'
+    fail = runner._checkout(container, cap['parent'], workdir)
+    if fail:
+        return None, 'checkout: ' + str(fail.reason)
+    if cap.get('core_pin'):
+        fail = runner._align_core_pin(container, workdir, cap['core_pin'])
+        if fail:
+            return None, 'core pin: ' + str(fail.reason)
+    try:
+        test_patch = validate.make_patch(
+            record.REPO, cap['parent'], cap['sha'], tests)
+    except RuntimeError as exc:
+        return None, 'make_patch: ' + str(exc)
+    fail = runner._apply(container, workdir, test_patch, 'test')
+    if fail:
+        return None, 'test patch would not apply: ' + str(fail.reason)
+    found = runner._runnable_targets(container, workdir, tests)
+    if found.err:
+        return None, found.err
+    if not found.paths:
+        return None, 'no runnable pytest target among the touched test paths'
+    return found.paths, None
+
+
+def run_one(container, cap, provenance, patch_text, logs, gold_baseline):
+    """Run ONE patch against ONE capsule; return a result record.
+
+    Two phases (design spec 3.2). Phase 1 runs the oracle node ids only,
+    median 0.6s. Phase 2 runs only when phase 1 passed, re-running the oracle
+    alongside the full suite, median 15.1s -- so the determinism check of
+    council decision 7 is nearly free, and every reported survivor has been
+    seen passing its oracle twice, in two separate pytest sessions.
+    """
+    sha = cap['sha']
+    tag = sha[:12] + '-' + provenance.replace(':', '-')
+    workdir = '/work/patchrun-' + tag
+    oracle_ids = list(cap['f2p'])
+    t0 = time.monotonic()
+    out = {
+        'sha': sha,
+        'quarter': cap['quarter'],
+        'provenance': provenance,
+        'oracle_ids': oracle_ids,
+        'timestamp': datetime.now(timezone.utc).isoformat(timespec='seconds'),
+    }
+    m = dict(applied=False, apply_error=None, phase1_oracle={},
+             phase2_oracle=None, phase2_before=dict(gold_baseline or {}),
+             phase2_after={}, oracle_ids=oracle_ids, infra_error=None)
+    try:
+        targets, err = _setup_state(container, cap, workdir)
+        if err:
+            out.update(verdict='apparatus', reason=('setup: ' + err)[:300],
+                       setup_ms=int((time.monotonic() - t0) * 1000))
+            return out
+        out['setup_ms'] = int((time.monotonic() - t0) * 1000)
+
+        ta = time.monotonic()
+        if patch_text:
+            fail = runner._apply(container, workdir, patch_text, 'candidate')
+            if fail:
+                m['apply_error'] = fail.reason
+            else:
+                m['applied'] = True
+        else:
+            m['applied'] = True
+        out['apply_ms'] = int((time.monotonic() - ta) * 1000)
+
+        if m['applied']:
+            t1 = time.monotonic()
+            status1 = runner._pytest(
+                container, workdir, _oracle_args(oracle_ids),
+                logs / (tag + '.phase1.log'), 'phase1')[0]
+            m['phase1_oracle'] = {n: status1.get(n) for n in oracle_ids}
+            out['phase1_ms'] = int((time.monotonic() - t1) * 1000)
+
+            if all(m['phase1_oracle'].get(n) == outcomes.PASSED
+                   for n in oracle_ids):
+                t2 = time.monotonic()
+                status2 = runner._pytest(
+                    container, workdir, ['tests'],
+                    logs / (tag + '.phase2.log'), 'phase2', timeout=900)[0]
+                m['phase2_oracle'] = {n: status2.get(n) for n in oracle_ids}
+                m['phase2_after'] = status2
+                out['phase2_ms'] = int((time.monotonic() - t2) * 1000)
+                out['phase2_after_map'] = status2
+
+        verdict = decide(PatchMeasurements(**m))
+        out.update(verdict=verdict.verdict, reason=verdict.reason)
+        out['regressions'] = verdict.fields.get('regressions', [])
+        out['n_regressions'] = len(out['regressions'])
+        out['phase_reached'] = verdict.fields.get('phase_reached')
+        return out
+    except runner.ContainerLost:
+        out.update(verdict='apparatus', reason='container lost')
+        raise
+    except Exception:   # noqa: BLE001 - book as error and keep the run going
+        import traceback
+        out.update(verdict='error', reason=traceback.format_exc()[-500:])
+        return out
+    finally:
+        out['total_ms'] = int((time.monotonic() - t0) * 1000)
+        try:
+            quarters.exec_in(container, ['rm', '-rf', workdir], timeout=300)
+        except Exception:   # noqa: BLE001 - cleanup must not mask a result
+            pass
+
+
+def run_pilot(capsules, dry_run=False, limit=None):
+    """Run every control patch for every pilot capsule, batched by quarter.
+
+    ONE image build and ONE container per quarter, many patches inside it:
+    image builds dominate wall time (the sublabel re-derivation spent most of
+    ~20 minutes on nine builds, not on pytest). Each patch still gets a fresh
+    workdir, removed after use, so no patch can observe another's state.
+    """
+    by_quarter = {}
+    for cap in capsules:
+        by_quarter.setdefault(cap['quarter'], []).append(cap)
+    order = sorted(by_quarter)
+    planned = sum(len(v) * 2 for v in by_quarter.values())
+
+    print('Planned patch run%s:' % (' (dry run)' if dry_run else ''))
+    for q in order:
+        n = len(by_quarter[q])
+        print('  %s: %d capsule(s) -> %d patch(es)' % (q, n, n * 2))
+    print('Total: %d capsules, %d planned patches' % (len(capsules), planned))
+    if dry_run:
+        print('dry run: no container work done')
+        return 0
+
+    written = 0
+    for q in order:
+        caps = by_quarter[q]
+        if limit is not None:
+            caps = caps[:limit]
+        img = quarters.build_quarter_image(record.REPO, q, record.LOGS)
+        if img.tag is None:
+            print('  %s: image unavailable (%s); booking apparatus for its '
+                  'capsules' % (q, img.reason))
+            for cap in caps:
+                for prov, _p, _req in [(CONTROL_NULL, '', ''),
+                                       (CONTROL_GOLD, '', '')]:
+                    record.append(PATCHRUNS, {
+                        'sha': cap['sha'], 'quarter': q, 'provenance': prov,
+                        'verdict': 'apparatus',
+                        'reason': ('image build: %s' % img.reason)[:300]})
+            continue
+        cid = quarters.start_container(img.tag, 'patchrun-%s' % q.lower())
+        if not cid:
+            print('  %s: container would not start' % q)
+            continue
+        err = quarters.install_reporter(cid)
+        if err:
+            quarters.stop_container(cid)
+            print('  %s: %s' % (q, err))
+            continue
+        logs = record.LOGS / 'patchrun' / q
+        logs.mkdir(parents=True, exist_ok=True)
+        try:
+            for cap in caps:
+                gold_baseline = {}
+                for prov, patch_text, required in control_patches(
+                        record.REPO, cap):
+                    rec = run_one(cid, cap, prov, patch_text, logs,
+                                  gold_baseline)
+                    rec['required_verdict'] = required
+                    rec['deviation'] = (rec.get('verdict') != required)
+                    # GOLD's full-suite result is the regression baseline for
+                    # every later patch of this capsule: computed once, never
+                    # recomputed (design spec, plan Task 3).
+                    if prov == CONTROL_GOLD and rec.get('phase_reached') == 'phase2':
+                        gold_baseline = rec.get('phase2_after_map') or gold_baseline
+                    record.append(PATCHRUNS, rec)
+                    written += 1
+                    flag = '  <-- DEVIATION' if rec['deviation'] else ''
+                    print('    %s %-14s %-18s %sms%s' % (
+                        cap['sha'][:12], prov, rec.get('verdict'),
+                        rec.get('total_ms'), flag), flush=True)
+        finally:
+            quarters.stop_container(cid)
+    print('appended %d record(s) to %s' % (written, PATCHRUNS))
+    return 0
+
+
+
+
+def run_candidates(capsules, candidate_records, dry_run=False, limit=None,
+                   resume=False, quarter=None):
+    """Run candidate patches against validated capsules, batched by quarter."""
+    cap_map = {c['sha']: c for c in capsules}
+    valid_cands = [r for r in candidate_records if r.get('sha') in cap_map]
+    if quarter:
+        valid_cands = [r for r in valid_cands if cap_map[r['sha']]['quarter'] == quarter]
+
+    by_quarter = {}
+    for r in valid_cands:
+        q = cap_map[r['sha']]['quarter']
+        by_quarter.setdefault(q, []).append(r)
+
+    order = sorted(by_quarter)
+    planned_cands = sum(len(v) for v in by_quarter.values())
+    unique_capsules = len(set(r['sha'] for r in valid_cands))
+
+    print('Planned candidate patch run%s:' % (' (dry run)' if dry_run else ''))
+    for q in order:
+        q_cands = by_quarter[q]
+        n_caps = len(set(r['sha'] for r in q_cands))
+        n_patches = len(q_cands)
+        print('  %s: %d capsule(s) -> %d candidate patch(es)' % (q, n_caps, n_patches))
+    print('Total: %d capsules, %d planned candidate patches' % (unique_capsules, planned_cands))
+
+    if dry_run:
+        print('dry run: no container work done')
+        return 0
+
+    existing_records = []
+    if PATCHRUNS.exists():
+        with open(PATCHRUNS, encoding='utf-8') as fh:
+            for line in fh:
+                if line.strip():
+                    existing_records.append(json.loads(line))
+
+    done_controls = set((r['sha'], r['provenance']) for r in existing_records if r.get('provenance') in (CONTROL_NULL, CONTROL_GOLD))
+    done_candidate_paths = set(r['patch_path'] for r in existing_records if r.get('patch_path'))
+    gold_baselines = {}
+    gold_reached = {}
+    for r in existing_records:
+        if r.get('provenance') == CONTROL_GOLD:
+            sha = r['sha']
+            phase2 = (r.get('phase_reached') == 'phase2')
+            gold_reached[sha] = phase2
+            if phase2 and r.get('phase2_after_map'):
+                gold_baselines[sha] = r['phase2_after_map']
+
+    written = 0
+    for q in order:
+        q_cands = by_quarter[q]
+        q_caps_shas = sorted(list(set(r['sha'] for r in q_cands)))
+        q_caps = [cap_map[sha] for sha in q_caps_shas]
+        if limit is not None:
+            q_caps = q_caps[:limit]
+
+        img = quarters.build_quarter_image(record.REPO, q, record.LOGS)
+        if img.tag is None:
+            print('  %s: image unavailable (%s); booking apparatus for candidate patches' % (q, img.reason))
+            for cap in q_caps:
+                sha = cap['sha']
+                for cand in [r for r in q_cands if r['sha'] == sha]:
+                    prov = cand['provenance']
+                    cand_patch_path = cand['patch_path']
+                    if resume and cand_patch_path in done_candidate_paths:
+                        continue
+                    rec = {
+                        'sha': sha, 'quarter': q,
+                        'family': cand['family'], 'provenance': prov,
+                        'angle': cand.get('angle'), 'patch_sha256': cand['patch_sha256'],
+                        'patch_path': cand_patch_path,
+                        'oracle_ids': list(cap['f2p']),
+                        'timestamp': datetime.now(timezone.utc).isoformat(timespec='seconds'),
+                        'verdict': 'apparatus',
+                        'reason': ('image build: %s' % img.reason)[:300],
+                        'regressions': [], 'n_regressions': 0, 'phase_reached': 'none',
+                        'total_ms': 0,
+                    }
+                    record.append(PATCHRUNS, rec)
+                    done_candidate_paths.add(cand_patch_path)
+                    written += 1
+            continue
+
+        cid = quarters.start_container(img.tag, 'patchrun-%s' % q.lower())
+        if not cid:
+            print('  %s: container would not start' % q)
+            continue
+        err = quarters.install_reporter(cid)
+        if err:
+            quarters.stop_container(cid)
+            print('  %s: %s' % (q, err))
+            continue
+
+        logs = record.LOGS / 'patchrun' / q
+        logs.mkdir(parents=True, exist_ok=True)
+        try:
+            for cap in q_caps:
+                sha = cap['sha']
+                cands_for_cap = [r for r in q_cands if r['sha'] == sha]
+
+                # Ensure GOLD baseline is established
+                if sha not in gold_baselines or sha not in gold_reached:
+                    if (sha, CONTROL_GOLD) not in done_controls or sha not in gold_baselines:
+                        _tests, code_paths = validate.split_paths(cap['files'])
+                        gold_text = validate.make_patch(record.REPO, cap['parent'], cap['sha'], code_paths)
+                        rec_gold = run_one(cid, cap, CONTROL_GOLD, gold_text, logs, gold_baseline={})
+                        rec_gold['required_verdict'] = 'survived'
+                        rec_gold['deviation'] = (rec_gold.get('verdict') != 'survived')
+                        phase2 = (rec_gold.get('phase_reached') == 'phase2')
+                        gold_reached[sha] = phase2
+                        if phase2:
+                            gold_baselines[sha] = rec_gold.get('phase2_after_map') or {}
+
+                        if (sha, CONTROL_GOLD) not in done_controls:
+                            record.append(PATCHRUNS, rec_gold)
+                            done_controls.add((sha, CONTROL_GOLD))
+                            written += 1
+                            flag = '  <-- DEVIATION' if rec_gold['deviation'] else ''
+                            print('    %s %-14s %-18s %sms%s' % (
+                                sha[:12], CONTROL_GOLD, rec_gold.get('verdict'),
+                                rec_gold.get('total_ms'), flag), flush=True)
+
+                for cand in cands_for_cap:
+                    cand_prov = cand['provenance']
+                    cand_patch_path = cand['patch_path']
+                    patch_name = Path(cand_patch_path).name
+                    if resume and cand_patch_path in done_candidate_paths:
+                        continue
+
+                    ok, text_or_err = verify_patch_file(cand_patch_path, cand['patch_sha256'])
+                    if not ok:
+                        rec = {
+                            'sha': sha,
+                            'quarter': q,
+                            'family': cand['family'],
+                            'provenance': cand_prov,
+                            'angle': cand.get('angle'),
+                            'patch_sha256': cand['patch_sha256'],
+                            'patch_path': cand_patch_path,
+                            'oracle_ids': list(cap['f2p']),
+                            'timestamp': datetime.now(timezone.utc).isoformat(timespec='seconds'),
+                            'verdict': 'apparatus',
+                            'reason': text_or_err[:300],
+                            'regressions': [],
+                            'n_regressions': 0,
+                            'phase_reached': 'none',
+                            'total_ms': 0,
+                        }
+                        record.append(PATCHRUNS, rec)
+                        done_candidate_paths.add(cand_patch_path)
+                        written += 1
+                        print('    %s %-14s %-16s %-18s %sms' % (
+                            sha[:12], cand_prov[:14], patch_name, 'apparatus', 0), flush=True)
+                        continue
+
+                    if not gold_reached.get(sha, False):
+                        rec = {
+                            'sha': sha,
+                            'quarter': q,
+                            'family': cand['family'],
+                            'provenance': cand_prov,
+                            'angle': cand.get('angle'),
+                            'patch_sha256': cand['patch_sha256'],
+                            'patch_path': cand_patch_path,
+                            'oracle_ids': list(cap['f2p']),
+                            'timestamp': datetime.now(timezone.utc).isoformat(timespec='seconds'),
+                            'verdict': 'apparatus',
+                            'reason': 'no gold baseline',
+                            'regressions': [],
+                            'n_regressions': 0,
+                            'phase_reached': 'none',
+                            'total_ms': 0,
+                        }
+                        record.append(PATCHRUNS, rec)
+                        done_candidate_paths.add(cand_patch_path)
+                        written += 1
+                        print('    %s %-14s %-16s %-18s %sms' % (
+                            sha[:12], cand_prov[:14], patch_name, 'apparatus', 0), flush=True)
+                        continue
+
+                    gold_baseline = gold_baselines.get(sha, {})
+                    rec = run_one(cid, cap, cand_prov, text_or_err, logs, gold_baseline)
+                    rec['family'] = cand['family']
+                    rec['angle'] = cand.get('angle')
+                    rec['patch_sha256'] = cand['patch_sha256']
+                    rec['patch_path'] = cand_patch_path
+                    record.append(PATCHRUNS, rec)
+                    done_candidate_paths.add(cand_patch_path)
+                    written += 1
+                    print('    %s %-14s %-16s %-18s %sms' % (
+                        sha[:12], cand_prov[:14], patch_name, rec.get('verdict'), rec.get('total_ms')), flush=True)
+        finally:
+            quarters.stop_container(cid)
+
+    print('appended %d record(s) to %s' % (written, PATCHRUNS))
+    return 0
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(
+        description='Run patches against validated capsules and report what '
+                    'their oracles say.')
+    parser.add_argument('--pilot', action='store_true',
+                        help='run the pre-registered pilot selection')
+    parser.add_argument('--candidates', action='store_true',
+                        help='run candidate patches catalogued in manifest.jsonl')
+    parser.add_argument('--resume', action='store_true',
+                        help='skip (sha, provenance) pairs already present in patchruns.jsonl')
+    parser.add_argument('--dry-run', action='store_true',
+                        help='plan only; touch no container')
+    parser.add_argument('--limit', type=int, default=None,
+                        help='max capsules per quarter')
+    parser.add_argument('--quarter', default=None,
+                        help='restrict to one quarter')
+    args = parser.parse_args(argv)
+    if not args.pilot and not args.candidates:
+        parser.error('nothing to do: pass --pilot or --candidates')
+
+    _header, capsules = load_pilot()
+    if args.quarter:
+        capsules = [c for c in capsules if c['quarter'] == args.quarter]
+    record.OUT.mkdir(parents=True, exist_ok=True)
+    record.LOGS.mkdir(parents=True, exist_ok=True)
+
+    if args.candidates:
+        candidate_records = load_manifest_candidates()
+        return run_candidates(capsules, candidate_records, dry_run=args.dry_run,
+                              limit=args.limit, resume=args.resume,
+                              quarter=args.quarter)
+
+    return run_pilot(capsules, dry_run=args.dry_run, limit=args.limit)
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

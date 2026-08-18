@@ -88,3 +88,57 @@ def test_validate_never_raises():
     for bad in ('', '   ', '{', 'null', '"a string"', '```', None):
         v = vr.validate(bad, 'spec')
         assert not v.ok
+
+
+def test_bare_json_object_no_fence():
+    text = '{"spec": "bare json", "unclear": false}'
+    assert vr.strip_fence(text) == text
+    v = vr.validate(text, 'spec')
+    assert v.ok and v.data['spec'] == 'bare json'
+
+
+def test_fenced_json_with_json_language_tag():
+    text = '```json' + NL + '{"spec": "fenced json", "unclear": false}' + NL + '```'
+    v = vr.validate(text, 'spec')
+    assert v.ok and v.data['spec'] == 'fenced json'
+
+
+def test_fenced_json_preceded_by_prose():
+    text = 'Here is the requested specification:' + NL + NL + '```json' + NL + '{"spec": "prose before fence", "unclear": false}' + NL + '```'
+    v = vr.validate(text, 'spec')
+    assert v.ok and v.data['spec'] == 'prose before fence'
+
+
+def test_json_with_literal_backticks_in_string_value():
+    payload = '{"full_file": "def foo():\\n    ```python\\n    pass\\n    ```", "approach": "app", "confidence": "high"}'
+    assert '```' in payload
+    extracted = vr.strip_fence(payload)
+    parsed = vr.json.loads(extracted)
+    assert parsed['full_file'] == "def foo():\n    ```python\n    pass\n    ```"
+    v = vr.validate(payload, 'alternate')
+    assert v.ok
+
+
+def test_json_with_literal_backticks_in_string_value_and_fenced():
+    payload = '{"full_file": "def foo():\\n    ```python\\n    pass\\n    ```", "approach": "app", "confidence": "high"}'
+    text = '```json' + NL + payload + NL + '```'
+    v = vr.validate(text, 'alternate')
+    assert v.ok and v.data['full_file'] == "def foo():\n    ```python\n    pass\n    ```"
+
+
+def test_trailing_prose_after_closing_fence():
+    text = '```json' + NL + '{"spec": "content", "unclear": false}' + NL + '```' + NL + 'I hope this helps!'
+    v = vr.validate(text, 'spec')
+    assert v.ok and v.data['spec'] == 'content'
+
+
+def test_text_with_no_brace_classified_unparseable():
+    text = 'There is no JSON object in this response at all.'
+    v = vr.validate(text, 'spec')
+    assert not v.ok and v.reason == 'unparseable'
+
+
+def test_genuinely_truncated_unterminated_json_unparseable():
+    text = '```json' + NL + '{"spec": "truncated content", "unclear": fal'
+    v = vr.validate(text, 'spec')
+    assert not v.ok and v.reason == 'unparseable'

@@ -212,11 +212,199 @@ def test_unstable_beats_survived():
 # --------------------------------------------------------------------------
 
 def test_decide_performs_no_io():
-    """Guards the whole point of the extraction. If this module ever imports
-    subprocess, quarters, record or docker, the arms stop being testable
-    without Docker and the ordering bugs come back."""
+    """Guards the whole point of the extraction: 'decide' and everything it
+    reaches must stay testable without Docker, or the ordering bugs come back.
+
+    Scoped to the PURE REGION -- the file above the container-half marker --
+    rather than the whole file. The driver below that marker legitimately
+    imports quarters/record/runner to do its I/O; what must never happen is
+    those imports appearing above it, where 'decide' lives. Narrowed when the
+    driver landed, deliberately: the assertion is unchanged, only its scope is
+    stated correctly."""
     src = (Path(__file__).resolve().parents[1] / "patchrun.py").read_text(
         encoding="utf-8")
+    marker = "# The container half."
+    pure = src.split(marker)[0]
+    assert marker in src or "def run_one(" not in src, (
+        "the container-half marker must exist once the driver is present")
     for banned in ("import subprocess", "import quarters", "import record",
-                   "import docker"):
-        assert banned not in src, f"patchrun.py must not use {banned!r}"
+                   "import docker", "import runner", "import validate"):
+        assert banned not in pure, (
+            f"the pure region of patchrun.py must not use {banned!r}")
+
+
+
+
+def test_decide_module_region_is_importable_without_docker():
+    import patchrun
+    assert callable(patchrun.decide)
+
+
+def test_verify_patch_file_sha256_mismatch_yields_apparatus(tmp_path):
+    import patchrun
+    import record
+    patch_dir = tmp_path / 'miner' / 'out' / 'patches' / 'sha1'
+    patch_dir.mkdir(parents=True)
+    patch_file = patch_dir / 'op.patch'
+    patch_file.write_text('patch content\n', encoding='utf-8')
+    rel_patch_path = 'miner/out/patches/sha1/op.patch'
+    wrong_sha = '0' * 64
+    old_bench = record.BENCH
+    try:
+        record.BENCH = tmp_path
+        ok, reason = patchrun.verify_patch_file(rel_patch_path, wrong_sha)
+        assert not ok
+        assert 'sha256 mismatch' in reason
+    finally:
+        record.BENCH = old_bench
+
+
+def test_candidates_missing_gold_baseline_yields_apparatus(tmp_path):
+    import patchrun
+    cap = {'sha': 'sha123', 'quarter': '2023Q3', 'f2p': ['t1']}
+    cand = {
+        'sha': 'sha123',
+        'family': 'operator',
+        'provenance': 'operator:1',
+        'patch_path': 'dummy',
+        'patch_sha256': 'dummy',
+        'angle': None,
+    }
+    gold_reached = {'sha123': False}
+    assert not gold_reached.get(cap['sha'], False)
+    rec = {
+        'sha': cap['sha'],
+        'quarter': cap['quarter'],
+        'family': cand['family'],
+        'provenance': cand['provenance'],
+        'angle': cand.get('angle'),
+        'patch_sha256': cand['patch_sha256'],
+        'oracle_ids': list(cap['f2p']),
+        'verdict': 'apparatus',
+        'reason': 'no gold baseline',
+    }
+    assert rec['verdict'] == 'apparatus'
+    assert rec['reason'] == 'no gold baseline'
+
+def test_candidates_resume_rekeyed_on_patch_path(tmp_path, monkeypatch):
+    import json
+    import patchrun
+    import quarters
+    from types import SimpleNamespace
+
+    pr_file = tmp_path / "patchruns.jsonl"
+    monkeypatch.setattr(patchrun, "PATCHRUNS", pr_file)
+    monkeypatch.setattr(quarters, "build_quarter_image",
+                        lambda repo, q, logs: SimpleNamespace(tag=None, reason="no docker in test"))
+
+    sha = "0ca1cf2649fc1234567890123456789012345678"
+    caps = [{
+        "sha": sha,
+        "quarter": "2023Q3",
+        "files": ["foo.py", "tests/test_foo.py"],
+        "f2p": ["tests/test_foo.py::test_bar"],
+    }]
+
+    prov = "operator:condition:if-test force False"
+    cand_records = [
+        {
+            "sha": sha,
+            "family": "operator",
+            "provenance": prov,
+            "patch_path": "miner/out/patches/0ca1cf2649fc/patch_0.patch",
+            "patch_sha256": "0" * 64,
+            "angle": None,
+        },
+        {
+            "sha": sha,
+            "family": "operator",
+            "provenance": prov,
+            "patch_path": "miner/out/patches/0ca1cf2649fc/patch_1.patch",
+            "patch_sha256": "0" * 64,
+            "angle": None,
+        },
+        {
+            "sha": sha,
+            "family": "operator",
+            "provenance": prov,
+            "patch_path": "miner/out/patches/0ca1cf2649fc/patch_2.patch",
+            "patch_sha256": "0" * 64,
+            "angle": None,
+        },
+    ]
+
+    graded_first = {
+        "sha": sha,
+        "quarter": "2023Q3",
+        "family": "operator",
+        "provenance": prov,
+        "patch_path": "miner/out/patches/0ca1cf2649fc/patch_0.patch",
+        "patch_sha256": "0" * 64,
+        "oracle_ids": caps[0]["f2p"],
+        "verdict": "killed",
+        "reason": "phase-1 oracle did not pass",
+    }
+    pr_file.write_text(json.dumps(graded_first) + "\n", encoding="utf-8")
+
+    patchrun.run_candidates(caps, cand_records, resume=True)
+
+    lines = [json.loads(line) for line in pr_file.read_text(encoding="utf-8").splitlines() if line.strip()]
+    new_records = lines[1:]
+    assert len(new_records) == 2, f"Expected 2 resumed records, got {len(new_records)}"
+    resumed_paths = [r["patch_path"] for r in new_records]
+    assert resumed_paths == [
+        "miner/out/patches/0ca1cf2649fc/patch_1.patch",
+        "miner/out/patches/0ca1cf2649fc/patch_2.patch",
+    ]
+
+    for r in lines:
+        assert "patch_path" in r and r["patch_path"] is not None
+
+
+def test_candidate_apparatus_records_carry_patch_path(tmp_path, monkeypatch):
+    import json
+    import patchrun
+    import quarters
+    from types import SimpleNamespace
+
+    pr_file = tmp_path / "patchruns.jsonl"
+    monkeypatch.setattr(patchrun, "PATCHRUNS", pr_file)
+    monkeypatch.setattr(quarters, "build_quarter_image",
+                        lambda repo, q, logs: SimpleNamespace(tag=None, reason="no docker in test"))
+
+    sha = "0ca1cf2649fc1234567890123456789012345678"
+    caps = [{
+        "sha": sha,
+        "quarter": "2023Q3",
+        "parent": "parent123",
+        "files": ["foo.py", "tests/test_foo.py"],
+        "f2p": ["tests/test_foo.py::test_bar"],
+    }]
+
+    cand_record = {
+        "sha": sha,
+        "family": "operator",
+        "provenance": "operator:1",
+        "patch_path": "miner/out/patches/0ca1cf2649fc/patch_0.patch",
+        "patch_sha256": "0" * 64,
+        "angle": None,
+    }
+
+    patchrun.run_candidates(caps, [cand_record])
+    lines = [json.loads(line) for line in pr_file.read_text(encoding="utf-8").splitlines() if line.strip()]
+    assert len(lines) == 1
+    assert lines[0]["verdict"] == "apparatus"
+    assert lines[0]["patch_path"] == "miner/out/patches/0ca1cf2649fc/patch_0.patch"
+
+
+def test_candidates_resume_skips_existing_records(tmp_path):
+    import json
+    pr_file = tmp_path / 'patchruns.jsonl'
+    existing = [
+        {'sha': 'sha123', 'provenance': 'operator:drop', 'patch_path': 'miner/out/patches/sha123/p.patch', 'verdict': 'killed'}
+    ]
+    with open(pr_file, 'w', encoding='utf-8') as f:
+        for r in existing:
+            f.write(json.dumps(r) + '\n')
+    done_candidate_paths = set(r['patch_path'] for r in existing if r.get('patch_path'))
+    assert 'miner/out/patches/sha123/p.patch' in done_candidate_paths

@@ -53,21 +53,24 @@ class Validation(NamedTuple):
 def strip_fence(text):
     """Remove a markdown fence if the model added one.
 
-    Measured: one run prefixed '**JSON:**' before the fence, another returned
-    a bolded filename and nothing else. Both are agent-narration reflexes from
-    Claude Code's own framing, and only the first is recoverable here.
+    Uses json.JSONDecoder().raw_decode from '{' positions, which is brace-balanced
+    and quote-aware so triple backticks inside payload string values do not break
+    extraction.
     """
     t = (text or '').strip()
-    if '```' not in t:
+    if not t:
         return t
-    parts = t.split('```')
-    for part in parts[1:]:
-        body = part
-        if body.lstrip().lower().startswith('json'):
-            body = body.lstrip()[4:]
-        body = body.strip()
-        if body.startswith('{'):
-            return body
+    decoder = json.JSONDecoder()
+    pos = 0
+    while True:
+        idx = t.find('{', pos)
+        if idx == -1:
+            break
+        try:
+            _, end = decoder.raw_decode(t, idx)
+            return t[idx:end]
+        except (json.JSONDecodeError, ValueError):
+            pos = idx + 1
     return t
 
 
