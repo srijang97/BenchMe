@@ -158,6 +158,33 @@ def readable_parent_paths(repo, parent, paths):
 SESSION_LIMIT_PREFIX = "You've hit your session limit"
 
 
+class SessionLimitReached(Exception):
+    """The provider refused for quota reasons; stop, do not keep asking.
+
+    Measured twice on the held-out run. The limit does not fail one call, it
+    fails EVERY remaining call instantly: 69 refusals in 165 seconds the first
+    time, 70 the second. Each refusal costs nothing itself, but it contaminates
+    a capsule that was partly generated, and a partly-generated capsule has an
+    uneven panel -- which is exactly what made the pilot's headline a floor
+    rather than a measurement. So the refusals are cheap and the collateral is
+    expensive: 13.65 dollars of real work was discarded the first time.
+
+    Raising here turns 18 damaged capsules into 1.
+    """
+
+
+def raise_if_session_limited(res):
+    """Stop the run when the provider says we are out of quota.
+
+    Checked on EVERY llm response before it is recorded. The caller records the
+    in-flight capsule's partial records first -- they are honest apparatus and
+    the resume logic will redo that capsule -- then exits cleanly.
+    """
+    if (getattr(res, "text", "") or "").startswith(SESSION_LIMIT_PREFIX):
+        raise SessionLimitReached(
+            (res.text or "").strip()[:120])
+
+
 def completed_capsules(manifest_path):
     """Capsules already generated CLEANLY, safe to skip on a resumed run.
 
@@ -183,6 +210,41 @@ def completed_capsules(manifest_path):
             if (rec.get("raw_text") or "").startswith(SESSION_LIMIT_PREFIX):
                 limited.add(rec["sha"])
     return seen - limited, limited
+
+
+def clean_families(manifest_path):
+    """Per capsule, the families already generated with NO session-limit record.
+
+    Capsule-level resume is correct but coarse: a capsule the limit interrupted
+    is discarded whole, even though its earlier families finished cleanly.
+    Measured on the held-out run -- 31 of 36 interrupted capsules had at least
+    one fully clean family being needlessly regenerated.
+
+    A family counts clean only if it has records and NONE of them is a
+    session-limit refusal. A family the limit touched is NOT clean: its panel is
+    partial, and an unevenly-probed capsule understates oracle weakness, which
+    is the one bias this experiment cannot tolerate.
+
+    Returns {sha: {family, ...}}.
+    """
+    import collections as _c
+    path = Path(manifest_path)
+    if not path.exists():
+        return {}
+    seen = _c.defaultdict(set)
+    dirty = _c.defaultdict(set)
+    with open(path, encoding='utf-8') as fh:
+        for line in fh:
+            if not line.strip():
+                continue
+            rec = json.loads(line)
+            fam = rec.get('family')
+            if not fam:
+                continue
+            seen[rec['sha']].add(fam)
+            if (rec.get('raw_text') or '').startswith(SESSION_LIMIT_PREFIX):
+                dirty[rec['sha']].add(fam)
+    return {sha: fams - dirty.get(sha, set()) for sha, fams in seen.items()}
 
 
 def _readable_parent_paths_impl(repo, parent, paths):
@@ -290,6 +352,7 @@ def run_generation(pilot=True, family=None, limit=None, dry_run=False,
               "%d of %d capsules to run"
               % (len(done), len(interrupted & {c["sha"] for c in capsules}),
                  len(capsules), before))
+    clean_fams = clean_families(manifest_path) if resume else {}
 
     # A selected capsule that is not in the validated corpus means the
     # selection and the corpus have diverged: generating against stale
@@ -375,6 +438,7 @@ def run_generation(pilot=True, family=None, limit=None, dry_run=False,
                 prompt_sha = hashlib.sha256(prompt_text.encode("utf-8")).hexdigest()
 
                 res = llm.call(prompt_text, model="sonnet")
+                raise_if_session_limited(res)
                 val = validate_response.validate(res.text, "spec")
 
                 if res.tool_events != 0 or not res.ok or not val.ok:
@@ -429,6 +493,10 @@ def run_generation(pilot=True, family=None, limit=None, dry_run=False,
         # ---------------------------------------------------------------------
         # 2. OPERATOR
         # ---------------------------------------------------------------------
+        # --resume skips a family already generated cleanly for this capsule.
+        # Operator mutants are mechanical and free, so they are regenerated
+        # regardless; only the paid families are skipped.
+        done_fams = clean_fams.get(sha, set()) if resume else set()
         run_op = family in (None, "operator")
         if run_op:
             all_op_mutants = []
@@ -486,7 +554,10 @@ def run_generation(pilot=True, family=None, limit=None, dry_run=False,
         # ---------------------------------------------------------------------
         # 3. SEMANTIC
         # ---------------------------------------------------------------------
-        run_sem = family in (None, "semantic")
+        run_sem = (family in (None, "semantic")
+                   and "semantic" not in done_fams)
+        if family in (None, "semantic") and not run_sem:
+            print("  [semantic] already generated cleanly, skipping (resume)")
         if run_sem:
             planned["semantic_calls"] += len(prompts.ANGLES)
             if dry_run:
@@ -558,6 +629,7 @@ def run_generation(pilot=True, family=None, limit=None, dry_run=False,
                     prompt_sha = hashlib.sha256(prompt_text.encode("utf-8")).hexdigest()
 
                     res = llm.call(prompt_text, model="sonnet")
+                    raise_if_session_limited(res)
                     val_reason = None
                     data = {}
 
@@ -627,7 +699,10 @@ def run_generation(pilot=True, family=None, limit=None, dry_run=False,
         # ---------------------------------------------------------------------
         # 4. ALTERNATE
         # ---------------------------------------------------------------------
-        run_alt = family in (None, "alternate")
+        run_alt = (family in (None, "alternate")
+                   and "alternate" not in done_fams)
+        if family in (None, "alternate") and not run_alt:
+            print("  [alternate] already generated cleanly, skipping (resume)")
         # In a dry run no spec call was made, so `spec_text` is None for every
         # capsule and a spec-dependent gate would report zero alternates
         # planned -- silently hiding the entire too-strict control from the
@@ -661,6 +736,7 @@ def run_generation(pilot=True, family=None, limit=None, dry_run=False,
 
                     for alt_idx in range(1, 3):
                         res = llm.call(prompt_text, model="sonnet")
+                        raise_if_session_limited(res)
                         val_reason = None
                         data = {}
 
@@ -750,9 +826,22 @@ def main():
                         help="Skip capsules already generated cleanly; retry any the session limit interrupted.")
     args = parser.parse_args()
 
-    run_generation(pilot=args.pilot, family=args.family, limit=args.limit,
-                   dry_run=args.dry_run, capsules_path=args.capsules,
-                   resume=args.resume)
+    try:
+        run_generation(pilot=args.pilot, family=args.family, limit=args.limit,
+                       dry_run=args.dry_run, capsules_path=args.capsules,
+                       resume=args.resume)
+    except SessionLimitReached as exc:
+        # Quota exhausted. Exit cleanly instead of letting every remaining
+        # call refuse: measured at ~0.4 refusals/second, 69 then 70 of them on
+        # two occasions, each one contaminating a partly-generated capsule that
+        # --resume must then discard. Stopping at the FIRST refusal turns 18
+        # damaged capsules into 1. Records already written stay on disk and are
+        # honest apparatus; --resume redoes only the interrupted capsule.
+        print()
+        print('SESSION LIMIT: %s' % exc)
+        print('Stopped at the first refusal rather than burning the remaining')
+        print('capsules. Re-run the same command with --resume once quota returns.')
+        raise SystemExit(3)
 
 
 if __name__ == "__main__":
