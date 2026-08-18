@@ -143,7 +143,42 @@ def check_drift(old_source: str, new_source: str, regs: list) -> bool:
 
 
 def failure_kind_for(res):
-    """Map an LLMResult to a failure kind, per status discipline.
+    """Map an LLMResult to a failure kind, per status discipline."""
+    if res.tool_events != 0 or res.rc != 0:
+        return "apparatus"
+    if not res.ok:
+        return res.failure or "invalid"
+    return None
+
+
+def readable_parent_paths(repo, parent, paths):
+    """The subset of `paths` that actually exists at `parent`, plus what was skipped.
+
+    A commit frequently ADDS a file -- a changelog entry, a new doc -- and
+    validate.split_paths counts it as a code path. There is nothing at the
+    parent to read, so `git show parent:<path>` fails.
+
+    That is a property of the CAPSULE, not a failure of the generator and not a
+    failure of our tooling: there is simply nothing there to mutate. It must
+    never abort the run. Measured the hard way -- capsule 7b526de44882 lists
+    `changes/6479-adriangb.md`, which the commit creates, and the unguarded read
+    killed a 50-capsule run at capsule 26, taking the remaining 24 with it.
+    6 of those 50 capsules carry a non-python code path.
+
+    Returns (sources, skipped) where `skipped` maps path -> reason, so the
+    skip is always visible rather than silent.
+    """
+    sources, skipped = {}, {}
+    for p in paths:
+        try:
+            sources[p] = get_file_content(repo, parent, p)
+        except RuntimeError as exc:
+            skipped[p] = str(exc)
+    return sources, skipped
+
+
+def _legacy_failure_kind_for(res):
+    """Superseded by failure_kind_for above; kept only so the diff stays small.
 
     apparatus = OUR tooling failed. The trace gate is non-negotiable: rc != 0
     or any tool event is apparatus, always. Otherwise the generator reported
@@ -272,12 +307,17 @@ def run_generation(pilot=True, family=None, limit=None, dry_run=False,
             else:
                 ref_diff = validate.make_patch(record.REPO, parent, sha, code_paths)
                 reg_chunks = []
-                for p in code_paths:
-                    src_p = get_file_content(record.REPO, parent, p)
+                spec_sources, spec_skipped = readable_parent_paths(
+                    record.REPO, parent, code_paths)
+                if spec_skipped:
+                    print("  [spec] skipped %d unreadable-at-parent path(s): %s"
+                          % (len(spec_skipped), ", ".join(sorted(spec_skipped))))
+                for p in [q for q in code_paths if q in spec_sources]:
+                    src_p = spec_sources[p]
                     lines_added = regions.changed_lines(record.REPO, parent, sha, p, added_only=True)
                     regs_p = regions.enclosing_regions(src_p, lines_added)
                     rt = regions.render_region(src_p, regs_p, changed=lines_added)
-                    if len(code_paths) > 1:
+                    if len(spec_sources) > 1:
                         reg_chunks.append(f"### FILE: {p}\n" + rt)
                     else:
                         reg_chunks.append(rt)
@@ -358,7 +398,13 @@ def run_generation(pilot=True, family=None, limit=None, dry_run=False,
                 out_dir = patches_root / sha12
                 out_dir.mkdir(parents=True, exist_ok=True)
                 for op_idx, mut in enumerate(all_op_mutants, 1):
-                    src_parent = get_file_content(record.REPO, parent, mut.path)
+                    op_src, op_skipped = readable_parent_paths(
+                        record.REPO, parent, [mut.path])
+                    if mut.path in op_skipped:
+                        # Nothing at the parent to diff against: a property of
+                        # the capsule, not a generator failure. Skip, never abort.
+                        continue
+                    src_parent = op_src[mut.path]
                     patch_text = make_unified_diff(src_parent, mut.source, mut.path)
                     patch_name = f"operator-{op_idx:02d}.patch"
                     patch_file = out_dir / patch_name
@@ -402,8 +448,13 @@ def run_generation(pilot=True, family=None, limit=None, dry_run=False,
                 regions_by_path = {}
                 reg_chunks = []
                 mutable_paths = []
-                for p in code_paths:
-                    src_p = get_file_content(record.REPO, parent, p)
+                sem_sources, sem_skipped = readable_parent_paths(
+                    record.REPO, parent, code_paths)
+                if sem_skipped:
+                    print("  [semantic] skipped %d unreadable-at-parent path(s): %s"
+                          % (len(sem_skipped), ", ".join(sorted(sem_skipped))))
+                for p in [q for q in code_paths if q in sem_sources]:
+                    src_p = sem_sources[p]
                     lines_added = regions.changed_lines(record.REPO, parent, sha, p, added_only=False)
                     regs_p = regions.enclosing_regions(src_p, lines_added)
                     if not regs_p:
@@ -547,7 +598,12 @@ def run_generation(pilot=True, family=None, limit=None, dry_run=False,
                     print("  [alternate] Planned: 2 LLM calls (Sonnet, whole-file context)")
                 else:
                     path = code_paths[0]
-                    src_parent = get_file_content(record.REPO, parent, path)
+                    alt_src, alt_skipped = readable_parent_paths(
+                        record.REPO, parent, [path])
+                    if path in alt_skipped:
+                        print("  [alternate] skipped: %s unreadable at parent" % path)
+                        continue
+                    src_parent = alt_src[path]
                     # NOTE: build_alternate_prompt takes NO reference diff
                     prompt_text = prompts.build_alternate_prompt(subject, spec_text, src_parent, path)
                     prompt_sha = hashlib.sha256(prompt_text.encode("utf-8")).hexdigest()
