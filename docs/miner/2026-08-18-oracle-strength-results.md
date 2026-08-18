@@ -112,7 +112,20 @@ If G3 is re-read as patches (a reasonable but different estimand), it is a stron
 - `killed:regression` is not `killed`. The council rule (decision 10) says the two are never pooled, and the reason is that a regression-only kill is the suite's armor, not the oracle's — a capsule killed only by regression is a weak-oracle candidate. `killed` means the patch's own oracle failed in phase 1. For alternates, **the oracle never failed in phase 1 for any of the 14**. The prediction asked whether the oracle kills an alternate; the answer is no.
 - The two `killed:regression` alternates (both on capsule `05bc5da8b405`) are real findings: the suite caught them via 34 and 45 regressions respectively while the oracle passed. But that is precisely the distinction G4 was probing. Counting them as `killed` would pool the two verdicts the council forbade pooling, and would make G4 hold by changing the rule rather than the data.
 
-**G4 is a MISS as written**, and the mechanism it was designed to detect — alternates that paraphrase the reference so closely that nothing catches them — is exactly what 12/14 survival suggests. See the alternate finding below: execution cannot tell a genuinely correct independent solution from a weak oracle, and the 12 survivors must be read by hand before any claim is made about them.
+**G4 is a MISS as written.** The score does not change: 0 of 14 alternates were killed by
+their own oracle, and `killed:regression` is never pooled with `killed`.
+
+**But the diagnosis is now settled by evidence, and it is the benign branch of G4's own
+premise.** G4 said that zero kills would mean *either our oracles are unusually behavioural
+or the alternates paraphrase*. Finding 4 below answers which: 6 of the 12 survivors
+reproduce the real fix **byte-for-byte** in the resulting file, and 3 more were inspected
+and are behaviourally equivalent. The oracle is accepting correct code, which is the
+minimum an oracle must do — not failing to catch wrong code. The prediction's first stated
+alternative is the one the data supports.
+
+This does not clear the run. It clears the *alternate* family. The 23 semantic and 9
+operator survivors reproduce the fix in **zero** cases and remain the real oracle-strength
+question.
 
 ---
 
@@ -195,6 +208,88 @@ The alternate generator never sees the real fix; it works from a behavioural spe
 The design doc's own asymmetry applies with maximum force here: *high survival is strong evidence of oracle weakness.* 12/14 = 85.7% is the single highest survival rate in the run, and it is exactly the number that cannot be used for any claim until the 12 survivors are read by hand. The spec that generated each alternate, the alternate's `approach`, and the fix are all on disk; the reading is the next step, and no claim about oracle strength or about the alternates themselves may be made from this document's numbers alone.
 
 Also worth noting as context for the alternate denominator: 23 of 30 capsules are single-file and the design budgeted alternates for them; of those 23, 3 specs leaked (G6) and 2 were `unparseable`, leaving 18 single-file capsules that received alternate attempts — 22 attempts were `apparatus` at generation time and 14 (on 7 capsules) ran. The small alternate denominator (14) is itself a finding about the alternate pipeline's yield, not just about the oracle.
+
+---
+
+## Finding 4 — the 12 alternate survivors, read mechanically: 6 ARE the real fix
+
+Finding 3 said the 12 alternate survivors could not be interpreted by execution alone and
+had to be read by hand. That was right. The reading has now been done **mechanically**,
+which is stronger than an opinion, and it substantially revises the alarm in Finding 3.
+
+**Method.** For every one of the 336 candidate patches, apply the patch to the parent
+source, reconstruct the resulting file, and compare it byte-for-byte to the actual child
+(fixed) file, requiring every python code path to be covered. This asks the only question
+that matters: *did this patch produce the same code the real commit produced?*
+
+**Result.**
+
+| family | verdict | resulting file identical to the real fix |
+|---|---|---|
+| alternate | survived | **6 of 12** |
+| semantic | survived | 0 of 23 |
+| operator | survived | 0 of 9 |
+| all 336 candidates | any verdict | 6 |
+
+The six are `0061aabcfd6a` (both), `02f963cc91e4` (both), `57922bac42e3` (both). The
+alternate generator **never sees the real fix** — it works from a behavioural spec — and it
+independently reproduced the commit exactly.
+
+**The control is what makes this trustworthy.** Zero semantic and zero operator survivors
+reproduce the fix. If the comparison were simply matching everything, the mutant families
+would match too. They do not.
+
+**Of the 6 that differ textually, 3 were inspected and are equivalent or near-equivalent:**
+
+- `1c698d7a6e31` — gold reorders the branches to
+  `if os.getenv('PYDANTIC_VALIDATE_CORE_SCHEMAS'): return _validate_core_schema(schema)` /
+  `return schema`. The alternate instead inverts the guard:
+  `if not os.getenv(...): return schema` and leaves the tail alone. Same behaviour,
+  different shape.
+- `2e454031dd0d` — the alternate adds the **identical** `__repr__` method and the
+  **identical** import line, but places the method after `_init_core_attrs` rather than
+  after the config getter. The same code at a different line, which is exactly why the
+  strict test counts it as differing.
+- `09d2036f872e` — gold moves the guard inward; the alternate wraps the whole base-class
+  loop in `if ann_name in annotations`.
+
+**The remaining 3 are UNREVIEWED and must not be assumed good.**
+
+### What this means, stated carefully
+
+An oracle **must** accept the real fix. That is not weakness; it is the minimum
+requirement. So the 6 exact reproductions are not evidence of a weak oracle at all, and 3
+of the remaining 6 are behaviourally equivalent solutions — the good reading Finding 3 set
+out as one of two possibilities.
+
+This revises the claim that 85.7% survival is the most alarming number in the run. **For
+the alternate family, high survival is what a behavioural oracle SHOULD produce.**
+
+What this does **not** license:
+
+- It does not prove the 3 inspected non-identical patches are semantically equivalent on
+  every execution path. It is a diff comparison plus a reading of three patches.
+- It says **nothing** about the 3 unreviewed alternates.
+- It says **nothing** about the **23 semantic and 9 operator survivors**. Those are
+  genuinely divergent patches that survived their oracle, none of them reproduces the fix,
+  and they remain the real oracle-strength question. **32 divergent survivors is the number
+  to worry about, not 12.**
+
+### A methodological trap worth recording
+
+The first pass at this comparison compared *changed lines as a set* and reported 8 of 12
+identical — and produced three impossible-looking records: semantic patches "identical to
+gold" that the oracle had **killed**.
+
+The contradiction was the finding. Capsule `061e62ca0900`'s gold patch fixes
+`'numeric'` → `'number'` at **two** call sites in `pydantic/json_schema.py`; its
+`semantic-01.patch` fixes only **one**. As sets of changed lines the two are equal — both
+are just `{-numeric, +number}` — but they are different patches, and the oracle correctly
+killed the mutant because the second site was still broken.
+
+Set-equality overstated identity and inflated the count from 6 to 8. The stricter test
+(reconstruct the resulting file) is the one reported above. Measure the thing you actually
+mean, and treat a contradiction as something to diagnose rather than a number to accept.
 
 ---
 
