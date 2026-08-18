@@ -273,8 +273,8 @@ def run_generation(pilot=True, family=None, limit=None, dry_run=False):
                 out_dir = PATCHES_DIR / sha12
                 out_dir.mkdir(parents=True, exist_ok=True)
                 for op_idx, mut in enumerate(all_op_mutants, 1):
-                    src_sha = get_file_content(record.REPO, sha, mut.path)
-                    patch_text = make_unified_diff(src_sha, mut.source, mut.path)
+                    src_parent = get_file_content(record.REPO, parent, mut.path)
+                    patch_text = make_unified_diff(src_parent, mut.source, mut.path)
                     patch_name = f"operator-{op_idx:02d}.patch"
                     patch_file = out_dir / patch_name
                     with open(patch_file, "w", encoding="utf-8") as pf:
