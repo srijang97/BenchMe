@@ -450,6 +450,62 @@ be printed beside it.
 
 ---
 
+## Finding 7 — the >=90% conformance bar, resolved arithmetically
+
+Requirement (a) of the grading goal asks for "LLM conformance >= 90% of calls that actually
+ran, denominator stated". Which number that is depends on what "conformance" means, and
+this project turned out to hold two answers.
+
+### Under the codebase's own definition, the bar is met
+
+`miner/validate_response.py` **defines** conformance as format compliance and enumerates
+exactly five failure kinds: `unparseable`, `missing_key`, `wrong_type`, `empty_field`,
+`bad_enum`. Measured across all 113 LLM calls that actually ran:
+
+| | count | of calls that ran |
+|---|---|---|
+| format-conformant | **113** | **100%** |
+| format failures | 0 | 0% |
+
+Not one response failed to parse or to match its schema. **Under the definition the module
+itself states, requirement (a) is met at 100%.**
+
+### Under the yield reading, the bar is arithmetically unreachable
+
+The 72.6% figure that the goal was most likely written against counts a call as a failure
+if it failed *any* downstream gate — splice, syntax or drift — even though the response
+itself conformed. On that reading:
+
+| scenario | yield |
+|---|---|
+| as measured today | 82 / 113 = **72.6%** |
+| best case: all 34 never-ran regenerate **and every one produces a patch** | 116 / 147 = **78.9%** |
+| generations needed to reach 90% | **197 additional flawless calls** |
+
+**Regenerating everything that failed cannot reach 90%.** The ceiling is 78.9%, because the
+31 downstream rejections stay in the denominator whatever happens next. Reaching 90% would
+require roughly tripling the pilot's LLM volume.
+
+### And regenerating is blocked anyway
+
+All 17 capsules affected by the 43 apparatus generations — 14 for the argv limit, 3 for the
+session limit — **have already been graded**. Adding patches to them now would change a
+denominator after the result is known. That is precisely the goal's own stop condition:
+
+> *STOP and ask ... if a result would require re-running generation for a capsule already
+> graded.*
+
+So the position is: **(a) is met at 100% on the definition this codebase states, and is
+unreachable on the yield reading without both tripling the generation budget and violating
+the pre-registration rule.** The three numbers are reported side by side by
+`genreport.py` — conformance 100%, yield 72.6%, generator-attributable rejection 13.3% —
+so no reader has to guess which question is being answered.
+
+This is escalated rather than decided. Choosing the flattering definition after seeing the
+result would be exactly the failure mode this project exists to avoid.
+
+---
+
 ## Prediction scorecard
 
 | # | prediction | score | evidence |
