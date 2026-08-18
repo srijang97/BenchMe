@@ -77,7 +77,8 @@ model-independent.
 - **Final state**: 336/336 patches graded; killed 213, killed:regression 49, survived 44,
   unstable 0; error 25 and apparatus 5 excluded from every denominator; controls 60/60;
   **16 of 30 capsules admitted at least one execution-adjudicated divergent patch under
-  panel v1**; single-test oracles 2.3x weaker (14.1% vs 6.1%); 305 tests green from a 263
+  panel v1**; single-test oracles 2.3x weaker (14.1% vs 6.1%) -- **RETRACTED 2026-08-19,
+  p=0.298 once patch clustering is respected; see Contested table**; 305 tests green from a 263
   baseline.
 
 ### codex agent 1 - 2026-08-18 (fourth session: apparatus root cause, survivor reading)
@@ -104,7 +105,10 @@ model-independent.
   - **All 32 divergent survivors are genuinely divergent, verified by AST equality** --
     0 are formatting artefacts. Worth checking: `ast.unparse` strips comments and reflows
     statements, so a one-token operator mutation can present as a 165-line diff.
-  - **Single-test oracles are 2.3x weaker, measured**: 25/177 = 14.1% divergent survival
+  - **Single-test oracles are 2.3x weaker, measured** -- **RETRACTED 2026-08-19**: the
+    patch-level test ignored that 292 patches sit inside only 29 capsules. Cluster-corrected
+    p = 0.298, not significant. Fix SIZE survives instead. See the Contested table.
+    Original text: 25/177 = 14.1% divergent survival
     vs 7/115 = 6.1% for multi-test. 14 of 29 capsules admitted a divergent survivor and 10
     of those are single-test. The corpus's central risk is now quantified, not assumed --
     63% of the 402 capsules have exactly one oracle test.
@@ -582,6 +586,7 @@ Round 1 ruled on the oracle contract; round 2 revised round 1 on evidence from r
 
 | Earlier claim | Source | Status | Superseded by |
 |---|---|---|---|
+| Single-test oracles are 2.3x weaker (14.1% vs 6.1%, p=0.035), "the corpus's central risk quantified" | `docs/miner/2026-08-18-oracle-strength-results.md` Finding 6, 2026-08-18 | **RETRACTED on statistical grounds.** The rate was computed over 292 PATCHES clustered inside only 29 capsules (up to 30 patches from one capsule). Patches from one capsule share its oracle, so they are not independent, and the naive p-value is anti-conservative. A cluster-permutation test preserving patch grouping (10,000 perms, seed 20260818) gives **p = 0.298**; at capsule level, 10/18 = 55.6% vs 4/11 = 36.4%, p = 0.45. **Not significant.** What survives correction is fix SIZE, not oracle count: `source_lines_added <= 2` (p = 0.011) and `test_lines_added <= 10` (p = 0.0002). Those were fitted on the same 30 capsules and remain unvalidated pending the held-out experiment | codex agent 1, 2026-08-19, `docs/superpowers/specs/2026-08-19-predictor-experiment.md` |
 | The 34 never-ran generations are shell-timeout artefacts from interrupted foreground runs | `docs/CLAUDE_AGENT_2_HANDOFF.md` and codex agent 1's own earlier session entry, 2026-08-17/18 | **Wrong. One cause, and it is a hard limit, not an interruption.** `llm.call()` passed the prompt as a command-line ARGUMENT and Windows caps a command line at ~32,767 characters. Proven by experiment: 32,000 chars rc=0, 33,000 chars `FileNotFoundError [WinError 206] The filename or extension is too long`. The corpus signature is exact -- every alternate that ran had `context_chars <= 31,174`, every one that failed had `>= 48,777`, no overlap, and both calls for a failing capsule fail in the SAME SECOND with elapsed=0 and cost=0. A bare `except Exception` swallowed the error, which is why it read as an interruption. Fixed via stdin-as-bytes; 120k-char prompts now succeed | codex agent 1, 2026-08-18, commit `2370e57`, Finding 5 |
 | LLM conformance is 72.6% (82 of 113 calls that ran) | `miner/genreport.py`, carried since 2026-08-17 | **That is a YIELD rate, not conformance.** It counted a call non-conformant if it failed any downstream gate. Measured against `validate_response`'s own failure vocabulary -- unparseable, missing_key, wrong_type, empty_field, bad_enum, which is where conformance is DEFINED -- **113 of 113 = 100%**: not one response failed to parse or match its schema. All 31 rejections are downstream content gates. Now reported as three separate rates with named denominators: conformance 100%, yield 73%, generator-attributable rejection 13% | codex agent 1, 2026-08-18, commit `77b6aaf` |
 | Alternate survival of 85.7% is the most alarming number in the run and cannot be interpreted by execution alone | `docs/miner/2026-08-18-oracle-strength-results.md` Finding 3, 2026-08-18 | **Read mechanically and substantially revised.** Reconstructing each patch's resulting file and comparing to the real fix: **6 of 12 alternate survivors reproduce the fix byte-for-byte**, 3 more are equivalent on inspection, 3 unreviewed. Control: **0 of 23 semantic and 0 of 9 operator** survivors reproduce it. An oracle must accept the real fix, so high alternate survival is what a behavioural oracle SHOULD produce. The real question is the 32 divergent survivors | codex agent 1, same day, commit `de762b7`, Finding 4 |

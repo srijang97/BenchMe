@@ -397,6 +397,34 @@ oracle accepted.**
 
 ### Single-test oracles are 2.3x weaker, measured
 
+> **RETRACTED 2026-08-19.** This subsection is wrong, and the error is in the statistics,
+> not the arithmetic. The rate below is computed over 292 PATCHES, but those patches are
+> clustered inside only 29 capsules -- up to 30 patches come from a single capsule. Patches
+> from one capsule share its oracle, so they are not independent observations, and treating
+> them as independent makes the p-value anti-conservative.
+>
+> Re-tested with a cluster-permutation that shuffles the capsule-level attribute while
+> preserving patch grouping (10,000 permutations, seed 20260818):
+>
+> | predictor | naive p | cluster-corrected p |
+> |---|---|---|
+> | oracle tests <= 1 | 0.035 | **0.298** |
+> | `source_lines_added` <= 2 | <0.0001 | **0.011** |
+> | `test_lines_added` <= 10 | <0.0001 | **0.0002** |
+>
+> At capsule level (each capsule counted once, n=29) the oracle-count split is
+> 10/18 = 55.6% vs 4/11 = 36.4%, p = 0.45. **The single-test effect is not significant.**
+>
+> What survives is a different predictor: **fix size**. Small fixes are hard to catch, and
+> `source_lines_added` and `test_lines_added` are near-uncorrelated across capsules
+> (r = -0.01), so they capture two different routes to weakness. Those predictors were
+> DISCOVERED on these same 30 capsules and are therefore fitted, not validated; the
+> held-out experiment pre-registered in
+> `docs/superpowers/specs/2026-08-19-predictor-experiment.md` is the honest test.
+>
+> The text below is kept unedited, as Finding 3 was, because the claim was falsifiable and
+> was falsified. It must not be quoted.
+
 | oracle size | capsules | divergent survivors / evaluated divergent patches | rate |
 |---|---|---|---|
 | exactly 1 test | 18 | 25 / 177 | **14.1%** |
@@ -439,8 +467,13 @@ built to expose, and it is now demonstrated on a real capsule.
 ### What this licenses, and what it does not
 
 It licenses the headline: **16 of 30 capsules admitted at least one execution-adjudicated
-divergent patch under panel v1**, and the further observation that single-test oracles are
-measurably weaker.
+divergent patch under panel v1** -- and, per Finding 9, that figure is a FLOOR, because the
+panel was not uniform across capsules.
+
+It does **not** license the single-test-oracle claim, which was retracted on 2026-08-19:
+that effect disappears (p = 0.298) once patch clustering within capsules is respected. The
+predictors that do survive correction -- `source_lines_added` and `test_lines_added` --
+were fitted on this same pilot and are not validated until the held-out experiment runs.
 
 It does **not** license a wrong-patch rate. A survivor is a patch that diverged from the
 reference and passed the oracle; that is not the same as a proof the patch is *wrong* in
