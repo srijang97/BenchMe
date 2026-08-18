@@ -54,6 +54,21 @@ Rules that have been earned the hard way:
 
 The last two have each occurred more than once. Suspect them early.
 
+**Routing has now failed FOUR times, always silently, always with plausible output:**
+`generate.py` wrote to the pilot manifest; `patchrun.py` read the pilot manifest;
+`patchrun.py` gained results routing without input routing; `patchreport.py` had neither
+and reported the pilot for every invocation. None crashed. Whenever a new script touches
+a capsule set, check its INPUT path and its OUTPUT path separately, and prove they differ
+from the pilot's by running both and comparing.
+
+**Reporting command for any non-pilot run** (the flag exists only as of commit c4921cc):
+```
+python patchreport.py --capsules ../docs/miner/<selection>.json
+python patchreport.py --capsules ../docs/miner/<selection>.json --by-band
+```
+Without `--capsules` it silently reports the PILOT. The controls denominator derives from
+the capsule count, so a 50-capsule set plans 100 controls, not 60.
+
 ---
 
 ## STAGE 1 — held-out grading (IN FLIGHT)
