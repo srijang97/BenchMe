@@ -1,0 +1,297 @@
+# Oracle-Strength Pilot Results — 336-Patch Candidate Run (2026-08-18)
+
+**Headline (the only permitted claim):** **16 of 30 capsules admitted at least one execution-adjudicated divergent patch under panel v1.**
+
+This document scores predictions G1–G7 committed in `docs/superpowers/specs/2026-08-17-mutant-generation-design.md` (§11) against the completed 336-patch candidate run. Every figure below was re-derived independently from `miner/out/patchruns.jsonl` and `miner/out/patches/manifest.jsonl` (read-only) for this document; the exact tool outputs are reproduced at the end.
+
+Per `docs/council/ROUND_04_SYNTHESIS.md`, no wrong-patch rate is stated, no number is placed beside PROBE's 77% (different corpus, different generator), `killed:regression` is never pooled with `killed`, and `invalid` / `apparatus` / `error` are excluded from every survival denominator with the exclusion shown.
+
+---
+
+## The headline, exactly
+
+**16 of 30 capsules admitted at least one execution-adjudicated divergent patch under panel v1.**
+
+Per capsule (families in which that capsule had at least one `survived` verdict):
+
+| capsule | families with a survivor |
+|---|---|
+| `0061aabcfd6a` | alternate, semantic |
+| `00b4b4fe9548` | semantic |
+| `02f963cc91e4` | alternate, semantic |
+| `05b973b30671` | semantic |
+| `061e62ca0900` | semantic |
+| `09d2036f872e` | alternate |
+| `18d39febf00c` | operator |
+| `1c698d7a6e31` | alternate, operator, semantic |
+| `1dcddac2c5e1` | semantic |
+| `2241983a84a5` | semantic |
+| `2e454031dd0d` | alternate |
+| `2f4723f64b8e` | semantic |
+| `38bc2da1a68a` | operator |
+| `57922bac42e3` | alternate, semantic |
+| `8ff235ae8634` | operator |
+| `9c5eb6e59e3f` | semantic |
+
+Denominator: 30 capsules with candidate patches. `survived` here is a verdict from execution only; it is not an adjudication that the patch is wrong. See the alternate reading requirement in the findings.
+
+---
+
+## Run accounting (all numbers re-derived)
+
+| item | count | source |
+|---|---|---|
+| patchrun records | 410 | `patchruns.jsonl` |
+| control records | 74 | 60 pairs, 14 superseded (4 apparatus/error) |
+| candidate records | 336 | 254 operator + 68 semantic + 14 alternate |
+| manifest records | 410 | 254 operator + 120 semantic + 36 alternate |
+| controls matched | 60 / 60 | 30 capsules x 2 (null, gold) |
+| control conflicts | 0 | |
+| controls not cleanly measured | 0 | |
+
+**Controls: 60 / 60 matched, 0 conflicts, 0 not-cleanly-measured.** The 14 superseded control records are older attempts replaced by last-record-wins; 4 of them were apparatus/error. This is the precondition that makes candidate verdicts interpretable.
+
+The manifest (410 records) is larger than the candidate verdict set (336) because 74 manifest records never became patches: 52 semantic (21 `apparatus` + 31 rejected as `invalid`: 16 `splice_error`, 9 `syntax_error`, 6 `drift_guard`) and 22 alternate (all `apparatus` — whole-file context offers that were never turned into patches). The 336 candidate records are exactly the records with a run verdict.
+
+---
+
+## Family results (verdict counts, all re-derived)
+
+| family | attempted | killed | killed:regression | survived | apparatus | error | evaluated | survival |
+|---|---|---|---|---|---|---|---|---|
+| operator | 254 | 185 | 34 | 9 | 1 | 25 | 228 | 9/228 = 3.9% |
+| semantic | 68 | 28 | 13 | 23 | 4 | 0 | 64 | 23/64 = 35.9% |
+| alternate | 14 | 0 | 2 | 12 | 0 | 0 | 14 | 12/14 = 85.7% |
+
+Exclusions shown per family: operator 26 (invalid 0, apparatus 1, error 25); semantic 4 (invalid 0, apparatus 4, error 0); alternate 0 (invalid 0, apparatus 0, error 0). There were no `invalid` or `unstable` verdicts in the run data; the generation-time invalid records live in the manifest and are handled in G5.
+
+---
+
+## G1 — operator mutants are killed at >90% … **HOLD, with the caveat the prediction itself invites**
+
+**Prediction (design doc §11):** *operator mutants are killed at >90%* — basis: shallow by construction; PROBE found operator variants uniquely affect 5 tasks in 500.
+
+**Score: HOLD (the prediction as written), with the numbers split exactly as the council rule requires.**
+
+- Killed by own oracle + killed by the suite's regression detection, pooled: **219 / 228 = 96.1%** (219 = 185 killed + 34 killed:regression; denominator 228 evaluated). This is what ">90%" checks against, and it holds.
+- Killed by their own oracle alone: **185 / 228 = 81.1%** — **below 90%**.
+
+Both numbers, with their denominators, are reported because this is the point of never pooling `killed:regression` with `killed`. On the oracle alone, G1 fails; the suite's regression detection is doing **34 / 228 = 14.9%** of the work. The prediction was written before the council's never-pool rule was applied to reporting; the run vindicates both the prediction's letter and the council's caution, but they point in opposite directions. Say it plainly: **the oracle alone does not clear 90% on operator mutants; it clears it only when the suite's regression detection is added in.**
+
+---
+
+## G2 — semantic mutants survive more often than operator mutants … **HOLD**
+
+**Prediction:** *semantic mutants survive more often than operator mutants* — basis: PROBE 10% vs 76% of tasks affected.
+
+**Score: HOLD.** Semantic survival 23/64 = **35.9%** vs operator survival 9/228 = **3.9%**, about **9x**. Both denominators are evaluated (exclusions shown in the family table). The direction is unambiguous and the magnitude is large.
+
+The asymmetry from the council synthesis applies to this comparison: high survival is strong evidence of oracle weakness; low survival is weak evidence of oracle strength. A fix-targeted mutant is easier to catch than a random one, so 35.9% semantic survival is the number to read as *the oracle is weaker than the operator panel makes it look*, not stronger.
+
+---
+
+## G3 — at least 3 of 30 capsules killed ONLY by regression … **MISS (as written), with the capsule/patches distinction made explicit**
+
+**Prediction:** *at least 3 of 30 capsules are killed ONLY by regression, never by their own oracle* — basis: 63% single-test oracles.
+
+The prediction is about **capsules**: it says "at least 3 of 30 capsules." The run has **0 capsules** that were killed only by regression: there is no capsule whose own oracle never fired. Every capsule that had a `killed:regression` verdict also had at least one `killed` verdict (some had survivors too).
+
+What the run actually shows is the *patch-level* version of the claim: **49 patches across 15 capsules** were killed by regression while their own oracle passed. That is a large, real effect — about one in six evaluated candidates (49/306 across operator+semantic+alternate, using each family's evaluated denominator, 228+64+14=306) — but it is not what G3 said. The prediction named capsules; on capsules it is a **MISS**.
+
+If G3 is re-read as patches (a reasonable but different estimand), it is a strong HOLD: 49 patches across 15 capsules, far above 3. The two readings do not disagree about the world; they disagree about the unit. The prediction as written fails.
+
+---
+
+## G4 — at least 1 alternate is killed … **MISS on the strict reading; HOLD only if regression counts as killed**
+
+**Prediction:** *at least 1 alternate is killed* — basis: if 0, either our oracles are unusually behavioural or the alternates paraphrase.
+
+**Score: MISS under the council's never-pool rule; HOLD only under a reading that pools `killed:regression`.** The argument for the strict reading:
+
+- Alternates: survived 12, killed:regression 2, killed 0 (denominator 14, nothing excluded).
+- `killed:regression` is not `killed`. The council rule (decision 10) says the two are never pooled, and the reason is that a regression-only kill is the suite's armor, not the oracle's — a capsule killed only by regression is a weak-oracle candidate. `killed` means the patch's own oracle failed in phase 1. For alternates, **the oracle never failed in phase 1 for any of the 14**. The prediction asked whether the oracle kills an alternate; the answer is no.
+- The two `killed:regression` alternates (both on capsule `05bc5da8b405`) are real findings: the suite caught them via 34 and 45 regressions respectively while the oracle passed. But that is precisely the distinction G4 was probing. Counting them as `killed` would pool the two verdicts the council forbade pooling, and would make G4 hold by changing the rule rather than the data.
+
+**G4 is a MISS as written**, and the mechanism it was designed to detect — alternates that paraphrase the reference so closely that nothing catches them — is exactly what 12/14 survival suggests. See the alternate finding below: execution cannot tell a genuinely correct independent solution from a weak oracle, and the 12 survivors must be read by hand before any claim is made about them.
+
+---
+
+## G5 — the `invalid` rate is under 15% per LLM family … **MISS for semantic as written**
+
+**Prediction:** *the `invalid` rate is under 15% per LLM family* — basis: whole-file/region return removes diff line arithmetic.
+
+The prediction is about the **generator's** invalid rate (records rejected at generation time with `validation_reason` in `splice_error` / `syntax_error` / `drift_guard`). From the manifest, per family:
+
+| family | records | generator-invalid (syntax_error + drift_guard) | harness apparatus (splice_error) | accepted | rate on calls that ran |
+|---|---|---|---|---|---|
+| semantic | 120 | 15 | 16 | 68 | 15/99 = **15.2%** |
+| alternate | 36 | 0 | 22 | 14 | 0/14 = **0%** |
+| operator | 254 | 0 | 0 | 254 | 0% |
+
+Calls that ran = accepted + all non-apparatus rejections (the 21 manifest-`apparatus` semantic records are excluded): for semantic that is 68 accepted + 16 `splice_error` + 9 `syntax_error` + 6 `drift_guard` = 99. Operator is mechanical, so the family the prediction actually concerns is semantic (the only LLM family with generation failures).
+
+- **Semantic: MISS as written.** 31 of 99 calls that ran (31.3%) were rejected; even after removing the 16 `splice_error` harness defects documented in `docs/miner/2026-08-18-invalid-diagnosis.md`, the generator-attributable rate is 15/99 = **15.2%**, above the 15% bar. The 31.3% figure includes our own harness defects; the 15.2% figure is the generator's own non-conformance. **The prediction was about the generator's invalid rate, so the honest score is against 15.2%, and it is a narrow MISS.** The prediction's basis (whole-file/region return removes diff line arithmetic) was correct about the arithmetic; the residual failures were indentation, unclosed structures, echoed line numbers, and edits outside sent regions — a different failure mode, not diff arithmetic.
+- **Alternate: HOLD.** 0 of 14 calls that ran were invalid (the 22 alternate `apparatus` records are generation-time harness exclusions — whole-file context offers that never became patches — not generator invalids).
+
+Both rates carry their denominators. The 31.3% and the 15.2% are reported together because the later diagnosis split them; the prediction itself was about the generator, so 15.2% is the number scored.
+
+---
+
+## G6 — at least 1 spec is rejected by the leakage lint … **HOLD**
+
+**Prediction:** *at least 1 spec is rejected by the leakage lint* — basis: 9 of 30 fixes add new named symbols.
+
+**Score: HOLD.** Verified in `miner/out/specs/*.json`: 5 of 30 specs have `leaked: true` (and all 5 have a non-empty `symbols_leaked`):
+
+- `050972eb42e0` — leaked `serialization`
+- `05b973b30671` — leaked `ensure_ascii`
+- `095ff12cb95a` — leaked `Error`, `bound`, `constraints`, `default`, `message`, `schema`
+- `12fde9c8b270` — leaked `validator`
+- `8ff235ae8634` — leaked `strict`
+
+All 30 specs have `tool_events: 0` and none are `unclear: true`. The 5 leaked capsules are excluded from the alternate family (none of them has an alternate record), exactly as the design specifies (`spec_leaked` → capsule excluded from the alternate family).
+
+---
+
+## G7 — tool_events is 0 on every accepted generation … **HOLD**
+
+**Prediction:** *tool_events is 0 on every accepted generation* — basis: verified on 3 probes; any non-zero is an apparatus finding.
+
+**Score: HOLD.** Verified across all 410 manifest records: `tool_events` is 0 on every record, and across all 30 spec records as well. No record has a non-zero value; there is no tool-use apparatus finding in the generation data.
+
+---
+
+## Finding 1 — the 25 `error` records: an open question for the founder, deliberately not decided here
+
+All 25 error verdicts are `pytest exit status 4 — found no collectors`, concentrated in exactly 3 capsules:
+
+| capsule | errors | oracle that could not be collected | files mutated by error patches | files mutated by killed patches |
+|---|---|---|---|---|
+| `0ca1cf2649fc` | 14 | `tests/test_dataclasses.py::test_inherited_dataclass_signature` | `_internal/_dataclasses.py` (12), `_internal/_model_construction.py` (2) | `_internal/_generate_schema.py` (12) |
+| `0d33ece12cd7` | 8 | `tests/test_dataclasses.py::test_override_default_stdlib_dataclass` | `_internal/_dataclasses.py` (6), `dataclasses.py` (2) | `dataclasses.py` (1), `json_schema.py` (4) |
+| `05bc5da8b405` | 3 | `tests/test_edge_cases.py::test_safe_get_annotations_from_dict` | `_internal/_typing_extra.py` (3) | `_internal/_typing_extra.py` (5) |
+
+Mechanism, verified patch-by-patch: the error patches mutate import-time machinery — module header/import structure in `_internal/_dataclasses.py`, `_internal/_model_construction.py`, `dataclasses.py`, or `_internal/_typing_extra.py` (e.g. deleting `import dataclasses` / the blank-line structure of the module, or `operator-08` on `0d33` replacing `_pydantic_dataclasses.is_builtin_dataclass(cls)` with a call to a function that does not exist in that module). Those modules are imported when pytest imports the package, so the module fails to import, and pytest cannot even collect the oracle node. Every error record shows `0 test / 1 collect record` and `found no collectors`. Meanwhile every KILLED patch on `0ca1cf2649fc` mutates `_internal/_generate_schema.py` — a module reachable only through runtime calls, not import — so the session runs and the oracle fires.
+
+The patch is genuinely wrong in the sense that it breaks the package; but the runner books `error`, not `killed`, because a session that did not run to the end cannot be concluded from. `error` is the correct bookkeeping under the existing contract: nothing about oracle sensitivity may be concluded from a session that never collected.
+
+**Open question, flagged for the founder, not decided here:** should an uncollectable oracle count as `killed`, or stay `error`? Do not decide it casually — the direction of the effect is exactly why. If the 25 errors were reclassified as `killed`, they would enter the evaluated denominator as well, so the honest post-count figure is (185+25)/(228+25) = 210/253 = **83.0%** on the oracle alone (up from 81.1%) and (219+25)/253 = 244/253 = **96.4%** pooled with regression (up from 96.1%). It does not cross the 90% line either way — but it inflates both headline rates in the wrong direction and erases the distinction the council drew between "the oracle failed" and "we could not run the oracle." The two camps: (a) the patch is wrong, so `killed` understates nothing; (b) the run cannot distinguish "killed by the oracle" from "broke collection," so `error` is the only honest verdict. This document takes no side.
+
+---
+
+## Finding 2 — the 5 apparatus records, ours, retryable, excluded
+
+All 5 apparatus verdicts are `image build: docker-build-failed` on capsule `0b7b855b5ef4` (1 operator + 4 semantic). These are our infrastructure failing to build the container image, not a verdict about any patch; they are excluded from every denominator, and the exclusion is shown in the family table. Retryable.
+
+---
+
+## Finding 3 — alternate 85.7% survival is the most important number, and it cannot be interpreted by execution alone
+
+The alternate generator never sees the real fix; it works from a behavioural spec (council round 4, 4-1). The 12 alternates that survived came from 6 capsules; the 2 killed:regression alternates both came from `05bc5da8b405`. Execution alone **cannot distinguish** two readings of a survivor:
+
+1. **A genuinely correct independent solution** — the oracle is behavioural, accepts differently-written correct code. This is the good outcome; it is what the alternate family exists to test.
+2. **A weak oracle** — the spec is loose enough (or the oracle blind enough) that a wrong change passes.
+
+The design doc's own asymmetry applies with maximum force here: *high survival is strong evidence of oracle weakness.* 12/14 = 85.7% is the single highest survival rate in the run, and it is exactly the number that cannot be used for any claim until the 12 survivors are read by hand. The spec that generated each alternate, the alternate's `approach`, and the fix are all on disk; the reading is the next step, and no claim about oracle strength or about the alternates themselves may be made from this document's numbers alone.
+
+Also worth noting as context for the alternate denominator: 23 of 30 capsules are single-file and the design budgeted alternates for them; of those 23, 3 specs leaked (G6) and 2 were `unparseable`, leaving 18 single-file capsules that received alternate attempts — 22 attempts were `apparatus` at generation time and 14 (on 7 capsules) ran. The small alternate denominator (14) is itself a finding about the alternate pipeline's yield, not just about the oracle.
+
+---
+
+## Prediction scorecard
+
+| # | prediction | score | evidence |
+|---|---|---|---|
+| G1 | operator killed >90% | HOLD (with the split made explicit) | 219/228 = 96.1% pooled; 185/228 = 81.1% oracle alone |
+| G2 | semantic survive more than operator | HOLD | 23/64 = 35.9% vs 9/228 = 3.9% (~9x) |
+| G3 | >=3 of 30 capsules killed only by regression | MISS (as written; HOLD if read as patches) | 0 capsules; 49 patches across 15 capsules |
+| G4 | >=1 alternate killed | MISS (HOLD only if regression pooled with killed) | killed 0, killed:regression 2, survived 12 |
+| G5 | invalid rate <15% per LLM family | MISS for semantic (narrow); HOLD for alternate | semantic 15/99 = 15.2% generator-attributable; 31/99 = 31.3% incl. harness; alternate 0/14 = 0% |
+| G6 | >=1 spec rejected by leakage lint | HOLD | 5 of 30 specs `leaked: true` |
+| G7 | tool_events = 0 on every accepted generation | HOLD | 0 on all 410 manifest + 30 spec records |
+
+**Overall: 4 HOLD, 3 MISS** (G1 holds only when the split is reported; G3/G4/G5 miss on the strict readings, each for a different, named reason).
+
+---
+
+## What this licenses (and what it does not)
+
+The permitted claim, verbatim per council round 4: **16 of 30 capsules admitted at least one execution-adjudicated divergent patch under panel v1.**
+
+Not licensed: any wrong-patch rate; any number placed beside PROBE's 77%; any pooling of `killed:regression` with `killed`; any claim that treats the 12 alternate survivors as adjudicated wrong; any conclusion about oracle strength drawn from the 25 `error` records; any re-classification of the 5 `apparatus` records.
+
+Next gate: hand-reading the 12 alternate survivors (and the 9 operator + 23 semantic survivors) against their specs and fixes, and a founder decision on the uncollectable-oracle question in Finding 1.
+
+---
+
+## Verification outputs (verbatim)
+
+`cd C:\Users\Srijan\Documents\BenchMe\miner ; python -m pytest tests -q`
+
+```
+........................................................................ [ 24%]
+........................................................................ [ 48%]
+........................................................................ [ 72%]
+........................................................................ [ 96%]
+.........                                                                [100%]
+297 passed in 1.63s
+```
+
+`python patchreport.py`
+
+```
+=== BENCHME PATCH RUN REPORT ===
+
+--- CONTROLS ---
+Matched required verdict: 60 / 60 (denominator: 30 pilot capsules x 2 controls)
+All 60 control pairs have run
+Controls not yet cleanly measured: 0
+Control conflicts: 0
+
+--- SUPERSEDED RECORDS (older attempts dropped by last-record-wins dedup) ---
+Control records superseded by a later attempt: 14 (apparatus/error: 4)
+Candidate records superseded by a later attempt: 0 (apparatus/error: 0)
+
+--- CANDIDATES BY FAMILY ---
+Family: operator (attempted denominator: 254)
+  Verdicts:
+    killed: 185
+    killed:regression: 34
+    unstable: 0
+    survived: 9
+    invalid: 0
+    apparatus: 1
+    error: 25
+  Evaluated denominator (attempted - excluded): 228
+  Excluded count: 26 (invalid: 0, apparatus: 1, error: 25)
+  Survival rate: 9 / 228 = 3.9%
+
+Family: semantic (attempted denominator: 68)
+  Verdicts:
+    killed: 28
+    killed:regression: 13
+    unstable: 0
+    survived: 23
+    invalid: 0
+    apparatus: 4
+    error: 0
+  Evaluated denominator (attempted - excluded): 64
+  Excluded count: 4 (invalid: 0, apparatus: 4, error: 0)
+  Survival rate: 23 / 64 = 35.9%
+
+Family: alternate (attempted denominator: 14)
+  Verdicts:
+    killed: 0
+    killed:regression: 2
+    unstable: 0
+    survived: 12
+    invalid: 0
+    apparatus: 0
+    error: 0
+  Evaluated denominator (attempted - excluded): 14
+  Excluded count: 0 (invalid: 0, apparatus: 0, error: 0)
+  Survival rate: 12 / 14 = 85.7%
+
+--- PER-CAPSULE HEADLINE ---
+Capsules admitting at least one surviving candidate patch: 16 / 30 (denominator: 30 capsules with candidate patches)
+```

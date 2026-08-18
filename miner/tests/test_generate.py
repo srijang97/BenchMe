@@ -237,3 +237,62 @@ def test_capsule_with_no_python_code_paths_not_generator_failure():
     assert val_reason.startswith("not_minable:")
     assert val_reason != "invalid"
     assert val_reason != "apparatus"
+
+
+def _result(ok, failure, tool_events=0, rc=0):
+    return llm.LLMResult(
+        text="raw",
+        tool_events=tool_events,
+        cost_usd=0.01,
+        elapsed_ms=100.0,
+        num_turns=1,
+        rc=rc,
+        ok=ok,
+        failure=failure,
+        parsed_json=None,
+    )
+
+
+def test_generate_mapping_records_invalid_not_apparatus():
+    """Defect 2 regression: parse_trace with rc 0, no tool events, non-JSON
+    text reports failure='invalid' -- the GENERATOR's output did not conform.
+    generate.py must honour that reported kind at every call site instead of
+    collapsing every not-ok into 'apparatus' (which would book the model's
+    failure as ours and deflate the conformance denominator)."""
+    res = _result(ok=False, failure="invalid", tool_events=0, rc=0)
+    assert generate.failure_kind_for(res) == "invalid"
+
+    # The live-probe shape from the delegation: llm.call('Reply with exactly:
+    # OK') returned ok=False, failure='invalid', text='OK'. Under the old
+    # mapping (tool_events != 0 or not ok -> apparatus) that was mis-booked.
+    probe = llm.LLMResult(
+        text="OK",
+        tool_events=0,
+        cost_usd=0.0104,
+        elapsed_ms=500.0,
+        num_turns=1,
+        rc=0,
+        ok=False,
+        failure="invalid",
+        parsed_json=None,
+    )
+    assert generate.failure_kind_for(probe) == "invalid"
+
+
+def test_generate_mapping_keeps_trace_gate_apparatus():
+    """The trace gate is non-negotiable: any tool event or nonzero rc is
+    apparatus, ALWAYS -- even when the response text is valid JSON."""
+    # tool_events > 0 with valid JSON text -> apparatus
+    res_tool = _result(ok=False, failure="apparatus", tool_events=2, rc=0)
+    assert generate.failure_kind_for(res_tool) == "apparatus"
+
+    # rc != 0 -> apparatus (even if parse_trace somehow reported no failure)
+    res_rc = _result(ok=False, failure=None, tool_events=0, rc=1)
+    assert generate.failure_kind_for(res_rc) == "apparatus"
+
+
+def test_generate_mapping_ok_result_is_none():
+    """A clean result is not a failure: the mapper must return None so the
+    caller proceeds to response validation instead of booking a reason."""
+    res = _result(ok=True, failure=None, tool_events=0, rc=0)
+    assert generate.failure_kind_for(res) is None
