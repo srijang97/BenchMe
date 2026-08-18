@@ -122,3 +122,47 @@ def test_call_invokes_subprocess_with_exact_flags(tmp_path):
         assert cmd[cmd.index("--output-format") + 1] == "stream-json"
         assert "--verbose" in cmd
         assert kwargs["timeout"] == 100
+
+
+FENCE = chr(96) * 3
+
+
+def _fence_in_string_fixture():
+    """A trace whose result payload has a triple-backtick fence inside a string
+    value (full_file carries whole source files; region carries rendered code).
+    The old strip_markdown_fence split on the fence delimiter and truncated
+    exactly here."""
+    payload = {
+        "full_file": "def foo():\n    " + FENCE + "python\n    pass\n    " + FENCE,
+        "approach": "app",
+        "confidence": "high",
+    }
+    result_field = json.dumps(payload)
+    line = {
+        "type": "result",
+        "subtype": "success",
+        "result": result_field,
+        "total_cost_usd": 0.011,
+        "duration_ms": 700,
+        "num_turns": 1,
+    }
+    return '{"type":"system","subtype":"init","session_id":"s6"}\n' + json.dumps(line) + "\n"
+
+
+def test_json_with_fence_inside_string_value_survives_extraction():
+    """Regression for the second copy of the fence bug: llm.py used to split on
+    the triple-backtick delimiter, corrupting JSON whose string values contain
+    fences. The shared extractor (validate_response.strip_fence) is brace-balanced
+    and quote-aware, so the payload must survive intact and be json.loads-able."""
+    res = llm.parse_trace(_fence_in_string_fixture())
+    assert res.ok is True
+    assert res.failure is None
+    assert res.tool_events == 0
+    expected_full = "def foo():\n    " + FENCE + "python\n    pass\n    " + FENCE
+    assert res.parsed_json == {
+        "full_file": expected_full,
+        "approach": "app",
+        "confidence": "high",
+    }
+    # json.loads on the extracted payload round-trips exactly (no truncation).
+    assert json.loads(json.dumps(res.parsed_json))["full_file"] == expected_full

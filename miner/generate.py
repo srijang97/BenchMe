@@ -105,6 +105,22 @@ def check_drift(old_source: str, new_source: str, regs: list) -> bool:
     return True
 
 
+def failure_kind_for(res):
+    """Map an LLMResult to a failure kind, per status discipline.
+
+    apparatus = OUR tooling failed. The trace gate is non-negotiable: rc != 0
+    or any tool event is apparatus, always. Otherwise the generator reported
+    failure kind is used (invalid = the model output did not conform). Never
+    re-label the model failure as ours, and never default a missing value to
+    a qualifying outcome.
+    """
+    if res.tool_events != 0 or res.rc != 0:
+        return "apparatus"
+    if not res.ok:
+        return res.failure or "invalid"
+    return None
+
+
 def append_manifest(record_dict):
     """Append a record to miner/out/patches/manifest.jsonl."""
     MANIFEST_PATH.parent.mkdir(parents=True, exist_ok=True)
@@ -211,10 +227,7 @@ def run_generation(pilot=True, family=None, limit=None, dry_run=False):
                     # to the commit, which is the one thing this project forbids
                     # outright.
                     spec_unclear = True
-                    if res.tool_events != 0 or not res.ok:
-                        failure_kind = "apparatus"
-                    else:
-                        failure_kind = "invalid"
+                    failure_kind = failure_kind_for(res) or "invalid"
                     sdata = {
                         "sha": sha,
                         "spec": None,
@@ -378,7 +391,7 @@ def run_generation(pilot=True, family=None, limit=None, dry_run=False):
                     data = {}
 
                     if res.tool_events != 0 or not res.ok:
-                        val_reason = "apparatus"
+                        val_reason = failure_kind_for(res)
                     else:
                         val = validate_response.validate(res.text, "mutant")
                         if not val.ok:
@@ -476,7 +489,7 @@ def run_generation(pilot=True, family=None, limit=None, dry_run=False):
                         data = {}
 
                         if res.tool_events != 0 or not res.ok:
-                            val_reason = "apparatus"
+                            val_reason = failure_kind_for(res)
                         else:
                             val = validate_response.validate(res.text, "alternate")
                             if not val.ok:

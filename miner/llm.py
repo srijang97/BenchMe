@@ -16,6 +16,8 @@ import subprocess
 import tempfile
 from typing import Any, Dict, List, Optional
 
+from validate_response import strip_fence
+
 EXE = r"C:\Users\Srijan\AppData\Local\Microsoft\WinGet\Packages\Anthropic.ClaudeCode_Microsoft.Winget.Source_8wekyb3d8bbwe\claude.exe"
 
 
@@ -30,30 +32,6 @@ class LLMResult:
     ok: bool
     failure: Optional[str]  # None | "apparatus" | "invalid"
     parsed_json: Optional[Any] = None
-
-
-def strip_markdown_fence(text: str) -> str:
-    """Strip markdown code fence if present around text."""
-    s = text.strip()
-    if "```" in s:
-        parts = s.split("```")
-        if len(parts) >= 3:
-            fence_content = parts[1]
-            first_newline = fence_content.find("\n")
-            if first_newline != -1:
-                lang = fence_content[:first_newline].strip()
-                if not lang or lang.isalnum():
-                    fence_content = fence_content[first_newline + 1:]
-            return fence_content.strip()
-    if s.startswith("```"):
-        lines = s.splitlines()
-        if len(lines) >= 2:
-            if lines[0].startswith("```"):
-                lines = lines[1:]
-            if lines and lines[-1].strip() == "```":
-                lines = lines[:-1]
-            return "\n".join(lines).strip()
-    return s
 
 
 def parse_trace(stdout: str, rc: int = 0, elapsed_fallback_ms: float = 0.0) -> LLMResult:
@@ -170,16 +148,14 @@ def parse_trace(stdout: str, rc: int = 0, elapsed_fallback_ms: float = 0.0) -> L
             parsed_json=None
         )
 
-    # JSON extraction
+    # JSON extraction -- single shared extractor (validate_response.strip_fence),
+    # which is brace-balanced and quote-aware so triple backticks inside string
+    # values do not truncate the payload.
     parsed = None
     try:
-        parsed = json.loads(raw_text)
+        parsed = json.loads(strip_fence(raw_text))
     except Exception:
-        cleaned = strip_markdown_fence(raw_text)
-        try:
-            parsed = json.loads(cleaned)
-        except Exception:
-            parsed = None
+        parsed = None
 
     if parsed is None:
         return LLMResult(
