@@ -31,6 +31,7 @@ class LLMResult:
     rc: int
     ok: bool
     failure: Optional[str]  # None | "apparatus" | "invalid"
+    reason: Optional[str] = None  # exception type+message when call() failed to launch/run
     parsed_json: Optional[Any] = None
 
 
@@ -134,7 +135,8 @@ def parse_trace(stdout: str, rc: int = 0, elapsed_fallback_ms: float = 0.0) -> L
     else:
         raw_text = stdout
 
-    # Trace gate check
+    # Trace gate check. rc != 0 or any tool event is apparatus, always --
+    # this is non-negotiable and must not be weakened.
     if rc != 0 or tool_events > 0:
         return LLMResult(
             text=raw_text,
@@ -145,6 +147,7 @@ def parse_trace(stdout: str, rc: int = 0, elapsed_fallback_ms: float = 0.0) -> L
             rc=rc,
             ok=False,
             failure="apparatus",
+            reason=None,
             parsed_json=None
         )
 
@@ -167,6 +170,7 @@ def parse_trace(stdout: str, rc: int = 0, elapsed_fallback_ms: float = 0.0) -> L
             rc=rc,
             ok=False,
             failure="invalid",
+            reason=None,
             parsed_json=None
         )
 
@@ -179,6 +183,7 @@ def parse_trace(stdout: str, rc: int = 0, elapsed_fallback_ms: float = 0.0) -> L
         rc=rc,
         ok=True,
         failure=None,
+        reason=None,
         parsed_json=parsed
     )
 
@@ -191,12 +196,19 @@ def call(
 ) -> LLMResult:
     """Call Claude Code with flags to generate response.
 
+    The prompt is delivered on STDIN as utf-8 BYTES, never on the command
+    line: Windows caps a command line at ~32,767 chars, and a prompt that
+    long used to raise FileNotFoundError [WinError 206] before the process
+    ever started -- then the bare except Exception below swallowed it as
+    anonymous 'apparatus'. Claude Code reads a prompt from stdin when -p
+    is the last argument (no value), so there is no length limit here.
+
     Uses an empty temporary directory per call.
     """
     executable = exe or EXE
     cmd = [
         executable,
-        "-p", prompt,
+        "-p",
         "--model", model,
         "--tools", "",
         "--disallowedTools", "*",
@@ -210,15 +222,18 @@ def call(
             res = subprocess.run(
                 cmd,
                 cwd=tmpdir,
+                input=prompt.encode("utf-8"),
                 capture_output=True,
-                text=True,
+                # text=True is deliberately OFF for the stdin path: Windows
+                # newline translation would corrupt the payload. stdout is
+                # decoded as utf-8 below.
+                text=False,
                 timeout=timeout,
-                encoding="utf-8",
-                errors="replace"
             )
-            return parse_trace(res.stdout, rc=res.returncode)
+            stdout = res.stdout.decode("utf-8", errors="replace")
+            return parse_trace(stdout, rc=res.returncode)
         except subprocess.TimeoutExpired as e:
-            stdout = e.stdout if isinstance(e.stdout, str) else ""
+            stdout = e.stdout.decode("utf-8", errors="replace") if e.stdout else ""
             result = parse_trace(stdout, rc=124, elapsed_fallback_ms=float(timeout * 1000))
             return LLMResult(
                 text=result.text,
@@ -229,9 +244,14 @@ def call(
                 rc=124,
                 ok=False,
                 failure="apparatus",
+                reason=f"{type(e).__name__}: {e}",
                 parsed_json=None
             )
-        except Exception:
+        except Exception as e:
+            # Never swallow an exception into an anonymous apparatus again:
+            # the type and message go on the result so the next person can
+            # see WHY (e.g. 'FileNotFoundError: [WinError 206] The filename
+            # or extension is too long').
             return LLMResult(
                 text="",
                 tool_events=0,
@@ -241,5 +261,6 @@ def call(
                 rc=-1,
                 ok=False,
                 failure="apparatus",
+                reason=f"{type(e).__name__}: {e}",
                 parsed_json=None
             )

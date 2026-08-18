@@ -95,11 +95,11 @@ def test_nonzero_returncode_is_apparatus():
     assert res.failure == "apparatus"
 
 
-def test_call_invokes_subprocess_with_exact_flags(tmp_path):
+def test_call_invokes_subprocess_with_exact_flags_and_stdin_bytes(tmp_path):
     fake_stdout = CLEAN_FIXTURE
     with mock.patch("subprocess.run") as mock_run:
         mock_run.return_value.returncode = 0
-        mock_run.return_value.stdout = fake_stdout
+        mock_run.return_value.stdout = fake_stdout.encode("utf-8")
         
         result = llm.call("Test prompt", model="sonnet", timeout=100)
         
@@ -108,8 +108,18 @@ def test_call_invokes_subprocess_with_exact_flags(tmp_path):
         args, kwargs = mock_run.call_args
         cmd = args[0]
         assert cmd[0] == llm.EXE
+        # The prompt must NEVER ride on the command line: Windows caps argv
+        # at ~32,767 chars. It is delivered via stdin as utf-8 BYTES (never
+        # text, or Windows newline translation corrupts it).
+        # -p is a bare TRAILING flag: the CLI then reads the prompt from
+        # stdin instead of the command line. Nothing may follow it.
         assert "-p" in cmd
-        assert cmd[cmd.index("-p") + 1] == "Test prompt"
+        # no prompt VALUE follows -p: the next element is the next flag,
+        # so the prompt can only arrive via stdin
+        assert cmd[cmd.index("-p") + 1] == "--model"
+        assert kwargs["input"] == b"Test prompt"
+        assert isinstance(kwargs["input"], bytes)
+        assert kwargs["text"] is False
         assert "--model" in cmd
         assert cmd[cmd.index("--model") + 1] == "sonnet"
         assert "--tools" in cmd
@@ -122,6 +132,46 @@ def test_call_invokes_subprocess_with_exact_flags(tmp_path):
         assert cmd[cmd.index("--output-format") + 1] == "stream-json"
         assert "--verbose" in cmd
         assert kwargs["timeout"] == 100
+
+
+def test_call_huge_prompt_never_reaches_command_line_and_succeeds(tmp_path):
+    """A 100,000-char prompt must not raise and must not fail via a
+    command-line-length error: the prompt goes to stdin, not argv."""
+    huge = "x" * 100000
+    with mock.patch("subprocess.run") as mock_run:
+        mock_run.return_value.returncode = 0
+        mock_run.return_value.stdout = CLEAN_FIXTURE.encode("utf-8")
+
+        result = llm.call(huge, model="sonnet", timeout=100)
+
+        assert result.ok is True
+        assert result.failure is None
+        assert result.rc == 0
+        args, kwargs = mock_run.call_args
+        cmd = args[0]
+        # argv carries no prompt at all, so a 100k prompt cannot hit the
+        # Windows command-line cap.
+        assert "-p" in cmd
+        assert kwargs["input"] == huge.encode("utf-8")
+        assert isinstance(kwargs["input"], bytes)
+        assert kwargs["text"] is False
+
+
+def test_call_exception_records_reason_not_anonymous_apparatus(tmp_path):
+    """An exception in call() (e.g. WinError 206) must produce
+    failure='apparatus' WITH a non-empty reason naming the exception type --
+    never an anonymous apparatus with no explanation."""
+    with mock.patch("subprocess.run", side_effect=FileNotFoundError(
+            "[WinError 206] The filename or extension is too long")):
+        result = llm.call("Test prompt", model="sonnet", timeout=100)
+
+        assert result.ok is False
+        assert result.failure == "apparatus"
+        assert result.rc == -1
+        assert result.reason is not None
+        assert result.reason != ""
+        assert "FileNotFoundError" in result.reason
+        assert "WinError 206" in result.reason
 
 
 FENCE = chr(96) * 3
