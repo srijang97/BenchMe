@@ -21,11 +21,36 @@ import re
 
 FILE_HEADER = re.compile(r'^###\s*FILE:\s*(\S+)\s*$')
 REGION_HEADER = re.compile(r'^#\s*---\s*(\w+)\s+(\S+)\s+\(lines\s+(\d+)-(\d+)\)\s*---\s*$')
-NUMBERED = re.compile(r'^\s*(\d+)\s*\*?\s?(.*)$')
+# The render is '%5d%s %s' % (n, mark, line) where mark is '  ' or ' *' -- so a
+# numbered line is: leading pad, the number, exactly two mark chars, exactly
+# ONE separator space, then the source line WITH ITS OWN INDENTATION INTACT.
+#
+# Matching the separator greedily was a real defect: '\s*\*?\s?' swallowed the
+# source line's own leading spaces, so every returned line came back flush left
+# and the spliced file would not parse. Four of four semantic mutants on
+# 02f963cc91e4 were discarded as syntax_error for that reason alone -- our
+# stripper destroying the model's correct output and booking it as the
+# generator's failure.
+#
+# The suffix group covers INSERTED lines. A model adding a line between 75 and
+# 76 has no number to give it and invents one -- measured: "   75a          expected = ..."
+# on 09d2036f872e. Without the suffix that line failed to match, so its raw
+# text (number and all) was spliced in verbatim and the file stopped parsing:
+# "unindent does not match any outer indentation level". The model's output was
+# correct; our stripper corrupted it and we booked it as the generator's fault.
+NUMBERED = re.compile(r'^ *(\d+)[a-z]?(?: \*|  ) ?(.*)$')
 
 
 class SpliceError(Exception):
     """The returned text cannot be placed. Always `invalid`, never `killed`."""
+
+
+# render_region emits '%5d%s %s' % (n, mark, line): a 5-wide right-aligned
+# number, a 2-char marker, one space, then the source. The gutter is therefore
+# a FIXED 8-COLUMN prefix and the source begins at column 8, indentation
+# included. Anchor on that rather than on a variable-width pattern.
+GUTTER_WIDTH = 8
+GUTTER = re.compile(r'^ *\d+[a-z]?(?: \*|  ) ')
 
 
 def strip_numbering(body):
@@ -40,14 +65,34 @@ def strip_numbering(body):
     verbatim rather than guessed at. Mangling real source to force a match
     would produce a patch that applies and is silently wrong, which is far
     worse than an honest `invalid`.
+
+    THE GUTTER IS A COLUMN, and that is the whole subtlety. `render_region`
+    emits '%5d%s %s', so the source begins at a FIXED column and the source's
+    own indentation follows it. Two measured failures came from treating the
+    gutter as a variable-width pattern instead:
+
+      * a greedy separator swallowed the source's leading spaces, so every
+        line came back flush left and nothing parsed;
+      * an INSERTED line numbered '75a' -- a number the model invented for a
+        line that has no original -- was padded differently, so a fixed-width
+        rule absorbed the wrong amount and left 7 spaces where 4 belonged:
+        "unindent does not match any outer indentation level".
+
+    Both times the model's output was correct and our stripper corrupted it,
+    then booked the result as the GENERATOR's failure. So: find where the
+    gutter ends and cut exactly there, per line.
     """
     out = []
     for line in body.splitlines():
         if REGION_HEADER.match(line) or FILE_HEADER.match(line):
             continue
-        m = NUMBERED.match(line)
-        if m and m.group(1).isdigit():
-            out.append(m.group(2))
+        if GUTTER.match(line):
+            # Cut at the fixed gutter width, never at the match end: a model
+            # that invents a number for an inserted line ('75a') pads it
+            # differently, and cutting at the match consumed the wrong number
+            # of characters -- leaving 7 spaces where 4 belonged. Cutting at
+            # the COLUMN is stable whatever the model writes in the gutter.
+            out.append(line[GUTTER_WIDTH:])
         else:
             out.append(line)
     while out and not out[0].strip():

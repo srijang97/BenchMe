@@ -1,0 +1,117 @@
+"""Report the generation pass, with denominators named on every rate.
+
+Read-only over miner/out/patches/manifest.jsonl. Reports what was PRODUCED;
+nothing here says anything about oracle strength -- that needs the runner.
+
+The reporting rules are the council's, and they are not presentational:
+
+  * operator and LLM families are NEVER pooled (round 4, decision 4). PROBE
+    found operator variants uniquely affected 5 tasks in 500, so a pooled
+    number would be dominated by the cheap family and say nothing.
+  * `invalid` and `apparatus` are EXCLUDED from every rate's denominator and
+    reported separately. An unapplied patch is the generator's failure and a
+    harness fault is ours; neither is evidence about a capsule.
+  * the invalid rate is broken out BY FAMILY and BY CAPSULE SIZE, because the
+    risk is correlated failure: if harder capsules malform more often we lose
+    exactly the probes most likely to expose a weak oracle, and the corpus
+    looks stronger than it is.
+"""
+import collections
+import json
+from pathlib import Path
+
+MANIFEST = Path(__file__).resolve().parent / 'out' / 'patches' / 'manifest.jsonl'
+
+
+def load(path=MANIFEST):
+    if not Path(path).exists():
+        return []
+    return [json.loads(l) for l in open(path, encoding='utf-8') if l.strip()]
+
+
+def _pct(n, d):
+    return '%d of %d (%.0f%%)' % (n, d, 100.0 * n / d) if d else '0 of 0'
+
+
+def render(rows):
+    out = []
+    add = out.append
+    caps = {r['sha'] for r in rows}
+    add('# Generation pass')
+    add('')
+    add('capsules touched: %d' % len(caps))
+    add('manifest records: %d' % len(rows))
+    add('total cost: $%.2f' % sum(r.get('cost_usd') or 0 for r in rows))
+    add('')
+
+    add('## Patches produced, by family')
+    add('')
+    add('| family | attempted | produced | invalid | apparatus |')
+    add('|---|---|---|---|---|')
+    for fam in ('operator', 'semantic', 'alternate'):
+        sub = [r for r in rows if r.get('family') == fam]
+        if not sub:
+            continue
+        made = [r for r in sub if r.get('patch_path')]
+        app = [r for r in sub if r.get('validation_reason') == 'apparatus']
+        inv = [r for r in sub
+               if not r.get('patch_path')
+               and r.get('validation_reason') not in (None, 'apparatus')]
+        add('| %s | %d | %d | %d | %d |' % (fam, len(sub), len(made), len(inv), len(app)))
+    add('')
+
+    llm = [r for r in rows if r.get('family') in ('semantic', 'alternate')]
+    real = [r for r in llm if r.get('validation_reason') != 'apparatus']
+    made = [r for r in real if r.get('patch_path')]
+    add('**LLM conformance: %s** -- denominator is LLM calls that actually ran'
+        % _pct(len(made), len(real)))
+    add('(apparatus excluded: the harness failed, the model did not)')
+    add('')
+
+    reasons = collections.Counter(
+        r.get('validation_reason') for r in real if not r.get('patch_path'))
+    if reasons:
+        add('## Why a generation was rejected')
+        add('')
+        for k, v in reasons.most_common():
+            add('- `%s`: %d' % (k, v))
+        add('')
+
+    add('## Invalid rate by capsule, to expose correlated failure')
+    add('')
+    add('A rate that rises with capsule size would mean we lose the probes most')
+    add('likely to matter. Empty means no LLM call ran for that capsule.')
+    add('')
+    add('| capsule | llm calls | produced | invalid |')
+    add('|---|---|---|---|')
+    for sha in sorted(caps):
+        sub = [r for r in real if r['sha'] == sha]
+        if not sub:
+            continue
+        good = [r for r in sub if r.get('patch_path')]
+        add('| %s | %d | %d | %d |' % (sha[:12], len(sub), len(good), len(sub) - len(good)))
+    add('')
+
+    conf = collections.Counter(r.get('confidence') for r in made)
+    add('## Self-reported confidence')
+    add('')
+    add('Recorded, never gated -- it is the model opinion about its own work,')
+    add('and no model opinion enters a verdict.')
+    add('')
+    for k, v in conf.most_common():
+        add('- %s: %d' % (k, v))
+    if len(conf) == 1:
+        add('')
+        add('**Only one value observed. Report as a null finding rather than as signal.**')
+    add('')
+
+    tools_used = [r for r in rows if r.get('tool_events')]
+    add('## Trace gate')
+    add('')
+    add('generations with a tool event: %d (any non-zero is apparatus, never a patch)'
+        % len(tools_used))
+    return chr(10).join(out)
+
+
+if __name__ == '__main__':
+    print(render(load()))

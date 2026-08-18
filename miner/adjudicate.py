@@ -135,29 +135,91 @@ def labels_for(before_records, f2p):
     return {t: outcomes.label(messages.get(t)) for t in f2p}
 
 
-# Warning classes promoted to errors by a project's filterwarnings config do
-# not follow the Error/Exception naming convention -- pydantic's
-# PydanticExperimentalWarning is the measured case -- so match on the suffix
-# rather than on a name table.
 def import_block_kind(records, cleared):
-    """Why the base state could not import: missing_symbol | warning_as_error | other.
+    """Why the base state could not import. Sub-label only.
 
-    Sub-label only. The class it describes, rejected:base_import_blocked, is
-    already decided by the time this is called; getting the sub-label wrong
-    misreports a statistic and never changes a verdict.
+    The class it describes, rejected:base_import_blocked, is already decided
+    by the time this is called; getting the sub-label wrong misreports a
+    statistic and never changes a verdict.
+
+    Labels: warning_as_error | missing_module | missing_symbol | syntax_error
+    | exception:<Name> | unparsed. "other" is RETIRED -- it conflated "we
+    parsed it and it is none of the above" with "our parser failed", the
+    `other:unparsed` defect that cost half the first batch. "unparsed" names
+    OUR failure as ours, per the standing rule that a missing or unparseable
+    value never defaults toward a qualifying outcome. No sub-label is ever
+    inferred from the nodeid or the filename.
+
+    Root-cause selection (design spec 3.2, measured on 2026-08-14): the LAST
+    line matching ^E\\s+ when one exists, else the FIRST line. Measured pytest
+    output has three shapes and this single rule handles all of them:
+    the ImportError/ModuleNotFoundError wrapper emitted by
+    _pytest.python.importtestmodule ends in an E-prefixed root-cause line and
+    the raw SyntaxError traceback ends the same way, while a module-level
+    exception of any other kind is a single un-prefixed "Name: message" line.
+    Taking the LAST E-prefixed line also survives multi-exception tracebacks,
+    where the failing line is the one closest to the failure.
     """
     cleared = set(cleared)
     for rec in records:
         if rec.when != "collect" or rec.nodeid not in cleared:
             continue
         msg = rec.message or ""
-        head = msg.split(":", 1)[0].rsplit(".", 1)[-1].strip()
-        if head.endswith("Warning"):
+        # A single rule for all three measured shapes: the E-prefixed lines of
+        # a real pytest traceback ("E   ImportError: ...") are the evidence;
+        # their absence means the message is the raw single-line shape
+        # ("AttributeError: ..."), and the FIRST line is the only thing there.
+        e_lines = [line for line in msg.splitlines() if line[:1] == "E"]
+        root = e_lines[-1] if e_lines else (msg.splitlines() or [""])[0]
+        # Strip the traceback prefix only from an E-prefixed traceback line:
+        # "E   ImportError: ..." -> "ImportError" (tolerating any run of
+        # whitespace, or none). The first-line fallback has NO prefix -- it is
+        # the raw single-line shape "AttributeError: ..." -- so it must not be
+        # truncated here.
+        token = root[1:].lstrip() if root[:1] == "E" else root
+        # The first colon separates the exception name from its message
+        # ("Hint:" is the wrapper header, never the root-cause line). The last
+        # dot strips module qualification, which Warning classes carry --
+        # measured as "test_g_warningerror.MyExperimentalWarning: ..." -- and
+        # which outcomes.label handles the same way.
+        token = token.split(":", 1)[0].rsplit(".", 1)[-1].strip()
+        if not token:
+            # An empty message, or a root line with no colon and no exception
+            # name, is OUR failure to parse -- never defaulted toward any
+            # qualifying outcome. This also catches the stored-truncated
+            # shape "tests/test_types.py: ImportError while importing test
+            # module '...'", whose head is the FILENAME: naming it
+            # "exception:py" or "exception:test_types" would manufacture a
+            # sub-label out of a nodeid, which the design forbids.
+            return "unparsed"
+        if token.endswith("Warning"):
             return "warning_as_error"
-        if head in ("ImportError", "ModuleNotFoundError", "AttributeError",
-                    "NameError"):
+        if token == "ModuleNotFoundError":
+            # The wrapper's first line always says "ImportError" whatever the
+            # subclass, so this must be read from the root-cause line only:
+            # an absent MODULE is more often an environment fact, while a
+            # missing SYMBOL from an existing module is intrinsic to the
+            # commit. Collapsing them would inflate the near-miss probe's
+            # denominator with cases the probe cannot fix.
+            return "missing_module"
+        if token in ("ImportError", "AttributeError", "NameError"):
             return "missing_symbol"
-    return "other"
+        if token == "SyntaxError":
+            # Structurally distinct shape (raw multi-line traceback, no
+            # wrapper, no Hint) and a real, measured cause.
+            return "syntax_error"
+        # A plausible exception name is a real cause with no honest home in
+        # the old three -- measured on c94049b44368, blocked on
+        # PydanticSchemaGenerationError. "exception:<Name>" follows
+        # outcomes.label's convention so the vocabularies stay consistent.
+        if token.replace("_", "").isalnum() and token[:1].isupper():
+            return "exception:" + token
+        # No exception name was parseable. This is OUR failure, named as ours
+        # -- never "other", never a default toward a qualifying outcome.
+        return "unparsed"
+    # No collect record for a cleared file: nothing to parse, and a missing
+    # value must never default toward a qualifying outcome. Named as ours.
+    return "unparsed"
 
 
 def adjudicate(m):

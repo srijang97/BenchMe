@@ -408,3 +408,47 @@ def test_candidates_resume_skips_existing_records(tmp_path):
             f.write(json.dumps(r) + '\n')
     done_candidate_paths = set(r['patch_path'] for r in existing if r.get('patch_path'))
     assert 'miner/out/patches/sha123/p.patch' in done_candidate_paths
+
+
+# --------------------------------------------------------------------------
+# Workdir slug (the container-path defect that took the 2025Q4 candidates
+# down: provenance with spaces reached `sh -c "cat > {path}"` and the shell
+# word-split it -- 'cat: the: No such file or directory'). The slug is the
+# ONLY thing derived from provenance for the path; the recorded provenance
+# string is never rewritten.
+# --------------------------------------------------------------------------
+
+import re
+
+SAFE = re.compile(r'^[A-Za-z0-9._-]+$')
+
+
+def test_workdir_slug_charset_for_unsafe_provenance():
+    # A generation angle carrying spaces, a slash and a colon must produce a
+    # filesystem-safe slug: exactly the input that word-split the shell.
+    prov = 'semantic:handle the common case correctly but miss an edge case/'
+    slug = patchrun.workdir_slug(prov, 'miner/out/patches/05b973b30671/semantic-01.patch')
+    assert SAFE.fullmatch(slug), slug
+    assert ' ' not in slug and '/' not in slug and ':' not in slug
+
+
+def test_workdir_slug_distinct_per_patch_path_for_shared_provenance():
+    # One operator fires at several AST sites: 70 (sha, provenance) pairs
+    # repeat across the manifest, and the patch file basename is the unique
+    # component. Two candidates sharing a provenance must still land in
+    # DIFFERENT workdirs.
+    prov = 'operator:call:drop last positional argument'
+    slug_a = patchrun.workdir_slug(
+        prov, 'miner/out/patches/0ca1cf2649fc/operator-05.patch')
+    slug_b = patchrun.workdir_slug(
+        prov, 'miner/out/patches/0ca1cf2649fc/operator-17.patch')
+    assert slug_a != slug_b
+    assert SAFE.fullmatch(slug_a) and SAFE.fullmatch(slug_b)
+
+
+def test_workdir_slug_controls_unchanged():
+    # --pilot's two control workdirs must keep working: no patch path, so the
+    # slug falls back to the provenance-derived form (colon replaced by dash),
+    # exactly what the pilot used before.
+    assert patchrun.workdir_slug('control:null') == 'control-null'
+    assert patchrun.workdir_slug('control:gold') == 'control-gold'

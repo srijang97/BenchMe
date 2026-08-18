@@ -1139,7 +1139,105 @@ def test_measure_records_first_collect_error(monkeypatch):
         collect_messages={"tests/test_fail.py": "ModuleNotFoundError: No module named 'bar'\nExtra info"},
     )
     assert res.get("first_collect_error") == "tests/test_fail.py: ModuleNotFoundError: No module named 'bar'"
+# The FULL untruncated collect-error message must survive on the record. The
+# 30 rejected:base_import_blocked records stored only
+# extract_first_collect_error's output -- nodeid + ":" + splitlines()[0] --
+# and that truncation discarded the root-cause line. This is the storage
+# channel that fixes the loss, verbatim shape from a real pytest run.
 
+REAL_COLLECT_MESSAGE = (
+    "ImportError while importing test module '/work/abc/tests/test_imp.py'.\n"
+    "Hint: make sure your test modules/packages have valid Python names.\n"
+    "Traceback:\n"
+    "/usr/lib/python3.12/importlib/__init__.py:88: in import_module\n"
+    "    return _bootstrap._gcd_import(name[level:], package, level)\n"
+    "tests/test_imp.py:1: in <module>\n"
+    "    from existing_pkg import MissingName\n"
+    "E   ImportError: cannot import name 'MissingName' from 'existing_pkg' "
+    "(/work/abc/existing_pkg/__init__.py)"
+)
+
+
+def test_measure_persists_full_collect_message_not_first_line(monkeypatch):
+    # The record must carry the FULL message so the root cause survives. The
+    # realistic multi-line fixture is 8 lines; 'cannot import name' sits on
+    # the LAST line, which first-line truncation would have discarded.
+    rec_err = outcomes.Record(
+        nodeid="tests/test_imp.py",
+        when="collect",
+        outcome="failed",
+        message=REAL_COLLECT_MESSAGE,
+    )
+    res = _measure(
+        monkeypatch,
+        before={},
+        after={},
+        before_collect=[rec_err],
+        collect_messages={"tests/test_imp.py": REAL_COLLECT_MESSAGE},
+    )
+    assert res.get("before_collect_messages") == {
+        "tests/test_imp.py": REAL_COLLECT_MESSAGE}
+    # The root cause survives untruncated.
+    assert "cannot import name 'MissingName'" in res["before_collect_messages"]["tests/test_imp.py"]
+    assert "E   ImportError: cannot import name" in res["before_collect_messages"]["tests/test_imp.py"]
+    # The message is NOT collapsed to its first line.
+    assert "\n" in res["before_collect_messages"]["tests/test_imp.py"]
+    assert res["before_collect_messages"]["tests/test_imp.py"] == REAL_COLLECT_MESSAGE
+
+
+def test_measure_before_collect_messages_does_not_change_first_collect_error(
+        monkeypatch):
+    # The new channel is ADDITIVE: first_collect_error keeps its old contract
+    # exactly -- nodeid, a colon, and the FIRST LINE only (a reason string,
+    # where the truncation is correct), not the full 8-line message.
+    rec_err = outcomes.Record(
+        nodeid="tests/test_imp.py",
+        when="collect",
+        outcome="failed",
+        message=REAL_COLLECT_MESSAGE,
+    )
+    res = _measure(
+        monkeypatch,
+        before={},
+        after={},
+        before_collect=[rec_err],
+        collect_messages={"tests/test_imp.py": REAL_COLLECT_MESSAGE},
+    )
+    assert res.get("first_collect_error") == (
+        "tests/test_imp.py: ImportError while importing test module "
+        "'/work/abc/tests/test_imp.py'.")
+    assert res["first_collect_error"].count("\n") == 0
+
+
+def test_measure_without_before_collect_errors_omits_messages_field(monkeypatch):
+    # No before-side collect errors -> no field at all. A record with nothing
+    # to audit must not carry a misleading empty dict; absence means "none".
+    res = _measure(monkeypatch, before={A: outcomes.FAILURE},
+                   after={A: outcomes.PASSED}, pass1_f2p=None, pass2=False,
+                   messages={A: "AssertionError: boom"})
+    assert "before_collect_messages" not in res
+
+
+def test_measure_none_collect_message_does_not_crash(monkeypatch):
+    # parse_report builds Records with raw.get("message"), so message can be
+    # None (a reporter record with no message). The full-message channel must
+    # carry that None through without crashing, while first_collect_error
+    # keeps its "collection error" fallback.
+    rec_none = outcomes.Record(
+        nodeid="tests/test_none.py",
+        when="collect",
+        outcome="failed",
+        message=None,
+    )
+    res = _measure(
+        monkeypatch,
+        before={},
+        after={},
+        before_collect=[rec_none],
+        collect_messages={"tests/test_none.py": None},
+    )
+    assert res.get("before_collect_messages") == {"tests/test_none.py": None}
+    assert res.get("first_collect_error") == "tests/test_none.py: collection error"
 
 def test_validate_quarter_stamps_profile_in_written_records(monkeypatch, tmp_path):
     cand = {

@@ -212,6 +212,42 @@ MANIFEST = record.OUT / 'patches' / 'manifest.jsonl'
 CONTROL_NULL = 'control:null'
 CONTROL_GOLD = 'control:gold'
 
+# The workdir tag is a filesystem path inside the container, so it must be
+# shell-safe: no spaces, no slashes, no quotes (runner._apply writes the patch
+# via `sh -c "cat > {path}"`, which word-splits anything else -- measured as
+# "cat: the: No such file or directory" when provenance reached the path).
+# Candidate provenance is a free-text generation angle and is never safe to
+# embed in a path; the recorded provenance is unchanged, only the derived
+# slug is. ^[A-Za-z0-9._-]+$ is enforced by construction and by the charset
+# tests in test_patchrun.py.
+_SLUG_SAFE = frozenset('ABCDEFGHIJKLMNOPQRSTUVWXYZ'
+                       'abcdefghijklmnopqrstuvwxyz0123456789._-')
+
+
+def workdir_slug(provenance, patch_path=None):
+    """A filesystem-safe, bounded tag for one patch run's container workdir.
+
+    Distinct for every candidate patch even when several patches share one
+    provenance (one operator fires at several AST sites): the patch file
+    basename is unique within a capsule (verified against the 336-record
+    manifest), and the capsule sha prefix keeps basenames from different
+    capsules apart. Falls back to provenance-derived suffixes (used for the
+    two controls, whose provenance is the fixed 'control:null' / 'control:gold'
+    and contains no unsafe characters) when no patch path exists.
+
+    The slug is derived ONLY -- the recorded provenance is never rewritten.
+    """
+    if patch_path:
+        stem = Path(patch_path).name
+    else:
+        stem = provenance.replace(':', '-')
+    if not stem:
+        stem = 'patch'
+    cleaned = ''.join(c if c in _SLUG_SAFE else '_' for c in stem)
+    if len(cleaned) > 32:
+        cleaned = cleaned[:32]
+    return cleaned or 'patch'
+
 
 def load_pilot(path=PILOT):
     """The pre-registered pilot selection, enriched with what the runner needs.
@@ -345,7 +381,8 @@ def _setup_state(container, cap, workdir):
     return found.paths, None
 
 
-def run_one(container, cap, provenance, patch_text, logs, gold_baseline):
+def run_one(container, cap, provenance, patch_text, logs, gold_baseline,
+            patch_path=None):
     """Run ONE patch against ONE capsule; return a result record.
 
     Two phases (design spec 3.2). Phase 1 runs the oracle node ids only,
@@ -355,7 +392,7 @@ def run_one(container, cap, provenance, patch_text, logs, gold_baseline):
     seen passing its oracle twice, in two separate pytest sessions.
     """
     sha = cap['sha']
-    tag = sha[:12] + '-' + provenance.replace(':', '-')
+    tag = sha[:12] + '-' + workdir_slug(provenance, patch_path)
     workdir = '/work/patchrun-' + tag
     oracle_ids = list(cap['f2p'])
     t0 = time.monotonic()
@@ -612,7 +649,8 @@ def run_candidates(capsules, candidate_records, dry_run=False, limit=None,
                     if (sha, CONTROL_GOLD) not in done_controls or sha not in gold_baselines:
                         _tests, code_paths = validate.split_paths(cap['files'])
                         gold_text = validate.make_patch(record.REPO, cap['parent'], cap['sha'], code_paths)
-                        rec_gold = run_one(cid, cap, CONTROL_GOLD, gold_text, logs, gold_baseline={})
+                        rec_gold = run_one(cid, cap, CONTROL_GOLD, gold_text,
+                                           logs, gold_baseline={})
                         rec_gold['required_verdict'] = 'survived'
                         rec_gold['deviation'] = (rec_gold.get('verdict') != 'survived')
                         phase2 = (rec_gold.get('phase_reached') == 'phase2')
@@ -688,7 +726,8 @@ def run_candidates(capsules, candidate_records, dry_run=False, limit=None,
                         continue
 
                     gold_baseline = gold_baselines.get(sha, {})
-                    rec = run_one(cid, cap, cand_prov, text_or_err, logs, gold_baseline)
+                    rec = run_one(cid, cap, cand_prov, text_or_err, logs,
+                                  gold_baseline, patch_path=cand_patch_path)
                     rec['family'] = cand['family']
                     rec['angle'] = cand.get('angle')
                     rec['patch_sha256'] = cand['patch_sha256']

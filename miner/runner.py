@@ -585,6 +585,18 @@ def _measure(container, cand, repo, out, workdir, pass2, pass1_f2p=None):
     out["before_collect_errors"] = [r.nodeid for r in before_collect]
     if before_collect:
         out["first_collect_error"] = outcomes.extract_first_collect_error(before_collect)
+    # The FULL untruncated plugin message per before-side collect error, so
+    # the root cause survives on the record for audits. first_collect_error
+    # above is deliberately truncated to its first line -- it feeds the
+    # human-readable reason string -- so this is a separate, additive channel,
+    # not a change to that one. Before side only: after-side and pass-2
+    # full-suite runs are excluded because persisting them would bloat every
+    # record. Only set when there ARE before-side collect errors, so an
+    # error-free record never carries a misleading empty marker. A None
+    # message (parse_report's raw.get) survives as a None value, not a crash.
+    if before_collect:
+        out["before_collect_messages"] = {
+            r.nodeid: r.message for r in before_collect}
 
     # Narrowed guard (Task 2 amendment). Only an empty `before` with NO
     # before-side collection errors may short-circuit before the after run.
