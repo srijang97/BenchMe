@@ -41,6 +41,67 @@ model-independent.
 
 ## Session register
 
+### codex agent 1 - 2026-08-18 (second session: grading run)
+
+- **Model / surface**: `claude-opus-5` via Codex (OpenCodex), orchestrating Gemini 3.6 Flash
+  and DeepSeek V4 Flash Codex tasks. Orchestrator planned, measured, diagnosed, reviewed.
+- **Scope**: Grade all 336 generated patches through the oracle and reach a defensible
+  first oracle-strength result.
+- **Artifacts produced**: `docs/miner/2026-08-18-oracle-strength-results.md`,
+  `docs/miner/2026-08-18-invalid-diagnosis.md`. Commits `c1d8ba3`, `f8bbcc9`, `46a940a`,
+  `b3f7d85`. Suite 263 -> 297, no assertion weakened.
+- **THE RESULT**: **16 of 30 capsules admitted at least one execution-adjudicated
+  divergent patch under panel v1.** Controls 60/60 matched, 0 conflicts.
+
+  | family | attempted | killed | killed:reg | survived | apparatus | error | survival |
+  |---|---|---|---|---|---|---|---|
+  | operator | 254 | 185 | 34 | 9 | 1 | 25 | 9/228 = 3.9% |
+  | semantic | 68 | 28 | 13 | 23 | 4 | 0 | 23/64 = 35.9% |
+  | alternate | 14 | 0 | 2 | 12 | 0 | 0 | 12/14 = 85.7% |
+
+  Predictions: G1 HOLD-with-caveat, G2 HOLD, G3 MISS, G4 MISS, G5 MISS, G6 HOLD, G7 HOLD.
+- **Decisions made**:
+  - **G1 holds only when the suite is counted.** Operator mutants die at 219/228 = 96.1%
+    pooled but 185/228 = 81.1% on their OWN ORACLE -- below the predicted 90%. The suite
+    does 14.9% of the work. This is exactly why the council forbade pooling
+    `killed:regression` with `killed`: pooled, the oracle looks stronger than it is.
+  - **G4 misses and it is the most important miss.** ZERO of 14 alternates were killed by
+    their own oracle; 12 survived. The alternate generator never sees the real fix. 85.7%
+    is the highest survival in the run and is UNINTERPRETABLE by execution alone -- a
+    survivor is either a genuinely correct independent solution or a weak oracle, and no
+    amount of running separates them. Those 12 must be read by hand.
+  - **Four more defects of ours found and fixed**, all of which produced numbers rather
+    than errors: (1) `llm.py` carried a SECOND copy of the fence-splitting bug, upstream of
+    everything, deciding `failure` on every call; (2) `generate.py` collapsed every not-ok
+    into `apparatus`, booking the MODEL's failure as OURS -- the mirror image of the
+    mistake this project guards against; (3) `enclosing_regions` computed file length as
+    `count('\n')+1`, over-counting by one on all 46 of 46 parent code files; (4)
+    `patchreport` counted control RECORDS not planned runs, reporting 70/74 where the truth
+    is 60/60 -- the 4 apparent failures were stale attempts from a container-lost incident.
+  - **All 16 `splice_error` generations were OURS, not the model's.** Every one parses.
+    4 were the off-by-one; 12 demanded a region for a non-python file we never showed the
+    model. The remaining 15 invalids (9 syntax_error, 6 drift_guard) are genuinely the
+    generator's, which is a legitimate result.
+  - Conformance is **82 of 113 calls that ran = 72.6%**, denominator named. It did NOT
+    reach the 90% target: recovering 11 generations moved numerator AND denominator
+    together (102 -> 113 calls). Reaching 90% would require regenerating, which is blocked
+    on an escalation below.
+- **Conclusions overturned**: see Contested rows. The handoff's prose-before-fence
+  diagnosis was wrong; `genreport`'s implied 336 usable patches was wrong at the time.
+- **Open questions left, BOTH ESCALATED, neither decided**:
+  1. **Uncollectable oracle**: 25 `error` records, all pytest exit 4 "found no collectors",
+     in 3 capsules. Verified mechanism -- the mutation lands in import-time machinery, the
+     module fails to import, the oracle can never be collected; killed patches on the same
+     capsules mutate runtime-only modules. Should this count as `killed` or stay `error`?
+     Reclassifying raises the oracle-alone rate 81.1% -> 83.0%. It moves the number in the
+     flattering direction, which is why it must not be decided casually.
+  2. **Regeneration vs. graded capsules**: 34 generations never ran (session limit, now
+     lifted). But 12 of the 17 affected capsules are ALREADY GRADED. Regenerating would add
+     patches to capsules whose results exist -- changing a denominator after seeing the
+     result. The goal's own stop condition names this case.
+- **Cost / effort**: no new generation spend; generation total stands at $14.22. Grading
+  run ~3.5h wall, 336 patches, one container per quarter.
+
 ### codex agent 1 - 2026-08-18
 
 - **Model / surface**: `claude-opus-5` via Codex (OpenCodex), orchestrating Gemini 3.6 Flash
@@ -395,6 +456,8 @@ Round 1 ruled on the oracle contract; round 2 revised round 1 on evidence from r
 
 | Earlier claim | Source | Status | Superseded by |
 |---|---|---|---|
+| Predictions G1-G7 are unscored | `docs/superpowers/specs/2026-08-17-mutant-generation-design.md`, 2026-08-17 | **Now scored on the completed 336-patch run.** G1 HOLD only when the suite is pooled in (81.1% on the oracle alone, below its own 90% bar); G2 HOLD (semantic 35.9% vs operator 3.9%); G3 MISS (0 capsules killed only by regression, though 49 patches across 15 capsules were -- the prediction named capsules); G4 MISS (0 of 14 alternates killed by their own oracle); G5 MISS (semantic 15.2% generator-attributable, above the 15% bar); G6 HOLD (5 of 30 specs leaked); G7 HOLD (tool_events 0 across all 410 records) | codex agent 1, 2026-08-18, `docs/miner/2026-08-18-oracle-strength-results.md` |
+| The 16 `splice_error` generations are the generator's failures (`invalid`) | `miner/out/patches/manifest.jsonl`, 2026-08-17 | **All 16 are OURS.** Every one re-validates cleanly. 4 hit an off-by-one module window (`count('\n')+1` over-counts by exactly one on all 46 of 46 parent code files); 12 were rejected for not returning a region for a non-python file that was never shown to the model. Only the 9 `syntax_error` and 6 `drift_guard` records are genuinely the generator's | codex agent 1, 2026-08-18, `docs/miner/2026-08-18-invalid-diagnosis.md`, commit `c1d8ba3` |
 | The 20 mis-labelled `apparatus` generations failed because the model wrote prose before the JSON fence | `claude-code agent 2` handoff, `docs/CLAUDE_AGENT_2_HANDOFF.md`, 2026-08-17 | **Wrong cause.** Only 2 of 11 recoverable records have a prose prefix; ALL 11 contain triple backticks INSIDE the JSON payload, because `full_file` carries whole source files and `region` carries rendered code. `strip_fence` split on that delimiter and cut the JSON in half - a 17,233-char response became 4,571 chars. The prose theory recovered 0 of 20 when tried, which is the evidence it was wrong. `json.JSONDecoder().raw_decode` from the first `{` is brace-balanced and quote-aware and recovers 11 of 11 | codex agent 1, 2026-08-18, commit `8d2c9a1` |
 | Generation produced 336 usable candidate patches | implied by `genreport.py` output, 2026-08-17 | **Only 82 were usable at the time.** All 254 operator patches were diffed child->mutant while the runner applies to the parent, so every one graded `invalid` - 76% of the experiment. Fixed and regenerated; 254/254 now verify against the parent source | codex agent 1, 2026-08-18, commit `5657b87` |
 | `missing_module` (2 of 30) may be misfiled - an absent module is more often an environment fact, so these may be `not_minable:*` rather than `rejected:*` | codex agent 1's own finding, 2026-08-14 | **Withdrawn same day, on evidence.** Both modules are ADDED BY THE COMMIT ITSELF (`git show --name-status` reports `A`; absent at parent, present at commit): `bd2b5249a284` adds `pydantic/_internal/_mock_val_ser.py`, `e2c2e811e3ca` adds `pydantic/experimental/arguments_schema.py`. The block is intrinsic to the commit, so `rejected:base_import_blocked` is CORRECT and `not_minable` would be wrong. The sub-label distinction still holds - a missing module is not a missing symbol - but it carries no verdict implication | codex agent 1, same session. Rule reaffirmed: **a distribution is not an outcome; cross-reference before concluding** |
