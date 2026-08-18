@@ -506,6 +506,38 @@ result would be exactly the failure mode this project exists to avoid.
 
 ---
 
+## Finding 8 — requirement (d) audited: three assertions changed, none weakened
+
+"The full test suite stays green with no assertion weakened" is a claim that green checks
+alone cannot prove — a suite can stay green precisely *because* an assertion was softened.
+So the test diff since the goal's start commit (`1f1e6c7`) was audited line by line:
+**350 assert lines added, 3 removed.** Each removal:
+
+1. `assert cmd[cmd.index("-p") + 1] == "Test prompt"` — asserted the prompt appears in
+   **argv**. That is the exact defect Finding 5 fixed; the prompt now goes on stdin. The
+   test was replaced by a stronger one asserting stdin delivery **as bytes**. Removing it
+   was required by the fix, not a softening.
+2. `test_import_block_kind_falls_back_to_other` — predates this goal (from the
+   `import_block_kind` re-derivation) and was superseded there.
+3. `assert banned not in src` in `test_decide_performs_no_io` — **the one that mattered.**
+   It guarded `patchrun.py` against importing `subprocess`/`quarters`/`record`/`docker`,
+   keeping `decide()` testable without Docker. The `--candidates` driver legitimately needs
+   those imports, so a naive fix would have deleted the guard.
+
+   It was not deleted. It was **narrowed to the pure region** above the container-half
+   marker, and **strengthened**: `import runner` and `import validate` were added to the
+   banned list, and a second assertion now requires the marker to exist once `run_one` is
+   present, so the guard cannot pass vacuously by the marker going missing.
+
+   Verified live: the marker is present; the pure region is 190 of 783 lines; `decide()`
+   **is** inside it; `run_one()` **is not**; and none of the six banned imports appears
+   above the line.
+
+**Verdict on (d): 305 tests green from a 263 baseline, +350 assertions, and the single
+structural guard that changed was tightened rather than relaxed.**
+
+---
+
 ## Prediction scorecard
 
 | # | prediction | score | evidence |
