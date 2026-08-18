@@ -38,7 +38,10 @@ def test_downstream_gate_is_conformant_but_not_yield():
             _row('semantic', 'splice_error')]
     text = _render(rows)
     assert 'Format conformance: 4 of 4 (100%)' in text
-    assert 'Patch yield: 1 of 4 (25%)' in text
+    # as-measured charges every gate; generator-attributable forgives only the
+    # splice_error, which was measured to be ours
+    assert 'as measured, warts included): 1 of 4 (25%)' in text
+    assert 'generator-attributable): 2 of 4 (50%)' in text
 
 
 def test_format_failure_is_not_conformant():
@@ -58,18 +61,20 @@ def test_apparatus_leaves_every_denominator():
             _row('semantic', 'apparatus')]
     text = _render(rows)
     assert 'Format conformance: 1 of 1 (100%)' in text
-    assert 'Patch yield: 1 of 1 (100%)' in text
+    assert 'as measured, warts included): 1 of 1 (100%)' in text
+    assert 'generator-attributable): 1 of 1 (100%)' in text
 
 
 def test_harness_owned_gate_excluded_from_generator_rejection():
     """splice_error was measured to be ours. It must not be charged to the
-    generator -- but it must still count against yield, because no patch was
-    produced."""
+    generator's yield -- but it must still count against the as-measured
+    yield, because no patch was produced on the day."""
     rows = [_row('semantic', None, 'p/1.patch'),
             _row('semantic', 'splice_error'),
             _row('semantic', 'syntax_error')]
     text = _render(rows)
-    assert 'Patch yield: 1 of 3 (33%)' in text
+    assert 'as measured, warts included): 1 of 3 (33%)' in text
+    assert 'generator-attributable): 2 of 3 (67%)' in text
     assert 'Generator-attributable rejection: 1 of 3 (33%)' in text
 
 
@@ -77,11 +82,25 @@ def test_every_rate_names_its_denominator():
     """A rate without a named denominator is how this project got two
     meanings of "adjudicated"."""
     text = _render([_row('semantic', None, 'p/1.patch')])
-    for label in ('Format conformance', 'Patch yield',
+    for label in ('Format conformance',
+                  'Patch yield (generator-attributable)',
+                  'Patch yield (as measured, warts included)',
                   'Generator-attributable rejection'):
         assert label in text
     assert 'denominator is LLM calls that actually ran' in text
-    assert text.count('same denominator') == 2
+    assert text.count('same denominator') == 3
+
+
+def test_generator_yield_never_below_as_measured_yield():
+    """Forgiving OUR defects can only move the generator's yield up. If this
+    ever inverts, the two rates have been wired to the wrong gates."""
+    rows = [_row('semantic', None, 'p/1.patch'),
+            _row('semantic', 'splice_error'),
+            _row('semantic', 'syntax_error'),
+            _row('alternate', None, 'p/2.patch')]
+    text = _render(rows)
+    assert 'as measured, warts included): 2 of 4 (50%)' in text
+    assert 'generator-attributable): 3 of 4 (75%)' in text
 
 
 def test_operator_family_is_not_an_llm_call():

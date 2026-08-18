@@ -538,6 +538,48 @@ structural guard that changed was tightened rather than relaxed.**
 
 ---
 
+## Finding 9 — coverage was not uniform, and the headline is an undercount
+
+The 34 generations that never ran (Finding 5, the Windows argv limit) are excluded from
+every rate we report — they are outside the 113-call denominator, they were never charged
+to the model, and none reached the patch runner. Verified: `any(r in ran for r in never)`
+is `False` and none has a `patch_path`.
+
+**But they are not harmless.** They did not distort a rate; they distorted **coverage** —
+how thoroughly each capsule was probed. Operator mutants are mechanical and never touch the
+LLM path, so all 30 capsules were still graded and the headline stands. The panel each
+capsule received, however, is uneven:
+
+| | capsules |
+|---|---|
+| hit by the 34 | 14 of 30 |
+| **zero** semantic mutants | **10 of 30** |
+| **zero** alternates | **11 of 30** |
+| **no LLM-generated patches at all** (operator only) | **9 of 30** |
+
+Compare two capsules directly. `0ca1cf2649fc` received 26 operator patches and **zero**
+semantic or alternate — hammered mechanically, never probed subtly. `1c698d7a6e31`
+received a full panel (8 operator, 4 semantic, 2 alternate) and is the capsule where **8
+divergent patches survived a single-test oracle**.
+
+### Why this makes 16 of 30 a floor, not an estimate
+
+The families do not probe equally hard. Measured survival by family: operator **3.9%**,
+semantic **35.9%**. The 10 capsules that got no semantic mutants were therefore tested with
+the family least likely to expose a weak oracle — roughly a ninefold difference in probing
+power.
+
+So the direction of the bias is knowable even though its size is not: **a uniform panel
+would find at least as many admitting capsules, very likely more.**
+
+**16 of 30 is a lower bound on what panel v1 would find at full coverage.** It must not be
+quoted as "the rate at which BenchMe capsules admit wrong patches", and the uneven panel
+must be stated wherever the 16 appears. Restoring uniform coverage requires regenerating
+into already-graded capsules, which is the pre-registration stop condition and is escalated,
+not taken.
+
+---
+
 ## Prediction scorecard
 
 | # | prediction | score | evidence |

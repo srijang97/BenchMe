@@ -93,15 +93,32 @@ def render(rows):
     add('(the response parsed and matched its schema: unparseable, missing_key,')
     add('wrong_type, empty_field and bad_enum are the only format failures)')
     add('')
-    add('**Patch yield: %s** -- same denominator' % _pct(len(made), len(real)))
-    add('(a conforming response that ALSO cleared splice, syntax and drift and')
-    add('became a patch -- a strictly harder bar than conformance)')
+    # Yield is the headline generator number, and the honest version charges
+    # the model only for ITS OWN failures. The splice_error records were
+    # measured to be our harness defects, so counting them against the model
+    # would repeat exactly the mistake this project exists to catch.
+    add('**Patch yield (generator-attributable): %s** -- same denominator'
+        % _pct(len(real) - len(gen_reject), len(real)))
+    add('(a conforming response that ALSO cleared syntax and drift. The %d'
+        % len(ours))
+    add('splice_error records are OUR harness defects, diagnosed in')
+    add('docs/miner/2026-08-18-invalid-diagnosis.md, and are NOT charged to')
+    add('the model. Those defects are fixed; this is the rate a rerun should')
+    add('reproduce.)')
+    add('')
+    add('**Patch yield (as measured, warts included): %s** -- same denominator'
+        % _pct(len(made), len(real)))
+    add('(what actually happened on the day, harness defects included. Kept')
+    add('because the fixed generator has NOT been re-run: the %d splice_error'
+        % len(ours))
+    add('responses were produced against the OLD prompts and cannot be')
+    add('retroactively rescued, only regenerated.)')
     add('')
     add('**Generator-attributable rejection: %s** -- same denominator'
         % _pct(len(gen_reject), len(real)))
-    add('(the %d splice_error records are OUR harness defects, diagnosed in'
-        % len(ours))
-    add('docs/miner/2026-08-18-invalid-diagnosis.md, and are excluded here)')
+    add('(%d syntax_error + %d drift_guard: the model own failures)'
+        % (sum(1 for r in real if r.get('validation_reason') == 'syntax_error'),
+           sum(1 for r in real if r.get('validation_reason') == 'drift_guard')))
     add('')
     add('(apparatus excluded from all three: the harness failed, the model did not)')
     add('')
