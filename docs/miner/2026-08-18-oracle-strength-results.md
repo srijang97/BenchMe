@@ -560,7 +560,25 @@ The permitted claim, verbatim per council round 4: **16 of 30 capsules admitted 
 
 Not licensed: any wrong-patch rate; any number placed beside PROBE's 77%; any pooling of `killed:regression` with `killed`; any claim that treats the 12 alternate survivors as adjudicated wrong; any conclusion about oracle strength drawn from the 25 `error` records; any re-classification of the 5 `apparatus` records.
 
-Next gate: hand-reading the 12 alternate survivors (and the 9 operator + 23 semantic survivors) against their specs and fixes, and a founder decision on the uncollectable-oracle question in Finding 1.
+**Next gate — updated after Findings 4, 6 and 7.** The survivor reading called for here is
+DONE: all 12 alternate survivors are read (6 reproduce the fix exactly, 6 are equivalent
+solutions; none is oracle weakness), and all 32 divergent survivors are confirmed genuinely
+different from the fix at the AST level. What remains is three FOUNDER DECISIONS, none of
+which this apparatus may take for itself:
+
+1. **Which reading of "conformance" governs** (Finding 7). Format conformance is 113/113 =
+   100%; patch yield is 82/113 = 72.6% with a hard ceiling of 78.9% even if every failed
+   generation were re-run.
+2. **Is an uncollectable oracle `killed` or `error`?** (Finding 1). Reclassifying moves the
+   operator oracle-alone rate 81.1% -> 83.0%, in the flattering direction.
+3. **Whether to regenerate the 34 argv-limited generations** now that the cause is fixed
+   (Finding 5), accepting that all 17 affected capsules are already graded and that this
+   trips the pre-registration stop condition.
+
+A fourth item is analysis, not a decision, and is the natural next experiment: the 32
+divergent survivors are the oracle-strength signal, and single-test oracles admit them at
+2.3x the rate of multi-test ones (Finding 6). Whether that ratio holds beyond these 30
+capsules is the question the full 402-capsule corpus exists to answer.
 
 ---
 
