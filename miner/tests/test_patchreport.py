@@ -175,3 +175,146 @@ def test_latest_apparatus_reported_not_cleanly_measured(tmp_path):
     assert "latest=apparatus" in text
     assert "Matched required verdict: 0 / 60" in text
     assert "Control records superseded by a later attempt: 0 (apparatus/error: 0)" in text
+
+
+
+def _validated_record(sha, sla=5, tla=20):
+    return {
+        "sha": sha,
+        "source_lines_added": sla,
+        "test_lines_added": tla,
+        "n_files": 3,
+        "f2p": ["t_a"],
+        "p2p_count": 7,
+    }
+
+def _patch(sha, family, verdict, provenance=None, patch_path=None):
+    rec = {"sha": sha, "family": family, "verdict": verdict}
+    if provenance:
+        rec["provenance"] = provenance
+    if patch_path:
+        rec["patch_path"] = patch_path
+    return rec
+
+
+def _band_text(records, tmp_path, validated, seed=20260819, **kw):
+    """Render the by-band report for records plus a validated sha-to-record map."""
+    return patchreport.generate_report_text(
+        patchreport.read_patchruns(_write_patchruns(tmp_path, records)),
+        validated_records=validated,
+        seed=seed,
+        by_band=True,
+        **kw,
+    )
+
+
+def test_by_band_capsule_2x2_arithmetic_and_named_denominators(tmp_path):
+    weak = {"w1", "w2", "w3", "w4", "w5"}
+    strong = {"s1", "s2", "s3", "s4"}
+    records = []
+    for i, sha in enumerate(sorted(weak)):
+        records.append(_patch(sha, "operator", "survived", "operator:%d" % i))
+    for i, sha in enumerate(sorted(strong)):
+        records.append(_patch(sha, "semantic", "survived", "semantic:%d" % i))
+    validated = {sha: _validated_record(sha, sla=1, tla=11) for sha in weak}
+    validated.update({sha: _validated_record(sha, sla=100, tla=100) for sha in strong})
+
+    text = _band_text(records, tmp_path, validated)
+    assert "PRIMARY / CONFIRMATORY" in text
+    assert "PREDICTED_WEAK admitted: 5 / 5 (denominator: 5 capsules)" in text
+    assert "PREDICTED_STRONG admitted: 4 / 4 (denominator: 4 capsules)" in text
+    assert "PREDICTED_WEAK not admitted: 0 / 5 (denominator: 5 capsules)" in text
+    assert "PREDICTED_STRONG not admitted: 0 / 4 (denominator: 4 capsules)" in text
+    assert "Fisher exact p =" in text
+
+
+def test_by_band_capsule_30_patches_count_once(tmp_path):
+    validated = {
+        "big": _validated_record("big", sla=1, tla=5),
+        "other": _validated_record("other", sla=100, tla=100),
+    }
+    records = []
+    for i in range(30):
+        records.append(
+            _patch("big", "operator", "survived" if i == 0 else "killed",
+                   "operator:mut%d" % i, "miner/out/patches/big/op-%d.patch" % i)
+        )
+    records.append(_patch("other", "semantic", "survived", "semantic:1"))
+    text = _band_text(records, tmp_path, validated)
+    assert "PREDICTED_WEAK admitted: 1 / 1 (denominator: 1 capsule)" in text
+    assert "PREDICTED_STRONG admitted: 1 / 1 (denominator: 1 capsule)" in text
+    assert "PREDICTED_WEAK not admitted: 0 / 1 (denominator: 1 capsule)" in text
+    assert "PREDICTED_STRONG not admitted: 0 / 1 (denominator: 1 capsule)" in text
+
+
+def test_by_band_alternates_never_in_survival_denominator(tmp_path):
+    validated = {
+        "a": _validated_record("a", sla=1, tla=5),
+        "b": _validated_record("b", sla=100, tla=100),
+    }
+    records = [
+        _patch("a", "alternate", "survived", "alternate"),
+        _patch("b", "operator", "survived", "operator:1"),
+        _patch("b", "semantic", "survived", "semantic:1"),
+    ]
+    text = _band_text(records, tmp_path, validated)
+    assert "ALTERNATE CONTROL" in text
+    assert "alternate survivors:" in text
+    assert "PREDICTED_WEAK admitted: 0 / 1 (denominator: 1 capsule)" in text
+    assert "PREDICTED_STRONG admitted: 1 / 1 (denominator: 1 capsule)" in text
+    assert "Divergent-patch survival (operator+semantic)" in text
+
+
+def test_by_band_non_uniform_panel_excluded_from_primary(tmp_path):
+    validated = {
+        "op_only": _validated_record("op_only", sla=1, tla=5),
+        "full": _validated_record("full", sla=100, tla=100),
+    }
+    records = [
+        _patch("op_only", "operator", "survived", "operator:1"),
+        _patch("full", "operator", "survived", "operator:1"),
+        _patch("full", "semantic", "survived", "semantic:1"),
+        _patch("full", "alternate", "killed", "alternate"),
+    ]
+    text = _band_text(records, tmp_path, validated)
+    assert "NON-UNIFORM PANEL" in text
+    assert "Excluded from primary analysis: 1 capsule" in text
+    assert "op_only" in text
+    assert "missing family(ies):" in text
+    assert "semantic" in text
+    assert "PREDICTED_STRONG admitted: 1 / 1 (denominator: 1 capsule)" in text
+
+
+def test_by_band_killed_regression_never_pooled_with_killed(tmp_path):
+    validated = {
+        "w": _validated_record("w", sla=1, tla=5),
+        "s": _validated_record("s", sla=100, tla=100),
+    }
+    records = [
+        _patch("w", "operator", "killed:regression", "operator:1"),
+        _patch("s", "semantic", "killed", "semantic:1"),
+        _patch("s", "operator", "survived", "operator:1"),
+    ]
+    text = _band_text(records, tmp_path, validated)
+    assert "killed:regression" in text
+    assert "PREDICTED_WEAK admitted: 0 / 1 (denominator: 1 capsule)" in text
+    assert "PREDICTED_STRONG admitted: 1 / 1 (denominator: 1 capsule)" in text
+
+
+def test_by_band_exploratory_patch_level_present_with_seed(tmp_path):
+    validated = {
+        "w": _validated_record("w", sla=1, tla=5),
+        "s": _validated_record("s", sla=100, tla=100),
+    }
+    records = [
+        _patch("w", "operator", "survived", "operator:1"),
+        _patch("s", "operator", "killed", "operator:1"),
+        _patch("s", "semantic", "killed", "semantic:1"),
+    ]
+    text = _band_text(records, tmp_path, validated, seed=1234)
+    assert "SECONDARY / EXPLORATORY" in text
+    assert "seed=1234" in text
+    assert "cluster permutation test" in text
+    assert "PREDICTED_WEAK patch survival: 1 / 1" in text
+    assert "PREDICTED_STRONG patch survival: 0 / 2" in text
+

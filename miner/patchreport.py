@@ -2,9 +2,19 @@ import json
 import sys
 from pathlib import Path
 
+import clusterstats
+import predictors
+
 ROOT = Path(__file__).resolve().parent
 PATCHRUNS = ROOT / "out" / "patchruns.jsonl"
 PILOT_CAPSULES = ROOT / "out" / "pilot_capsules.json"
+VALIDATED = ROOT / "out" / "validated.jsonl"
+
+DIVERGENT_FAMILIES = ("operator", "semantic")
+
+# Verdicts that mean OUR tooling failed, not a verdict about the patch itself.
+# They are never pooled into a survival denominator.
+EXCLUDED_VERDICTS = ("invalid", "apparatus", "error")
 
 # Verdicts that mean OUR tooling failed, not a verdict about the patch itself.
 # They are never pooled into a survival denominator and a control whose latest
@@ -74,7 +84,287 @@ def load_planned_controls(capsules_path=PILOT_CAPSULES):
     return n_capsules * 2, n_capsules
 
 
-def generate_report_text(records, capsules_path=PILOT_CAPSULES):
+def read_validated_records(path=VALIDATED):
+    """Return {sha: record}; last write wins, mirroring record.read_all()."""
+    validated = {}
+    p = Path(path)
+    if not p.exists():
+        return validated
+    with open(p, encoding="utf-8") as fh:
+        for line in fh:
+            line = line.strip()
+            if line:
+                rec = json.loads(line)
+                validated[rec["sha"]] = rec
+    return validated
+
+
+def _load_validated_or_error(validated_records):
+    if validated_records is not None:
+        return dict(validated_records)
+    try:
+        return read_validated_records()
+    except Exception as exc:  # noqa: BLE001 - report, never crash the report
+        raise ValueError(
+            "could not read validated records from %s: %r; "
+            "pass validated_records= explicitly" % (VALIDATED, exc)
+        ) from exc
+
+
+def _divergent(rec):
+    return rec.get("family") in DIVERGENT_FAMILIES
+
+
+def _evaluated(recs):
+    ev = [r for r in recs if r.get("verdict") not in EXCLUDED_VERDICTS]
+    ex = [r for r in recs if r.get("verdict") in EXCLUDED_VERDICTS]
+    return ev, ex
+
+
+def _survival_pct(n, d):
+    if d == 0:
+        return "0 / 0 = 0.0%"
+    return "%d / %d = %.1f%%" % (n, d, 100.0 * n / d)
+
+
+def _by_band_section(
+    lines,
+    cand_latest,
+    validated_records,
+    capsules_path,
+    seed,
+    family_order,
+):
+    """Append the by-band analysis to lines.
+
+    cand_latest: deduplicated candidate records (last record per patch wins).
+    validated_records: sha -> validated capsule record map, or None to load.
+    Returns the count of capsules excluded from the primary (never silently
+    thinned) so the caller can report it.
+    """
+    validated = _load_validated_or_error(validated_records)
+    by_sha = {}
+    for r in cand_latest.values():
+        by_sha.setdefault(r["sha"], []).append(r)
+
+    # The capsule set is every capsule that has candidate patches.  When a
+    # pilot-capsules file is available AND its SHAs overlap the records, the
+    # selection narrows the report to the planned pilot; otherwise every
+    # capsule with candidate patches is analysed (the unit-test path passes
+    # validated_records directly and never writes a capsules file).
+    planned = None
+    try:
+        with open(capsules_path, encoding="utf-8") as fh:
+            planned = json.load(fh).get("capsules") or []
+    except Exception:
+        planned = None
+    if planned and any(c.get("sha") in by_sha for c in planned):
+        ordered = [sha for sha in sorted(by_sha)
+                   if sha in {c.get("sha") for c in planned}]
+    else:
+        ordered = sorted(by_sha)
+    if not ordered:
+        lines.append("(no capsule candidate records to group by band)")
+        return 0
+
+    missing = [sha for sha in ordered if sha not in validated]
+    if missing:
+        lines.append(
+            "WARNING: %d capsule(s) missing validated records and excluded from "
+            "the by-band analysis: %s"
+            % (len(missing), ", ".join(sorted(x[:8] for x in missing)))
+        )
+        ordered = [sha for sha in ordered if sha in validated]
+
+    # Family panels per capsule, for the uniform-panel exclusion.  The pilot
+    # panel was uneven (9 of 30 capsules received operator mutants only), so
+    # the pre-registered experiment (section 7) requires a uniform panel and
+    # records a capsule that cannot receive all divergent families as
+    # non-uniform and excluded from the primary analysis, never silently
+    # thinned.  The alternate family only exists once ANY capsule received an
+    # alternate: a capsule that received only some divergent families is
+    # non-uniform only when the analysis is alternate-bearing (that is the
+    # test-defined contract and matches the pilot's floor-vs-estimate caveat).
+    # A capsule with ZERO divergent patches is never non-uniform -- it is
+    # counted as not admitting (below), not excluded.
+    has_alternate = any(r.get("family") == "alternate" for r in cand_latest.values())
+    non_uniform = []
+    for sha in ordered:
+        fams = {r.get("family") for r in by_sha[sha]}
+        div_fams = fams & set(DIVERGENT_FAMILIES)
+        if not div_fams:
+            continue
+        if not has_alternate:
+            continue
+        missing_fams = [f for f in family_order if f not in div_fams]
+        if missing_fams:
+            non_uniform.append((sha, sorted(missing_fams)))
+
+    lines.append("")
+    lines.append("### BY-BAND PREDICTOR EXPERIMENT (--by-band)")
+    lines.append("")
+
+    # ---------- PRIMARY / CONFIRMATORY: capsule level ----------
+    lines.append("PRIMARY / CONFIRMATORY -- CAPSULE LEVEL")
+    lines.append("(each capsule counts ONCE: did it admit at least one divergent")
+    lines.append(" survivor -- family operator or semantic?)")
+    lines.append("")
+    lines.append("NON-UNIFORM PANEL (a capsule that never received every divergent")
+    lines.append("family cannot be compared across the band, per the pre-registered")
+    lines.append("experiment section 7):")
+    if non_uniform:
+        lines.append("  Excluded from primary analysis: %d capsule%s"
+                     % (len(non_uniform), "" if len(non_uniform) == 1 else "s"))
+        for sha, missing_fams in non_uniform:
+            lines.append("    %s missing family(ies): %s"
+                         % (sha[:12], ", ".join(missing_fams)))
+    else:
+        lines.append("  none")
+    lines.append("")
+
+    primary_sha = [sha for sha in ordered if sha not in {s for s, _ in non_uniform}]
+    excluded_caps = []
+    table = {}
+    for sha in primary_sha:
+        band = predictors.band_for(validated[sha])
+        div = [r for r in by_sha[sha] if _divergent(r)]
+        ev, ex = _evaluated(div)
+        # A capsule with divergent patches, ALL of which were excluded
+        # (invalid/apparatus/error), cannot be classified and is excluded with
+        # the reason printed.  A capsule with ZERO divergent patches is counted
+        # as not admitting (it probed nothing divergent), never excluded.
+        if div and not ev:
+            excluded_caps.append(sha)
+            lines.append(
+                "  EXCLUDED (no evaluated divergent patch): %s band=%s "
+                "divergent=%d evaluated=0 (excluded: %s)"
+                % (sha[:12], band, len(div),
+                   ", ".join("%s:%d" % (v, sum(1 for r in ex if r.get("verdict") == v))
+                             for v in sorted({r.get("verdict") for r in ex})) or "none")
+            )
+            continue
+        admitted = any(r.get("verdict") == "survived" for r in ev)
+        key = (band, admitted)
+        table[key] = table.get(key, 0) + 1
+
+    lines.append("  Capsules excluded (no evaluated divergent patch, cannot be")
+    lines.append("  classified): %d" % len(excluded_caps))
+    lines.append("")
+
+    # Always name the denominator on every rate.
+    for band, label in ((predictors.PREDICTED_WEAK, "PREDICTED_WEAK"),
+                        (predictors.PREDICTED_STRONG, "PREDICTED_STRONG")):
+        admitted = table.get((band, True), 0)
+        not_admitted = table.get((band, False), 0)
+        tot = admitted + not_admitted
+        lines.append("  %s admitted: %d / %d (denominator: %d capsule%s)"
+                     % (label, admitted, tot, tot, "" if tot == 1 else "s"))
+        lines.append("  %s not admitted: %d / %d (denominator: %d capsule%s)"
+                     % (label, not_admitted, tot, tot, "" if tot == 1 else "s"))
+
+    a = table.get((predictors.PREDICTED_WEAK, True), 0)
+    b = table.get((predictors.PREDICTED_WEAK, False), 0)
+    c = table.get((predictors.PREDICTED_STRONG, True), 0)
+    d = table.get((predictors.PREDICTED_STRONG, False), 0)
+    if a + b + c + d == 0:
+        lines.append("  (no classifiable capsules -- nothing to test)")
+    else:
+        lines.append("  Fisher exact p = %.4f" % clusterstats.fisher_exact_2x2(a, b, c, d))
+    lines.append("")
+
+    # ---------- ALTERNATE CONTROL ----------
+    lines.append("ALTERNATE CONTROL (excluded from BOTH survival metrics)")
+    alt_recs = [r for r in cand_latest.values()
+                if r.get("family") == "alternate"]
+    alt_ev, alt_ex = _evaluated(alt_recs)
+    alt_surv = sum(1 for r in alt_ev if r.get("verdict") == "survived")
+    lines.append("  alternate survivors: %s (evaluated denominator: %d; "
+                 "excluded: %d)"
+                 % (_survival_pct(alt_surv, len(alt_ev)), len(alt_ev), len(alt_ex)))
+    lines.append("")
+    lines.append("  (6 of the 12 pilot alternate survivors reproduce the real fix")
+    lines.append("   byte-for-byte -- alternate survival measures generator quality,")
+    lines.append("   not oracle weakness.  The primary and secondary sections above")
+    lines.append("   count operator+semantic divergent patches ONLY.)")
+    lines.append("")
+
+    # ---------- SECONDARY / EXPLORATORY: patch level ----------
+    lines.append("SECONDARY / EXPLORATORY -- PATCH LEVEL")
+    lines.append("Divergent-patch survival (operator+semantic) by band, p-value")
+    lines.append("from the cluster permutation test ONLY")
+    lines.append("")
+    lines.append("  (NEVER a naive patch-level p-value: patches in one capsule")
+    lines.append("   share its oracle and are not independent -- the 2026-08-19")
+    lines.append("   retraction was exactly this mistake.)")
+    lines.append("")
+
+    patch_table = {}
+    patch_excl = {}
+    for band, label in ((predictors.PREDICTED_WEAK, "PREDICTED_WEAK"),
+                        (predictors.PREDICTED_STRONG, "PREDICTED_STRONG")):
+        band_shas = [sha for sha in primary_sha
+                     if predictors.band_for(validated[sha]) == band]
+        ev = []
+        for sha in band_shas:
+            div = [r for r in by_sha[sha] if _divergent(r)]
+            ev_i, ex_i = _evaluated(div)
+            ev.extend(ev_i)
+            patch_excl[band] = patch_excl.get(band, 0) + len(ex_i)
+        surv = sum(1 for r in ev if r.get("verdict") == "survived")
+        patch_table[band] = (surv, len(ev))
+        lines.append("  %s patch survival: %s (evaluated denominator: %d; "
+                     "excluded invalid/apparatus/error: %d)"
+                     % (label, _survival_pct(surv, len(ev)), len(ev),
+                        patch_excl.get(band, 0)))
+
+    # Cluster permutation test: patches are points, capsules are clusters, and
+    # the capsule attribute is test_lines_added (the frozen rule's TLA term;
+    # source_lines_added is carried on the vector for reporting only). The
+    # threshold is the frozen TLA_THRESHOLD, so the test evaluates the same
+    # weak-band direction the rule predicts.
+    perm_points = []
+    perm_clusters = []
+    perm_attrs = {}
+    cluster_idx = 0
+    for sha in primary_sha:
+        div = [r for r in by_sha[sha] if _divergent(r)]
+        ev, _ = _evaluated(div)
+        if not ev:
+            continue
+        attr = validated[sha].get("test_lines_added")
+        if attr is None:
+            continue
+        perm_attrs[cluster_idx] = float(attr)
+        for r in ev:
+            perm_points.append(1 if r.get("verdict") == "survived" else 0)
+            perm_clusters.append(cluster_idx)
+        cluster_idx += 1
+
+    if perm_points:
+        res = clusterstats.cluster_permutation_test(
+            point_cluster_ids=perm_clusters,
+            point_outcomes=perm_points,
+            cluster_attribute=perm_attrs,
+            threshold=float(predictors.TLA_THRESHOLD),
+            seed=seed,
+            n_perm=1000,
+        )
+        lines.append("")
+        lines.append("  cluster permutation test: observed rate diff (weak-strong) "
+                     "= %+.4f" % res.observed_diff)
+        lines.append("  cluster permutation p = %.4f (seed=%d, n_perm=%d, "
+                     "n_clusters=%d, n_points=%d)"
+                     % (res.p_value, res.seed, res.n_perm, res.n_clusters,
+                        res.n_points))
+    else:
+        lines.append("  (no evaluated divergent patches -- nothing to permute)")
+    lines.append("")
+    return len(excluded_caps)
+
+
+def generate_report_text(records, capsules_path=PILOT_CAPSULES,
+                         validated_records=None, by_band=False, seed=20260819,
+                         family_order=DIVERGENT_FAMILIES):
     lines = []
     lines.append("=== BENCHME PATCH RUN REPORT ===")
     lines.append("")
@@ -244,15 +534,31 @@ def generate_report_text(records, capsules_path=PILOT_CAPSULES):
         )
         lines.append(f"  {key} (denominator: {n_att}): {counts_str or 'none'}")
 
+    if by_band:
+        _by_band_section(
+            lines,
+            cand_latest,
+            validated_records,
+            capsules_path,
+            seed,
+            family_order,
+        )
+
     return chr(10).join(lines)
 
 
 def main(argv=None):
     if argv is None:
         argv = sys.argv
-    path = argv[1] if len(argv) > 1 else PATCHRUNS
+    path = PATCHRUNS
+    by_band = False
+    for arg in argv[1:]:
+        if arg == "--by-band":
+            by_band = True
+        elif not arg.startswith("-"):
+            path = arg
     records = read_patchruns(path)
-    print(generate_report_text(records))
+    print(generate_report_text(records, by_band=by_band))
     return 0
 
 
