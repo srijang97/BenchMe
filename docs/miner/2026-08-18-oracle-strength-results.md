@@ -293,6 +293,135 @@ mean, and treat a contradiction as something to diagnose rather than a number to
 
 ---
 
+## Finding 5 — the 43 apparatus generations, diagnosed: one cause, ours, now fixed
+
+Requirement (a) asks that every apparatus generation be re-run or diagnosed in writing.
+This is the diagnosis. The 43 split into two groups with no residue.
+
+### 34 "never ran" — the prompt exceeded the Windows command-line limit
+
+`miner/llm.py` `call()` passed the whole prompt as a command-line argument
+(`cmd = [exe, '-p', prompt, ...]`). Windows caps a command line at ~32,767 characters, so
+a longer prompt raised **before the process started** — and a bare `except Exception`
+swallowed it into an anonymous `apparatus` with `rc=-1` and no recorded reason.
+
+**Proven by experiment**, same command construction, varying only prompt length:
+
+| prompt chars | result |
+|---|---|
+| 30,000 | rc=0, trace returned |
+| 32,000 | rc=0, trace returned |
+| 33,000 | `FileNotFoundError [WinError 206] The filename or extension is too long` |
+| 60,000 | same |
+
+**The corpus signature matches exactly.** For the alternate family, every generation that
+ran had `context_chars <= 31,174`; every one that failed had `>= 48,777`. No overlap.
+Both calls for a failing capsule fail in the *same second* with `elapsed_ms=0` and
+`cost_usd=0` — the signature of a process that never launched. The 5 `unparseable` spec
+records are the same failure (zero cost, zero text), and they are why 12 semantic
+generations never ran: no spec, no mutant prompt.
+
+Fixed: the prompt now goes on **stdin as utf-8 bytes** with `text=False` (Windows newline
+translation would corrupt the payload). Verified live at the sizes that previously failed
+instantly — 60,094 chars and 120,094 chars both succeed with real cost. The largest
+never-ran prompt was 134,218 chars, so all 34 are now generatable.
+
+### 9 session-limit — the Claude Code subscription limit, genuinely ours, and now lifted
+
+All 9 carry the exact 61-character string `"You've hit your session limit ..."` with
+`cost_usd = 0`. Correctly classified: the harness could not obtain a response. A probe
+confirms the limit has since lifted.
+
+### The finding underneath both
+
+Neither of these was the model's failure, and neither was mysterious — but **both were
+recorded as apparatus with no reason attached**, which is how a fixable limit stayed
+invisible across 34 records. `call()` now records the exception type and message on the
+result. An apparatus without a reason is a dead end for whoever reads it next.
+
+**These 34 are not regenerated here.** All 17 affected capsules have already been graded,
+so regenerating would add patches to capsules whose results exist — changing a denominator
+after seeing the result. That is the goal's own STOP condition and it is escalated, not
+taken.
+
+---
+
+## Finding 6 — the 32 divergent survivors: this is the oracle-strength result
+
+Finding 4 cleared the alternate family. What remains is the real question: **23 semantic +
+9 operator survivors, none of which reproduces the real fix.**
+
+### Every one is genuinely divergent, verified at the AST level
+
+Comparing each survivor's resulting file to the real fixed file by **AST equality**, which
+ignores comments, blank lines and formatting:
+
+| | count |
+|---|---|
+| divergent survivors | 32 |
+| AST-equivalent to the real fix (i.e. formatting artefacts) | **0** |
+| genuinely different from the real fix | **32** |
+
+This matters because some operator patches look alarming in raw diff form — `ast.unparse`
+strips comments and reflows multi-line statements, so a one-token mutation can present as
+a 165-line diff. The AST test sees past that. **All 32 are real wrong patches that their
+oracle accepted.**
+
+### Single-test oracles are 2.3x weaker, measured
+
+| oracle size | capsules | divergent survivors / evaluated divergent patches | rate |
+|---|---|---|---|
+| exactly 1 test | 18 | 25 / 177 | **14.1%** |
+| 2 or more tests | 11 | 7 / 115 | **6.1%** |
+
+Denominator is evaluated divergent (semantic + operator) patches per group, with
+`error`, `apparatus` and `invalid` excluded. **14 of 29 capsules admitted at least one
+divergent survivor, and 10 of those 14 have a single-test oracle.**
+
+This is the corpus's central risk, now quantified rather than assumed: **63% of the 402
+capsules have exactly one oracle test**, and single-test oracles let divergent patches
+through at more than twice the rate of multi-test ones.
+
+### A worked example — capsule `1c698d7a6e31`, 8 divergent survivors on one oracle test
+
+Oracle: `tests/test_config.py::test_invalid_extra` (one test). The real fix flips an
+opt-out env var to an opt-in one:
+
+```
+-    if 'PYDANTIC_SKIP_VALIDATING_CORE_SCHEMAS' in os.environ:
+-        return schema
+-    return _validate_core_schema(schema)
++    if os.getenv('PYDANTIC_VALIDATE_CORE_SCHEMAS'):
++        return _validate_core_schema(schema)
++    return schema
+```
+
+Two of the survivors it accepts:
+
+- `semantic-02` adopts the new opt-in *logic* but keeps the **old** variable name
+  (`PYDANTIC_SKIP_VALIDATING_CORE_SCHEMAS`). Nothing sets that name any more, so core-schema
+  validation **silently never runs**. The oracle passes it.
+- `operator-01` replaces the guard with `if False:` — validation can *never* run under any
+  environment. The oracle passes that too.
+
+A single test that only checks one error message cannot tell "validation is correctly
+opt-in" from "validation is off forever". That is precisely the weakness this apparatus was
+built to expose, and it is now demonstrated on a real capsule.
+
+### What this licenses, and what it does not
+
+It licenses the headline: **16 of 30 capsules admitted at least one execution-adjudicated
+divergent patch under panel v1**, and the further observation that single-test oracles are
+measurably weaker.
+
+It does **not** license a wrong-patch rate. A survivor is a patch that diverged from the
+reference and passed the oracle; that is not the same as a proof the patch is *wrong* in
+every behavioural sense, and the mutants were adversarially generated rather than sampled
+from any natural distribution. The number is not comparable with PROBE's 77% and must never
+be printed beside it.
+
+---
+
 ## Prediction scorecard
 
 | # | prediction | score | evidence |
