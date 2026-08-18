@@ -1,0 +1,130 @@
+# BenchMe autonomous run chain (pydantic)
+
+**This file is the contract between the goals and the automations.** Every automation in
+this chain names it. When a stage finishes, read this file to build the next stage. Do not
+improvise the sequence from memory.
+
+---
+
+## Delegation policy (applies to EVERY stage)
+
+Conserve the orchestrator's own model. Delegate all implementation to **Codex tasks**, in
+this order of preference:
+
+1. `google-antigravity/gemini-3.6-flash` — first choice, always try first
+2. `command-code/deepseek-deepseek-v4-flash` — if Gemini errors (it has returned a
+   provider 400 `thought_signature` fault before; retry Gemini occasionally)
+3. `anthropic/claude-sonnet-5` with high reasoning — only if both above are slow or
+   unresponsive
+4. `openai/gpt-luna-5.6` extra-high — last resort
+
+Rules that have been earned the hard way:
+
+- **Verify every delegated claim from files on disk.** Workers on this project have
+  delivered 143 lines of tests with no implementation, reported test counts having written
+  no code, and sprayed 20 scratch files into `miner/` while fixing nothing.
+- **Archive tasks when done** (`set_thread_archived`). Do not leave a trail.
+- Give each task pasted-terminal-output acceptance criteria, not prose success claims.
+
+## Standing discipline (never relaxed, at any stage)
+
+- Four statuses, never blurred: `rejected:*` (about the commit), `not_minable:*` (outside
+  the method), `apparatus` (our tooling failed), `error` (our bug, retryable).
+- **A failure of the apparatus is never recorded as a verdict about a capsule.**
+- `killed:regression` is **never** pooled with `killed`.
+- `invalid` + `apparatus` + `error` are excluded from every survival denominator, and the
+  excluded count is printed alongside.
+- **Name the denominator on every rate.**
+- Primary analysis is **capsule level** (Fisher). Patch level is **secondary and
+  exploratory**, cluster-permutation p-values only — a naive patch-level p-value caused
+  the 2026-08-19 retraction.
+- Never claim a wrong-patch rate; never place a number beside PROBE's 77%.
+- **The frozen predictor rule and any locked capsule selection must never be re-tuned or
+  redrawn after results are seen.** If a result disappoints, that IS the finding.
+
+## Known failure modes (check these first when something looks wrong)
+
+| symptom | cause | fix state |
+|---|---|---|
+| a family shows ~100% one non-verdict outcome | our defect, not a result | tripwire at 10% |
+| run stops with exit 3 / `SESSION LIMIT:` | quota exhausted, fail-fast working as designed | probe, relaunch `--resume` |
+| run stops with a traceback | a real bug | do NOT relaunch; report it |
+| a count is stuck while work clearly happens | append-only file read without last-record-wins | dedup per key |
+| a report says 0 of something that exists on disk | routing applied to one side of a pair only | check BOTH input and output paths |
+
+The last two have each occurred more than once. Suspect them early.
+
+---
+
+## STAGE 1 — held-out grading (IN FLIGHT)
+
+- Capsule set: `docs/miner/2026-08-19-holdout-capsules.json` (locked, 25 weak + 25 strong)
+- Pre-registration: `docs/superpowers/specs/2026-08-19-predictor-experiment.md`
+- Manifest: `miner/out/patches-2026-08-19-holdout-capsules/manifest.jsonl` (1015 records,
+  834 patches, \$40.22, generation COMPLETE 50/50)
+- Results: `miner/out/patchruns-2026-08-19-holdout-capsules.jsonl`
+- Command: `python patchrun.py --candidates --resume --capsules ../docs/miner/2026-08-19-holdout-capsules.json`
+- Done when: graded == 834.
+
+**Automation:** `benchme-holdout-grading-monitor`, every 30 min. On completion it deletes
+itself and creates the Stage 2 goal.
+
+## STAGE 2 — analyse the held-out result
+
+Goal to create (via the define-goal skill):
+
+> Produce a defensible written verdict on whether the frozen predictor rule generalises,
+> from the completed held-out grading of 834 patches across 50 capsules. Evidence: (a)
+> `patchreport.py --by-band` reported for the held-out results file with capsule-level
+> Fisher as PRIMARY and patch-level cluster-permutation as SECONDARY/EXPLORATORY, every
+> denominator named; (b) predictions P1-P5 in
+> docs/superpowers/specs/2026-08-19-predictor-experiment.md each scored hold/miss with a
+> written mechanism-level diagnosis for every miss; (c) a report at
+> docs/miner/2026-08-19-holdout-results.md stating plainly whether the rule generalised,
+> including the honest negative case; (d) a written recommendation on capsule labelling for
+> the full 402 run, justified by the measured numbers; (e) full test suite green (baseline
+> 372) with no assertion weakened; (f) a session entry in docs/AGENTS_LOG.md plus a
+> Contested row for anything overturned. Out of scope: re-tuning the frozen rule, redrawing
+> any selection, changing any capsule status. STOP and ask if the result would require
+> altering the pre-registration.
+
+On completion: mark complete, then build Stage 3.
+
+## STAGE 3 — design and run the full census
+
+Goal to create:
+
+> Design and execute a resume-safe oracle-strength census over the ~352 validated capsules
+> not already run (402 minus the 30-capsule pilot and the 50-capsule held-out set).
+> Evidence: (a) a written design at docs/superpowers/specs/ with the capsule set locked to
+> a committed file BEFORE any generation; (b) generation and grading both verified
+> resume-safe by an interruption test, with last-record-wins supersession proven by a
+> regression test; (c) concurrency across quarters implemented and measured, or a written
+> justification for staying serial; (d) the run started detached with a monitoring
+> automation in place; (e) test suite green with no assertion weakened. Out of scope:
+> analysing results. STOP and ask before spending beyond \$350 of generation.
+
+**Stall this goal once the run is launched** and let the automation drive.
+Projected: ~\$323 generation, ~6,705 patches, ~27h serial or ~7h at 4-way concurrency.
+
+## STAGE 4 — full analysis and council review
+
+Goal to create:
+
+> Deliver a complete oracle-strength analysis of the BenchMe pydantic corpus and a council
+> review that closes the open questions. Evidence: (a) a full report covering mutants,
+> alternates and oracle strength across pilot + held-out + census, every denominator named;
+> (b) explicit derived guidance for capsule SELECTION, FORMATION and EXECUTION; (c) the
+> results put to the council threads with specific questions, across as many rounds as
+> needed; (d) a written synthesis of council responses and the decisions they settle; (e)
+> AGENTS_LOG session entry plus Contested rows. Complete only when the analysis of mutants,
+> oracles and alternates is settled and the selection/formation/execution guidance is
+> derived and written down.
+
+---
+
+## Goal-tracking rule
+
+Each stage's goal must be marked complete (or blocked, per the strict audit) before the
+next is created. Never run two goals at once. Each automation carries enough context to
+build the next stage from this file without the founder in the loop.
