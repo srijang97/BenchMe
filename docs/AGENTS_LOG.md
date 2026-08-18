@@ -41,6 +41,113 @@ model-independent.
 
 ## Session register
 
+### codex agent 1 - 2026-08-18
+
+- **Model / surface**: `claude-opus-5` via Codex (OpenCodex), orchestrating Gemini 3.6 Flash
+  (Antigravity) and DeepSeek V4 Flash (CommandCode) Codex tasks. The orchestrator planned,
+  measured, diagnosed and reviewed; delegated workers wrote the implementation code.
+- **Scope**: Repair the mis-labelled generations from the mutant/alternate pass, build the
+  path that grades the 336 generated patches through the oracle, and start the first
+  oracle-strength run.
+- **Inputs read**: `miner/validate_response.py`, `miner/generate.py`, `miner/patchrun.py`,
+  `miner/out/patches/manifest.jsonl` (410 records), `miner/out/patchruns.jsonl`,
+  `docs/superpowers/specs/2026-08-15-patch-runner-design.md`, `docs/council/ROUND_04_SYNTHESIS.md`.
+- **Artifacts produced**: `miner/recover.py`, `miner/redo_operator.py`, `miner/patchreport.py`,
+  `patchrun.py --candidates` mode, tests in `miner/tests/`. Commits `8d2c9a1`, `5657b87`.
+  Test suite 263 -> 283, no assertion weakened.
+- **Decisions made**:
+  - Four defects found, each by MEASURING before designing. Every one would have produced
+    numbers rather than errors, which is the dangerous kind.
+  - **strip_fence split on the fence delimiter.** The JSON payload itself carries triple
+    backticks: `full_file` holds whole source files, `region` holds rendered code. Splitting
+    on the delimiter cut the JSON in half. Measured: a 17,233-char response truncated to
+    4,571; a 23,399-char one to 1,507. Replaced with brace-balanced, quote-aware
+    `raw_decode`. 11 of 11 stored failures recovered with **zero new LLM calls**.
+  - **Conformance moved 71% -> 73%, not to 90%,** and that is the honest result. The
+    recovered calls enter the DENOMINATOR as well as the numerator (102 -> 113 calls that
+    ran, 72 -> 82 conforming). A repair that only moved the numerator would have been a
+    reporting artefact. Denominator named on every rate.
+  - **The remaining 43 apparatus are genuine**: 9 session-limit (`cost=0`), 34 never ran.
+    They stay apparatus. Never promote an unparseable value to a qualifying outcome.
+  - **Resume was keyed on (sha, provenance), which is not unique.** 70 pairs repeat because
+    one mutation operator fires at several AST sites; capsule `0ca1cf2649fc` has six patches
+    under one provenance string. That key would have silently skipped **130 of 336 patches,
+    39% of the experiment**, on any resumed run - and a multi-hour run is always resumed.
+    Re-keyed on `patch_path` (unique 336/336), verified by replay.
+  - **The container workdir was built from the provenance sentence.** `run_one` used
+    `provenance.replace(':','-')`; for controls that yields `control-null` and had always
+    worked, but candidate provenance IS the generation angle - an English sentence with
+    spaces - so the workdir word-split in the container shell. Measured on 2025Q4: 4 of 4
+    apparatus, `cat: the: No such file or directory`. Latent since the runner was written,
+    invisible until candidates first ran.
+  - **Operator patches were diffed against the child, not the parent.** All 254 graded
+    `invalid`. Replay of `operator-01`: 650 context lines, **1 mismatch vs parent, 0 vs
+    child** - and the one mismatching line is the commit's real fix
+    (`','.join` -> `', '.join`). The mutant SOURCE is still built from the child (that is the
+    design: take the real fix and break it subtly); only the diff BASE changed. The runner
+    was NOT weakened, no `--3way`, no fuzzy apply: the patches were wrong, not the runner.
+    `redo_operator.py` regenerated all 254 mechanically, no LLM call; 254/254 reproduce the
+    stored mutant byte-for-byte and 254/254 verify against the parent.
+  - **Every verdict produced by our own defect was deleted and re-run, never adjusted.**
+    7 operator `invalid` and 4 semantic `apparatus` were removed and re-graded. A failure of
+    the apparatus must never stand as a verdict about a capsule.
+- **Conclusions overturned**: The inherited handoff diagnosed the extraction failure as
+  "the model wrote prose before the JSON fence". That is wrong - see Contested table. Only
+  2 of 11 had a prose prefix; all 11 had fences inside the payload. Acting on the prose
+  theory recovered 0 of 20, which is what prompted measuring instead of theorising again.
+- **Open questions left**: the full 336-patch run is in flight (~15 graded at handoff, first
+  real verdicts: `killed`, `killed:regression`, `survived`). G1-G7 in
+  `docs/superpowers/specs/2026-08-17-mutant-generation-design.md` are unscored. The 34
+  never-ran generations still need re-running now the session limit has lifted.
+- **Cost / effort**: no new LLM generation spend; generation total stands at $14.22.
+  Delegation on Gemini 3.6 Flash and DeepSeek V4 Flash. Gemini returned a provider 400
+  (`thought_signature`) mid-session; DeepSeek covered.
+
+### codex agent 1 - 2026-08-14
+- **Model / surface**: `claude-opus-5` via Codex (OpenCodex), orchestrating DeepSeek V4 Flash and
+  Muse Spark 1.2 subagents. Orchestrator planned and reviewed; it wrote no implementation code.
+- **Scope**: Fix `import_block_kind`, which labelled 29 of 30 `rejected:base_import_blocked`
+  cases `other`, then re-derive the 30 sublabels - the denominator for deciding whether the
+  near-miss probe (adjudication spec section 5.4) is worth building.
+- **Inputs read**: `AGENTS_LOG.md`, `CLAUDE_AGENT_2_HANDOFF.md`, `ROUND_02_SYNTHESIS.md`,
+  `miner/adjudicate.py`, `01_task_mining_facts.md`, `2025Q3-rerun.md`, the adjudication spec,
+  `outcomes.py`, `reporter_plugin.py`, `runner.py`, and pytest's own `_pytest/python.py` source.
+- **Artifacts produced**:
+  - `docs/superpowers/specs/2026-08-14-import-block-kind-design.md` - design, predictions committed before any run
+  - `docs/superpowers/plans/2026-08-14-import-block-kind.md` - 5-task plan
+  - `docs/miner/2026-08-14-sublabel-rederivation.md` - results and what they overturned
+  - `docs/ORCHESTRATION_METHODOLOGY.md` - how development is run here (founder-set, verified live)
+  - `miner/rederive_sublabels.py` + `miner/out/rederived.jsonl` (30 records)
+- **Measured result**: `other` 29 of 30 -> **0 of 30**. `missing_symbol` 1 of 30 -> **27 of 30**;
+  `missing_module` **2 of 30**; `exception:PydanticSchemaGenerationError` **1 of 30**; `unparsed`
+  0 of 30. Zero apparatus, zero errors. Tests 164 -> 182, none weakened.
+- **Predictions**: 8 of 8 held, including the known-answer control `8e98bc0a6637`. Caveat recorded:
+  the predictions were written after the pytest-shape measurement, so three of the eight were close
+  to mechanical.
+- **The near-miss probe now has a denominator**: **27 of 30** base_import_blocked candidates are
+  `missing_symbol`, the class where the stub probe is mechanical. Also **27 of 691** enumerated and
+  **27 of 506** adjudicated - a successful probe would grow a 402-capsule corpus by ~6.7%. The value
+  is not the count; it is that this would be the **first oracle-strength control the project has run**.
+- **Conclusions overturned**: 3 rows added to the Contested table.
+- **The finding that matters most**: the defect was not one wrong branch. pytest emits **three**
+  message shapes and the plan anticipated one; `ModuleNotFoundError` was mislabelled by construction
+  because the wrapper's first line always says `ImportError`; and the stored form was *doubly*
+  unparseable - the old parser returns `py` on it 27 times out of 27. Measuring first, on ten
+  synthetic failure shapes, surfaced all three. Measuring second is what caused the defect.
+- **Open questions left**:
+  - **`missing_module` (2 of 30) may be misfiled as a verdict about the commit.** An absent module
+    is more often an environment fact, which would make these `not_minable:*` rather than
+    `rejected:*`. Out of scope here because it changes a verdict; now visible because the label exists.
+  - **`warning_as_error` has zero members across all 30.** The adjudication spec named it as one of
+    two verified shapes. Unpopulated in this class, not disproven - `aa7705f7` validated instead.
+  - **The probe itself is still unbuilt**, and remains the highest-value work in the project.
+  - A subagent reported a test count of 185 that did not reproduce; the orchestrator measured 182.
+    Delegated numbers are evidence to check, not results to accept.
+- **Cost / effort**: one session; 6 subagents (2 stalled or provider-errored and were reassigned);
+  9 quarter images built.
+
+---
+
 ### claude-code agent 2 — 2026-08-14 (review + handoff)
 - **Model / surface**: `claude-opus-5` via Claude Code
 - **Scope**: Review the team's execution of the adjudication plan and the v2-era
@@ -288,6 +395,15 @@ Round 1 ruled on the oracle contract; round 2 revised round 1 on evidence from r
 
 | Earlier claim | Source | Status | Superseded by |
 |---|---|---|---|
+| The 20 mis-labelled `apparatus` generations failed because the model wrote prose before the JSON fence | `claude-code agent 2` handoff, `docs/CLAUDE_AGENT_2_HANDOFF.md`, 2026-08-17 | **Wrong cause.** Only 2 of 11 recoverable records have a prose prefix; ALL 11 contain triple backticks INSIDE the JSON payload, because `full_file` carries whole source files and `region` carries rendered code. `strip_fence` split on that delimiter and cut the JSON in half - a 17,233-char response became 4,571 chars. The prose theory recovered 0 of 20 when tried, which is the evidence it was wrong. `json.JSONDecoder().raw_decode` from the first `{` is brace-balanced and quote-aware and recovers 11 of 11 | codex agent 1, 2026-08-18, commit `8d2c9a1` |
+| Generation produced 336 usable candidate patches | implied by `genreport.py` output, 2026-08-17 | **Only 82 were usable at the time.** All 254 operator patches were diffed child->mutant while the runner applies to the parent, so every one graded `invalid` - 76% of the experiment. Fixed and regenerated; 254/254 now verify against the parent source | codex agent 1, 2026-08-18, commit `5657b87` |
+| `missing_module` (2 of 30) may be misfiled - an absent module is more often an environment fact, so these may be `not_minable:*` rather than `rejected:*` | codex agent 1's own finding, 2026-08-14 | **Withdrawn same day, on evidence.** Both modules are ADDED BY THE COMMIT ITSELF (`git show --name-status` reports `A`; absent at parent, present at commit): `bd2b5249a284` adds `pydantic/_internal/_mock_val_ser.py`, `e2c2e811e3ca` adds `pydantic/experimental/arguments_schema.py`. The block is intrinsic to the commit, so `rejected:base_import_blocked` is CORRECT and `not_minable` would be wrong. The sub-label distinction still holds - a missing module is not a missing symbol - but it carries no verdict implication | codex agent 1, same session. Rule reaffirmed: **a distribution is not an outcome; cross-reference before concluding** |
+| `warning_as_error` has zero members because its cited example `aa7705f7` validated instead of being rejected | codex agent 1, 2026-08-14 | **Right conclusion, wrong reasoning.** `aa7705f7` did validate, but it is not merely absent from the class - its own before-side collect errors PERSISTED into the after side (`before_collect_errors` non-empty, `after_collect_errors` empty, and it reached `validated` via row 9 on a found oracle). Its warning does appear in the corpus, as a call-phase failure label `exception:PydanticExperimentalWarning`, not as an import block. So `warning_as_error` is unpopulated among import blocks while the PHENOMENON it names is real and lands elsewhere in the taxonomy | codex agent 1, same session |
+
+| `import_block_kind` sub-labels: 29 of 30 `rejected:base_import_blocked` cases are `other` | claude-code agent 2's own plan, transcribed into `miner/adjudicate.py` | **Wrong, and wrong in three ways at once** - it assumed pytest emits `"ExcName: message"`, but pytest emits THREE shapes; the import wrapper's first colon belongs to `Hint:`; and `ModuleNotFoundError` is mislabelled by construction because the wrapper's line 1 always says `ImportError`. Re-derived on fresh container evidence: **27 of 30 `missing_symbol`, 2 `missing_module`, 1 `exception:PydanticSchemaGenerationError`, 0 `other`** | codex agent 1, 2026-08-14, `docs/miner/2026-08-14-sublabel-rederivation.md` |
+| The root cause of a base import block is unrecoverable because the miner runs `--tb=no` | audit performed during codex agent 1's session, 2026-08-14 | **Wrong about the mechanism** - `--tb=no` suppresses pytest's TERMINAL output but not the reporter plugin's capture, which is what `adjudicate` reads. Measured: the plugin's JSONL message is **byte-identical (560 chars, 8 lines) at `--tb=no`, `--tb=short` and `--tb=long`**, root cause included. Confirmed in pytest's source: `importtestmodule` uses a hardcoded `getrepr(style="short")`. The re-run was still needed, but because WE truncated at storage, not because pytest suppressed at display | codex agent 1, same session. `runner.py` now persists `before_collect_messages` |
+| The `other` sub-label is a valid terminal category for an import block | adjudication spec section 4.2, 2026-08-12 | **Retired** - it conflated "we parsed it and it is none of the above" with "our parser failed", which is the `other:unparsed` defect that cost half the first batch. Replaced by `missing_module`, `syntax_error`, `exception:<Name>` for real causes and `unparsed` for OUR parse failures, per standing rule 6 | codex agent 1, 2026-08-14 |
+
 | Full sweep costs $6–12 k; ~$300–600 k/yr compute for one customer | `research/claude/agent-eval-ci-teardown.md` §VIII | **Wrong** — priced all input at list rate, ignored prompt caching (3.4× lever) | cowork agent 1: ~$4.9 k/sweep, ~$93 k/yr enterprise. `cost_model/results.json` |
 | Start with the AI-code-review wedge (DashBench replica) | teardown §IV.3 | **Contested** — contradicts the same doc's "execution-based primary, refuse the LLM judge" doctrine | cowork agent 1: verified wedge preferred; see handoff §3 |
 | Enterprise monorepo (500–2,000 eng) is the primary target | teardown §IV.4, research `08_gtm` | **Reranked to 4th** — worst ratio of unmeasured variance to access friction | cowork agent 1 handoff §4 |
@@ -340,6 +456,7 @@ Round 1 ruled on the oracle contract; round 2 revised round 1 on evidence from r
 | `docs/superpowers/specs/2026-08-13-locked-environment-profiles-design.md` | founder's team | Lockfile-native environment profiles. Unlocked 240 of 402 capsules (2023Q3–2024Q3 use `pdm.lock`) |
 | `miner/adjudicate.py` | claude-code agent 2 + team | **The verdict table.** Pure, no I/O, guard-tested against imports that would make it untestable |
 | `docs/miner/2026-08-12-sweep-predictions.md` | founder's team | Predictions committed before the run; 21/21 on status |
+| `docs/ORCHESTRATION_METHODOLOGY.md` | founder + codex agent 1 | **How development is run.** Orchestrator/delegate split, subagent-vs-thread rules, approved delegation models, superpowers-only workflow. Read before delegating anything |
 
 ---
 
