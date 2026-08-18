@@ -209,6 +209,20 @@ PILOT = (Path(__file__).resolve().parents[1] / 'docs' / 'miner'
 PATCHRUNS = record.OUT / 'patchruns.jsonl'
 MANIFEST = record.OUT / 'patches' / 'manifest.jsonl'
 
+
+def manifest_for_capsules(capsules_path):
+    """The manifest that pairs with a capsule source.
+
+    Mirrors generate.manifest_path_for and patchruns_path_for: the pilot keeps
+    out/patches/manifest.jsonl, a --capsules run reads
+    out/patches-<stem>/manifest.jsonl. Reading the pilot manifest for a
+    held-out run finds no matching capsules and silently reports 0 patches.
+    """
+    if capsules_path is None:
+        return MANIFEST
+    stem = Path(capsules_path).stem
+    return record.OUT / ('patches-' + stem) / 'manifest.jsonl'
+
 CONTROL_NULL = 'control:null'
 CONTROL_GOLD = 'control:gold'
 
@@ -806,7 +820,12 @@ def main(argv=None):
     record.LOGS.mkdir(parents=True, exist_ok=True)
 
     if args.candidates:
-        candidate_records = load_manifest_candidates()
+        # The manifest routes with the capsule source, exactly as the results
+        # file does. Reading the PILOT manifest for a --capsules run silently
+        # finds no matching capsules and reports 0 patches -- routing applied
+        # to one side but not the other.
+        candidate_records = load_manifest_candidates(
+            manifest_for_capsules(capsules_path))
         return run_candidates(capsules, candidate_records, dry_run=args.dry_run,
                               limit=args.limit, resume=args.resume,
                               quarter=args.quarter,
