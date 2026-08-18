@@ -41,6 +41,54 @@ model-independent.
 
 ## Session register
 
+### codex agent 1 - 2026-08-18 (third session: conformance semantics, survivor reading)
+
+- **Model / surface**: `claude-opus-5` via Codex (OpenCodex). Orchestrator measured and
+  diagnosed; DeepSeek V4 Flash task attempted the write-ups but stalled on shell quoting,
+  so the orchestrator wrote the genreport fix, its tests, and Finding 4 directly.
+- **Scope**: Close requirement (a) of the grading goal -- conformance -- and finish reading
+  the alternate survivors.
+- **Artifacts**: `miner/tests/test_genreport.py` (new), `miner/genreport.py`,
+  Finding 4 + revised G4 diagnosis in `docs/miner/2026-08-18-oracle-strength-results.md`.
+  Commits `77b6aaf`, `de762b7`. Suite 297 -> 303.
+- **Decisions made**:
+  - **"Conformance" was measuring a YIELD RATE.** `genreport` counted a call
+    non-conformant if it failed ANY downstream gate. Measured against
+    `validate_response`'s own vocabulary -- which is where this project DEFINES
+    conformance -- **113 of 113 calls that ran are format-conformant, 100%**. Not one
+    response failed to parse or to match its schema. All 31 rejections are downstream
+    content gates on already-conforming responses. Now reports three rates, each with its
+    denominator named: format conformance 113/113 = 100%, patch yield 82/113 = 73%,
+    generator-attributable rejection 15/113 = 13%. The 73% is kept and printed alongside,
+    not renamed into something flattering.
+  - **The 12 alternate survivors are read, mechanically.** Applying each of the 336
+    candidate patches to the parent and comparing the resulting file to the actual fixed
+    file: **6 of 12 alternate survivors reproduce the real fix byte-for-byte**, while
+    **0 of 23 semantic and 0 of 9 operator survivors** do. The control is what makes it
+    trustworthy. The alternate generator never sees the fix. An oracle MUST accept the real
+    fix, so those 6 are not oracle weakness. 3 more were inspected and are equivalent; 3
+    are UNREVIEWED and reported as such.
+  - **This revises Finding 3, not the run.** 85.7% alternate survival is what a behavioural
+    oracle SHOULD produce. The real oracle-strength question is the **32 divergent
+    survivors** (23 semantic + 9 operator), none of which reproduces the fix.
+  - **G4's diagnosis is settled** by its own premise: the prediction offered "either our
+    oracles are unusually behavioural or the alternates paraphrase", and the evidence
+    supports the first. The SCORE stays MISS -- 0 of 14 killed by their own oracle, and
+    `killed:regression` is never pooled with `killed`.
+  - **A methodological trap, recorded because it nearly became a result.** The first pass
+    compared changed lines as a SET and reported 8 of 12, producing three impossible
+    records: semantic patches "identical to gold" that the oracle had KILLED. Capsule
+    `061e62ca0900`'s gold fixes `'numeric'` -> `'number'` at TWO call sites; its mutant
+    fixes ONE. As sets they are equal; as patches they are not. The contradiction was the
+    finding, and the count was corrected 8 -> 6 downward.
+- **Conclusions overturned**: see Contested rows -- the "72.6% conformance" figure and
+  Finding 3's framing of 85.7% as the most alarming number in the run.
+- **Open questions left**: the two escalations from the previous session both stand
+  (uncollectable-oracle verdict semantics; regenerating into already-graded capsules --
+  now ALL 17 affected capsules are graded, so the goal's own STOP condition applies). Plus:
+  the 32 divergent survivors have not been read, and 3 alternates remain unreviewed.
+- **Cost / effort**: no LLM generation spend this session.
+
 ### codex agent 1 - 2026-08-18 (second session: grading run)
 
 - **Model / surface**: `claude-opus-5` via Codex (OpenCodex), orchestrating Gemini 3.6 Flash
@@ -456,6 +504,8 @@ Round 1 ruled on the oracle contract; round 2 revised round 1 on evidence from r
 
 | Earlier claim | Source | Status | Superseded by |
 |---|---|---|---|
+| LLM conformance is 72.6% (82 of 113 calls that ran) | `miner/genreport.py`, carried since 2026-08-17 | **That is a YIELD rate, not conformance.** It counted a call non-conformant if it failed any downstream gate. Measured against `validate_response`'s own failure vocabulary -- unparseable, missing_key, wrong_type, empty_field, bad_enum, which is where conformance is DEFINED -- **113 of 113 = 100%**: not one response failed to parse or match its schema. All 31 rejections are downstream content gates. Now reported as three separate rates with named denominators: conformance 100%, yield 73%, generator-attributable rejection 13% | codex agent 1, 2026-08-18, commit `77b6aaf` |
+| Alternate survival of 85.7% is the most alarming number in the run and cannot be interpreted by execution alone | `docs/miner/2026-08-18-oracle-strength-results.md` Finding 3, 2026-08-18 | **Read mechanically and substantially revised.** Reconstructing each patch's resulting file and comparing to the real fix: **6 of 12 alternate survivors reproduce the fix byte-for-byte**, 3 more are equivalent on inspection, 3 unreviewed. Control: **0 of 23 semantic and 0 of 9 operator** survivors reproduce it. An oracle must accept the real fix, so high alternate survival is what a behavioural oracle SHOULD produce. The real question is the 32 divergent survivors | codex agent 1, same day, commit `de762b7`, Finding 4 |
 | Predictions G1-G7 are unscored | `docs/superpowers/specs/2026-08-17-mutant-generation-design.md`, 2026-08-17 | **Now scored on the completed 336-patch run.** G1 HOLD only when the suite is pooled in (81.1% on the oracle alone, below its own 90% bar); G2 HOLD (semantic 35.9% vs operator 3.9%); G3 MISS (0 capsules killed only by regression, though 49 patches across 15 capsules were -- the prediction named capsules); G4 MISS (0 of 14 alternates killed by their own oracle); G5 MISS (semantic 15.2% generator-attributable, above the 15% bar); G6 HOLD (5 of 30 specs leaked); G7 HOLD (tool_events 0 across all 410 records) | codex agent 1, 2026-08-18, `docs/miner/2026-08-18-oracle-strength-results.md` |
 | The 16 `splice_error` generations are the generator's failures (`invalid`) | `miner/out/patches/manifest.jsonl`, 2026-08-17 | **All 16 are OURS.** Every one re-validates cleanly. 4 hit an off-by-one module window (`count('\n')+1` over-counts by exactly one on all 46 of 46 parent code files); 12 were rejected for not returning a region for a non-python file that was never shown to the model. Only the 9 `syntax_error` and 6 `drift_guard` records are genuinely the generator's | codex agent 1, 2026-08-18, `docs/miner/2026-08-18-invalid-diagnosis.md`, commit `c1d8ba3` |
 | The 20 mis-labelled `apparatus` generations failed because the model wrote prose before the JSON fence | `claude-code agent 2` handoff, `docs/CLAUDE_AGENT_2_HANDOFF.md`, 2026-08-17 | **Wrong cause.** Only 2 of 11 recoverable records have a prose prefix; ALL 11 contain triple backticks INSIDE the JSON payload, because `full_file` carries whole source files and `region` carries rendered code. `strip_fence` split on that delimiter and cut the JSON in half - a 17,233-char response became 4,571 chars. The prose theory recovered 0 of 20 when tried, which is the evidence it was wrong. `json.JSONDecoder().raw_decode` from the first `{` is brace-balanced and quote-aware and recovers 11 of 11 | codex agent 1, 2026-08-18, commit `8d2c9a1` |
