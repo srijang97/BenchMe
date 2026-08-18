@@ -201,15 +201,43 @@ def completed_capsules(manifest_path):
     if not path.exists():
         return set(), set()
     seen, limited = set(), set()
+    for rec in _latest_records(path):
+        seen.add(rec["sha"])
+        if (rec.get("raw_text") or "").startswith(SESSION_LIMIT_PREFIX):
+            limited.add(rec["sha"])
+    return seen - limited, limited
+
+
+def _latest_records(manifest_path):
+    """The manifest deduplicated LAST-RECORD-WINS per (sha, family, provenance).
+
+    The manifest is APPEND-ONLY. When a capsule is regenerated after a session
+    limit, the new clean records are ADDED and the old refusal records stay in
+    the file for ever. So asking 'does this capsule have any refusal record?'
+    is permanently true once it has been hit even once: a capsule that was
+    successfully redone is marked incomplete for ever and re-queued on every
+    restart, paying for the same work again and again.
+
+    Measured: that bug hid 18 successfully regenerated capsules. It reported
+    14 of 50 complete when the truth was 32 of 50.
+
+    Last-record-wins is the same rule patchreport.py already applies to
+    patchruns.jsonl, for exactly the same reason.
+    """
+    path = Path(manifest_path)
+    if not path.exists():
+        return []
+    latest = {}
     with open(path, encoding="utf-8") as fh:
         for line in fh:
             if not line.strip():
                 continue
             rec = json.loads(line)
-            seen.add(rec["sha"])
-            if (rec.get("raw_text") or "").startswith(SESSION_LIMIT_PREFIX):
-                limited.add(rec["sha"])
-    return seen - limited, limited
+            key = (rec["sha"], rec.get("family"), rec.get("provenance"))
+            prev = latest.get(key)
+            if prev is None or rec.get("timestamp", "") >= prev.get("timestamp", ""):
+                latest[key] = rec
+    return list(latest.values())
 
 
 def clean_families(manifest_path):
@@ -233,17 +261,15 @@ def clean_families(manifest_path):
         return {}
     seen = _c.defaultdict(set)
     dirty = _c.defaultdict(set)
-    with open(path, encoding='utf-8') as fh:
-        for line in fh:
-            if not line.strip():
-                continue
-            rec = json.loads(line)
-            fam = rec.get('family')
-            if not fam:
-                continue
-            seen[rec['sha']].add(fam)
-            if (rec.get('raw_text') or '').startswith(SESSION_LIMIT_PREFIX):
-                dirty[rec['sha']].add(fam)
+    # Last-record-wins, for the same append-only reason as completed_capsules:
+    # a superseded refusal must not mark a regenerated family dirty for ever.
+    for rec in _latest_records(path):
+        fam = rec.get('family')
+        if not fam:
+            continue
+        seen[rec['sha']].add(fam)
+        if (rec.get('raw_text') or '').startswith(SESSION_LIMIT_PREFIX):
+            dirty[rec['sha']].add(fam)
     return {sha: fams - dirty.get(sha, set()) for sha, fams in seen.items()}
 
 

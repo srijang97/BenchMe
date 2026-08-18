@@ -55,3 +55,41 @@ def test_the_exception_carries_the_provider_message():
     with pytest.raises(generate.SessionLimitReached) as exc:
         generate.raise_if_session_limited(res)
     assert 'session limit' in str(exc.value)
+
+
+def _manifest(tmp_path, rows):
+    import json
+    p = tmp_path / 'manifest.jsonl'
+    p.write_text(''.join(json.dumps(r) + '\n' for r in rows), encoding='utf-8')
+    return p
+
+
+def test_regenerated_capsule_is_complete_despite_an_older_refusal(tmp_path):
+    """THE REGRESSION TEST. The manifest is append-only: a capsule redone after
+    a session limit keeps its old refusal record for ever. Treating that stale
+    refusal as current marked 18 successfully regenerated capsules incomplete,
+    reported 14 of 50 when the truth was 32 of 50, and re-ran paid work on every
+    restart."""
+    m = _manifest(tmp_path, [
+        {'sha': 'a' * 40, 'family': 'semantic', 'provenance': 'semantic:x',
+         'timestamp': '2026-08-18T14:00:00', 'raw_text': "You've hit your session limit"},
+        {'sha': 'a' * 40, 'family': 'semantic', 'provenance': 'semantic:x',
+         'timestamp': '2026-08-18T20:00:00', 'patch_path': 'p/1.patch'},
+    ])
+    complete, interrupted = generate.completed_capsules(m)
+    assert 'a' * 40 in complete
+    assert 'a' * 40 not in interrupted
+    assert 'semantic' in generate.clean_families(m)['a' * 40]
+
+
+def test_a_still_limited_capsule_stays_incomplete(tmp_path):
+    # The newest record IS the refusal: genuinely still interrupted.
+    m = _manifest(tmp_path, [
+        {'sha': 'b' * 40, 'family': 'semantic', 'provenance': 'semantic:x',
+         'timestamp': '2026-08-18T14:00:00', 'patch_path': 'p/1.patch'},
+        {'sha': 'b' * 40, 'family': 'semantic', 'provenance': 'semantic:x',
+         'timestamp': '2026-08-18T20:00:00', 'raw_text': "You've hit your session limit"},
+    ])
+    complete, interrupted = generate.completed_capsules(m)
+    assert 'b' * 40 not in complete
+    assert 'b' * 40 in interrupted
