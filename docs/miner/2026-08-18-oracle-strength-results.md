@@ -200,6 +200,16 @@ All 5 apparatus verdicts are `image build: docker-build-failed` on capsule `0b7b
 
 ## Finding 3 — alternate 85.7% survival is the most important number, and it cannot be interpreted by execution alone
 
+> **SUPERSEDED by Finding 4, same day.** This section was written before the survivors had
+> been read. Its reasoning stands — execution alone genuinely cannot distinguish a correct
+> independent solution from a weak oracle — but the reading has since been done, and it
+> answers the question: **6 of the 12 survivors reproduce the real fix exactly and the
+> other 6 are equivalent solutions**. None is oracle weakness. The section is kept
+> unedited because the prediction it set out was falsifiable and the answer arrived; the
+> conclusion below that 85.7% is "the single highest survival rate and cannot be used for
+> any claim" is retained as the state of knowledge at the time, not as a live finding.
+> **The number to worry about is the 32 divergent survivors (Finding 6), not these 12.**
+
 The alternate generator never sees the real fix; it works from a behavioural spec (council round 4, 4-1). The 12 alternates that survived came from 6 capsules; the 2 killed:regression alternates both came from `05bc5da8b405`. Execution alone **cannot distinguish** two readings of a survivor:
 
 1. **A genuinely correct independent solution** — the oracle is behavioural, accepts differently-written correct code. This is the good outcome; it is what the alternate family exists to test.
@@ -253,7 +263,24 @@ would match too. They do not.
 - `09d2036f872e` — gold moves the guard inward; the alternate wraps the whole base-class
   loop in `if ann_name in annotations`.
 
-**The remaining 3 are UNREVIEWED and must not be assumed good.**
+**All 6 that differ have now been read** (see the addendum at the end of Finding 4). Every
+one is a legitimate equivalent solution; none is oracle weakness.
+
+### Addendum — the remaining alternates, read
+
+`09d2036f872e alternate-02` wraps the base-class shadow-check loop in
+`if ann_name in annotations:` instead of moving the guard inward as gold does — same
+behaviour, different structure. `1c698d7a6e31 alternate-02` inverts the guard to
+`if not os.getenv('PYDANTIC_VALIDATE_CORE_SCHEMAS'): return schema` and additionally adds
+a docstring documenting the new opt-in contract. `2e454031dd0d alternate-02` adds the
+identical `__repr__` and the identical import, positioned after `_init_core_attrs`.
+
+**All 12 alternate survivors are therefore accounted for: 6 reproduce the fix exactly, 6
+are equivalent solutions written differently. Zero are evidence of a weak oracle.**
+
+The byte-level comparison was also re-run as an **AST equality** check, which ignores
+comments and formatting. It returns the same 6, so the exact-reproduction count is not an
+artefact of whitespace.
 
 ### What this means, stated carefully
 
@@ -269,7 +296,8 @@ What this does **not** license:
 
 - It does not prove the 3 inspected non-identical patches are semantically equivalent on
   every execution path. It is a diff comparison plus a reading of three patches.
-- It says **nothing** about the 3 unreviewed alternates.
+- It does not prove behavioural equivalence on every execution path for the 6 that differ;
+  it is a reading of the diffs, not a proof.
 - It says **nothing** about the **23 semantic and 9 operator survivors**. Those are
   genuinely divergent patches that survived their oracle, none of them reproduces the fix,
   and they remain the real oracle-strength question. **32 divergent survivors is the number
