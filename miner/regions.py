@@ -140,7 +140,7 @@ def enclosing_regions(source, lines):
 
     loose = sorted(wanted - covered)
     if loose:
-        total = source.count(chr(10)) + 1
+        total = len(source.splitlines())
         lo = max(1, loose[0] - MODULE_CONTEXT_LINES)
         hi = min(total, loose[-1] + MODULE_CONTEXT_LINES)
         regions.append(Region(lo, hi, 'module', '<module>'))

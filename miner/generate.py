@@ -313,29 +313,63 @@ def run_generation(pilot=True, family=None, limit=None, dry_run=False):
             if dry_run:
                 print(f"  [semantic] Planned: {len(prompts.ANGLES)} LLM calls (Sonnet, 4 angles)")
             else:
-                ref_diff = validate.make_patch(record.REPO, parent, sha, code_paths)
                 sources_parent = {}
                 regions_by_path = {}
                 reg_chunks = []
+                mutable_paths = []
                 for p in code_paths:
                     src_p = get_file_content(record.REPO, parent, p)
-                    sources_parent[p] = src_p
                     lines_added = regions.changed_lines(record.REPO, parent, sha, p, added_only=False)
                     regs_p = regions.enclosing_regions(src_p, lines_added)
+                    if not regs_p:
+                        continue
+                    mutable_paths.append(p)
+                    sources_parent[p] = src_p
                     regions_by_path[p] = regs_p
                     rt = regions.render_region(src_p, regs_p, changed=lines_added)
-                    if len(code_paths) > 1:
-                        reg_chunks.append(f"### FILE: {p}\n" + rt)
-                    else:
-                        reg_chunks.append(rt)
-                regions_text = "\n".join(reg_chunks)
+                    reg_chunks.append((p, rt))
+
+                if not mutable_paths:
+                    for sem_idx, angle in enumerate(prompts.ANGLES, 1):
+                        manifest_rec = {
+                            "sha": sha,
+                            "family": "semantic",
+                            "provenance": f"semantic:{angle}",
+                            "patch_path": None,
+                            "patch_sha256": None,
+                            "model": "sonnet",
+                            "angle": angle,
+                            "prompt_sha256": None,
+                            "context_kind": "region",
+                            "context_chars": 0,
+                            "why_wrong": None,
+                            "distinguishing_input": None,
+                            "approach": None,
+                            "confidence": None,
+                            "cost_usd": 0.0,
+                            "elapsed_ms": 0.0,
+                            "tool_events": 0,
+                            "validation_reason": "not_minable:no_python_code_paths",
+                            "raw_text": None,
+                            "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                        }
+                        append_manifest(manifest_rec)
+                else:
+                    ref_diff = validate.make_patch(record.REPO, parent, sha, mutable_paths)
+                    formatted_chunks = []
+                    for p, rt in reg_chunks:
+                        if len(mutable_paths) > 1:
+                            formatted_chunks.append(f"### FILE: {p}\n" + rt)
+                        else:
+                            formatted_chunks.append(rt)
+                    regions_text = "\n".join(formatted_chunks)
 
                 out_dir = PATCHES_DIR / sha12
                 out_dir.mkdir(parents=True, exist_ok=True)
 
                 for sem_idx, angle in enumerate(prompts.ANGLES, 1):
                     prompt_text = prompts.build_mutant_prompt(
-                        subject, regions_text, ref_diff, angle, ", ".join(code_paths)
+                        subject, regions_text, ref_diff, angle, ", ".join(mutable_paths)
                     )
                     prompt_sha = hashlib.sha256(prompt_text.encode("utf-8")).hexdigest()
 
@@ -371,7 +405,7 @@ def run_generation(pilot=True, family=None, limit=None, dry_run=False):
 
                     if val_reason is None:
                         diff_parts = []
-                        for p in code_paths:
+                        for p in mutable_paths:
                             diff_parts.append(make_unified_diff(sources_parent[p], spliced[p], p))
                         patch_text = "".join(diff_parts)
                         patch_name = f"semantic-{sem_idx:02d}.patch"

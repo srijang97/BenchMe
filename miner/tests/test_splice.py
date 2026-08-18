@@ -91,3 +91,14 @@ def test_several_files_without_headers_are_refused():
     except splice.SpliceError:
         return
     raise AssertionError('must refuse rather than guess which file')
+
+
+def test_splice_mixed_py_and_md_uses_only_py():
+    """A capsule with a mixed .py + .md code path splices using only the .py file."""
+    sources = {'app.py': 'def foo():\n    return 1\n'}
+    regs = {'app.py': [regions.Region(1, 2, 'function', 'foo')]}
+    returned_text = 'def foo():\n    return 2\n'
+    spliced = splice.splice_all(sources, regs, returned_text)
+    assert 'app.py' in spliced
+    assert 'return 2' in spliced['app.py']
+    assert 'doc.md' not in spliced

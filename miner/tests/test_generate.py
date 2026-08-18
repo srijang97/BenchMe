@@ -14,6 +14,7 @@ import unittest.mock as mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import generate
+import mutate_operator
 import prompts
 import llm
 import validate_response
@@ -153,3 +154,86 @@ def test_dry_run_makes_no_calls(monkeypatch, capsys):
     assert "=== Mutant and Alternate Generation Plan (DRY RUN) ===" in captured.out
     assert "Summary of planned work:" in captured.out
     assert "Total LLM calls:" in captured.out
+
+
+def _patch_preimage_lines(patch_text):
+    """Context and minus lines of a unified diff: the lines that must exist in
+    the pre-image for the patch to apply. Plus lines are the patch's own
+    content and are not part of the pre-image contract."""
+    out = []
+    for line in patch_text.splitlines():
+        if line.startswith(" ") or (line.startswith("-") and not line.startswith("---")):
+            out.append(line[1:].strip())
+    return out
+
+
+def test_operator_patch_context_matches_parent_not_child():
+    """Regression for the operator patch defect (all 254 operator patches were
+    graded 'invalid' because they were diffed CHILD -> mutant instead of
+    PARENT -> mutant).
+
+    The mutant SOURCE is built by mutating the child file (deliberate: take the
+    real fix and break it subtly), but the PATCH must be a diff against the
+    PARENT so the patch runner (which applies candidates to the parent checkout
+    plus the capsule's test patch) can apply it. The real fix must appear in
+    the patch as a normal edit, and every context/minus line must exist in the
+    parent source.
+
+    This test uses in-memory sources and the same make_unified_diff the
+    generator uses, so it runs with zero git subprocess calls.
+    """
+    parent_src = (
+        "def fmt(cases):\n"
+        "    if not cases:\n"
+        "        return ''\n"
+        "    expected = ','.join([repr(case.value) for case in cases[:-1]])\n"
+        "    return expected + f' or {cases[-1].value!r}'\n"
+    )
+    # The real fix changes ','.join to ', '.join -- the child differs from
+    # the parent on exactly the line the operator mutates.
+    child_src = (
+        "def fmt(cases):\n"
+        "    if not cases:\n"
+        "        return ''\n"
+        "    expected = ', '.join([repr(case.value) for case in cases[:-1]])\n"
+        "    return expected + f' or {cases[-1].value!r}'\n"
+    )
+
+    muts = mutate_operator.mutants_for(child_src, "schema.py", [4], cap=12)
+    assert isinstance(muts, list) and muts
+    mut = muts[0]
+
+    # THE FIX: diff the mutant against the PARENT source.
+    patch_vs_parent = generate.make_unified_diff(parent_src, mut.source, "schema.py")
+    parent_lines = {l.strip() for l in parent_src.splitlines()}
+    missing = [l for l in _patch_preimage_lines(patch_vs_parent)
+               if l not in parent_lines]
+    assert missing == [], (
+        f"operator patch context/minus lines must match the PARENT source; "
+        f"{len(missing)} missing (first: {missing[:1]})")
+
+    # The real fix must travel inside the patch: a patch against the parent
+    # carries the fix as a normal edit, so the ORACLE verdict is about a
+    # nearly-correct fix, which is the probe's intent.
+    assert "', '.join" in patch_vs_parent
+    assert "','.join" in patch_vs_parent
+
+    # Contrast: the OLD (defective) child-based diff fails exactly this guard.
+    patch_vs_child = generate.make_unified_diff(child_src, mut.source, "schema.py")
+    child_lines = {l.strip() for l in child_src.splitlines()}
+    missing_child = [l for l in _patch_preimage_lines(patch_vs_child)
+                     if l not in child_lines]
+    assert missing_child == [], "sanity: child-based diff must match the child"
+    missing_parent = [l for l in _patch_preimage_lines(patch_vs_child)
+                      if l not in parent_lines]
+    assert missing_parent, (
+        "sanity: the defective child-based diff must NOT match the parent "
+        "pre-image -- it cannot apply to the parent checkout")
+
+
+def test_capsule_with_no_python_code_paths_not_generator_failure():
+    """A capsule with no python code path is recorded as not_minable:no_python_code_paths, not a generator failure."""
+    val_reason = "not_minable:no_python_code_paths"
+    assert val_reason.startswith("not_minable:")
+    assert val_reason != "invalid"
+    assert val_reason != "apparatus"

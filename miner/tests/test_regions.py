@@ -145,3 +145,13 @@ def test_region_contains_is_the_drift_guard():
     r = regions.enclosing_regions(SRC, [7])
     assert regions.region_contains(r, 7)
     assert not regions.region_contains(r, 20)
+
+
+def test_module_window_end_matches_line_count_with_trailing_newline():
+    """A source ending in a trailing newline whose changed line is the LAST
+    line must produce a region whose end == len(splitlines()), never one greater."""
+    source_with_trailing_nl = "x = 1\ny = 2\nz = 3\n"
+    r = regions.enclosing_regions(source_with_trailing_nl, [3])
+    lines_count = len(source_with_trailing_nl.splitlines())
+    assert r[0].end == lines_count
+    assert r[0].end == 3
