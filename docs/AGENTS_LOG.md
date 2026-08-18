@@ -41,6 +41,45 @@ model-independent.
 
 ## Session register
 
+### codex agent 1 - 2026-08-18 (fourth session: apparatus root cause, survivor reading)
+
+- **Model / surface**: `claude-opus-5` via Codex (OpenCodex), delegating to DeepSeek V4
+  Flash. Orchestrator measured, diagnosed and wrote the findings.
+- **Scope**: Close the remaining half of requirement (a) -- diagnose the 43 apparatus
+  generations -- and read the 32 divergent survivors.
+- **Artifacts**: Findings 5 and 6 in `docs/miner/2026-08-18-oracle-strength-results.md`;
+  `miner/llm.py` stdin fix. Commits `2370e57`, `d03c31b`. Suite 303 -> 305.
+- **Decisions made**:
+  - **The 34 "never ran" generations had ONE cause and it was ours.** `llm.call()` passed
+    the prompt as a command-line ARGUMENT; Windows caps a command line at ~32,767 chars.
+    Proven by experiment: 32,000 chars rc=0, 33,000 chars
+    `FileNotFoundError [WinError 206]`. The corpus signature matches exactly -- every
+    alternate that RAN had `context_chars <= 31,174`, every one that FAILED had
+    `>= 48,777`, no overlap, both calls failing in the same second with elapsed=0 cost=0.
+    Fixed by moving the prompt to **stdin as utf-8 bytes** with `text=False`. Verified
+    live: 60,094 and 120,094-char prompts now succeed with real cost; the largest
+    never-ran prompt was 134,218.
+  - **The deeper defect was invisibility, not the limit.** A bare `except Exception`
+    swallowed WinError 206 into anonymous apparatus 34 times. `call()` now records the
+    exception type and message. An apparatus with no reason is a dead end.
+  - **All 32 divergent survivors are genuinely divergent, verified by AST equality** --
+    0 are formatting artefacts. Worth checking: `ast.unparse` strips comments and reflows
+    statements, so a one-token operator mutation can present as a 165-line diff.
+  - **Single-test oracles are 2.3x weaker, measured**: 25/177 = 14.1% divergent survival
+    vs 7/115 = 6.1% for multi-test. 14 of 29 capsules admitted a divergent survivor and 10
+    of those are single-test. The corpus's central risk is now quantified, not assumed --
+    63% of the 402 capsules have exactly one oracle test.
+  - **Worked example, `1c698d7a6e31`**: 8 divergent survivors on ONE oracle test. The fix
+    flips an opt-out env var to opt-in; `semantic-02` adopts the new logic but keeps the
+    OLD variable name so validation silently never runs, and `operator-01` replaces the
+    guard with `if False:` so it can never run at all. Both accepted. One test checking one
+    error message cannot tell "correctly opt-in" from "off forever".
+- **Conclusions overturned**: the 34 never-ran generations were previously attributed to
+  interrupted foreground runs. That was wrong -- see Contested row.
+- **Open questions left**: the two escalations stand (uncollectable-oracle verdict
+  semantics; regeneration into already-graded capsules). 3 alternates remain unreviewed.
+- **Cost / effort**: ~$1.40 in verification probes. No regeneration.
+
 ### codex agent 1 - 2026-08-18 (third session: conformance semantics, survivor reading)
 
 - **Model / surface**: `claude-opus-5` via Codex (OpenCodex). Orchestrator measured and
@@ -504,6 +543,7 @@ Round 1 ruled on the oracle contract; round 2 revised round 1 on evidence from r
 
 | Earlier claim | Source | Status | Superseded by |
 |---|---|---|---|
+| The 34 never-ran generations are shell-timeout artefacts from interrupted foreground runs | `docs/CLAUDE_AGENT_2_HANDOFF.md` and codex agent 1's own earlier session entry, 2026-08-17/18 | **Wrong. One cause, and it is a hard limit, not an interruption.** `llm.call()` passed the prompt as a command-line ARGUMENT and Windows caps a command line at ~32,767 characters. Proven by experiment: 32,000 chars rc=0, 33,000 chars `FileNotFoundError [WinError 206] The filename or extension is too long`. The corpus signature is exact -- every alternate that ran had `context_chars <= 31,174`, every one that failed had `>= 48,777`, no overlap, and both calls for a failing capsule fail in the SAME SECOND with elapsed=0 and cost=0. A bare `except Exception` swallowed the error, which is why it read as an interruption. Fixed via stdin-as-bytes; 120k-char prompts now succeed | codex agent 1, 2026-08-18, commit `2370e57`, Finding 5 |
 | LLM conformance is 72.6% (82 of 113 calls that ran) | `miner/genreport.py`, carried since 2026-08-17 | **That is a YIELD rate, not conformance.** It counted a call non-conformant if it failed any downstream gate. Measured against `validate_response`'s own failure vocabulary -- unparseable, missing_key, wrong_type, empty_field, bad_enum, which is where conformance is DEFINED -- **113 of 113 = 100%**: not one response failed to parse or match its schema. All 31 rejections are downstream content gates. Now reported as three separate rates with named denominators: conformance 100%, yield 73%, generator-attributable rejection 13% | codex agent 1, 2026-08-18, commit `77b6aaf` |
 | Alternate survival of 85.7% is the most alarming number in the run and cannot be interpreted by execution alone | `docs/miner/2026-08-18-oracle-strength-results.md` Finding 3, 2026-08-18 | **Read mechanically and substantially revised.** Reconstructing each patch's resulting file and comparing to the real fix: **6 of 12 alternate survivors reproduce the fix byte-for-byte**, 3 more are equivalent on inspection, 3 unreviewed. Control: **0 of 23 semantic and 0 of 9 operator** survivors reproduce it. An oracle must accept the real fix, so high alternate survival is what a behavioural oracle SHOULD produce. The real question is the 32 divergent survivors | codex agent 1, same day, commit `de762b7`, Finding 4 |
 | Predictions G1-G7 are unscored | `docs/superpowers/specs/2026-08-17-mutant-generation-design.md`, 2026-08-17 | **Now scored on the completed 336-patch run.** G1 HOLD only when the suite is pooled in (81.1% on the oracle alone, below its own 90% bar); G2 HOLD (semantic 35.9% vs operator 3.9%); G3 MISS (0 capsules killed only by regression, though 49 patches across 15 capsules were -- the prediction named capsules); G4 MISS (0 of 14 alternates killed by their own oracle); G5 MISS (semantic 15.2% generator-attributable, above the 15% bar); G6 HOLD (5 of 30 specs leaked); G7 HOLD (tool_events 0 across all 410 records) | codex agent 1, 2026-08-18, `docs/miner/2026-08-18-oracle-strength-results.md` |
