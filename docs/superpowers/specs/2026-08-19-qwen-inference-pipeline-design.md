@@ -2,7 +2,7 @@
 
 **Date:** 2026-08-19  
 **Author:** Codex Agent 2  
-**Status:** Approved in conversation; awaiting review of this written specification  
+**Status:** Approved by the founder in conversation on 2026-08-19
 **Branch:** `codex/qwen-inference-pipeline`
 
 ## 1. Purpose
@@ -232,6 +232,11 @@ Each run writes:
 3. Existing BenchMe outputs linked by `run_id` and `request_id`.
 4. Raw generations in ignored output storage, addressed by hash/path.
 
+All generated artifacts are additionally isolated beneath the stable `experiment_id`.
+The thinking and non-thinking arms must not share mutable spec files, patch filenames,
+manifests, raw-output paths, or patch-run result files. Legacy Claude runs retain their
+existing paths when no experiment ID is supplied.
+
 A stable `experiment_id` identifies one logical pilot/configuration evaluation across
 interruptions. A unique `run_id` identifies one process invocation; a resumed invocation
 gets a new `run_id` under the same `experiment_id`. Summary code groups the logical result
@@ -381,6 +386,11 @@ uses the same frozen, eligible upstream artifact in both arms. Upstream specific
 quality is evaluated separately. Results are attributed to the full mode recipe, not to
 thinking in isolation.
 
+For the initial paired alternate comparison, the shared upstream specifications are frozen
+from the existing 30-capsule pilot into a committed, hash-addressed artifact before either
+Qwen arm runs. This isolates alternate-generation ability from specification-generation
+variance while the two arms' own specification quality is reported separately.
+
 ### Phase 2: quality decision
 
 Report families separately:
@@ -490,8 +500,11 @@ Documentation produced during development includes:
 ## 16. Primary references checked
 
 - Qwen, [`Qwen/Qwen3.8-27B` model card](https://huggingface.co/Qwen/Qwen3.8-27B)
+- vLLM, [`Qwen/Qwen3.8-27B` deployment recipe](https://recipes.vllm.ai/Qwen/Qwen3.8-27B)
 - Qwen, [vLLM deployment and structured output](https://qwen.readthedocs.io/en/stable/deployment/vllm.html)
 - vLLM, [Structured Outputs](https://docs.vllm.ai/en/stable/features/structured_outputs/)
+- vLLM, [Per-request metrics](https://docs.vllm.ai/en/latest/features/per_request_metrics/)
+- vLLM, [ARM64/GH200 installation](https://docs.vllm.ai/en/latest/getting_started/installation/gpu/)
 - Dong et al., [XGrammar](https://arxiv.org/abs/2411.15100)
 - NVIDIA NeMo AutoModel, [Qwen3.8 model coverage](https://docs.nvidia.com/nemo/automodel/model-coverage/vision-language-models/qwen/qwen3-8-vl)
 

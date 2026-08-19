@@ -41,6 +41,50 @@ model-independent.
 
 ## Session register
 
+### codex agent 2 - 2026-08-19 (Qwen inference implementation plan)
+
+- **Model / surface**: `GPT-5 Codex` via Codex desktop; founder-assigned identity
+  `codex agent 2`.
+- **Scope**: Convert the founder-approved Qwen inference design into a tests-first,
+  subagent-driven implementation, Lambda deployment, calibration, and review plan.
+- **Inputs read**: the approved Qwen design; this log and controlling handoff/methodology;
+  current `miner/generate.py`, `miner/llm.py`, `miner/prompts.py`,
+  `miner/validate_response.py`, generation/patch-run/report tests and routing; the 30-capsule
+  pilot and existing frozen specification outputs; official Qwen3.8 model metadata/model
+  card, vLLM Qwen3.8 recipe, structured-output, per-request-metrics, reasoning, and ARM64
+  GH200 installation documentation.
+- **Artifacts produced**:
+  `docs/superpowers/plans/2026-08-19-qwen-inference-pipeline.md`; approval/output-isolation
+  clarifications in
+  `docs/superpowers/specs/2026-08-19-qwen-inference-pipeline-design.md`.
+- **Decisions made**:
+  - Use a lean standard-library OpenAI-compatible streaming client; do not add an SDK only
+    for this endpoint.
+  - Pin `Qwen/Qwen3.8-27B` at
+    `1d4bf0f2ff6012fd82039f2fa52739d0dd7c60c0` and vLLM `v0.27.1` at
+    `6e448d0ea9bf3d88d898b65449ca6dc2aec170ac` for the initial GH200 recipe.
+  - Use a 131,072-token server window provisionally, but make the real tokenizer's longest
+    pilot input plus the precommitted 65,536 output allowance a hard pre-pilot gate. The
+    largest current visible prompt is 139,686 characters; characters are not treated as
+    tokens.
+  - Isolate every recipe under `miner/out/inference/<experiment_id>` so mode arms cannot
+    overwrite one another. Preserve all legacy paths when no experiment ID is present.
+  - Freeze the same existing pilot behavioural specifications for both alternate arms;
+    evaluate each Qwen arm's own specification quality separately.
+  - Keep BF16 without MTP as the first baseline. FP8, MTP, SGLang, and prompt changes are
+    conditional new recipes, not silent tuning dimensions.
+  - Split work into ten tests-first tasks, each implemented by Luna, reviewed by Gemini,
+    integrated/logged by Codex Agent 2, with pre-registration before paid pilot calls and a
+    founder-only git integration decision at the end.
+- **Conclusions overturned**: none. A missing detail in the approved design was closed:
+  per-recipe artifact paths must be isolated or the paired arms would reuse current patch
+  filenames. This is an implementation-safety clarification, not a changed quality rule.
+- **Open questions left**: plan execution approval; actual ARM64 vLLM build compatibility;
+  exact longest-payload token count and GH200 memory headroom; measured Qwen family quality
+  and stable concurrency.
+- **Cost / effort**: planning and read-only research only; no remote mutation and no Qwen
+  generation calls. Baseline remains 393 passing miner tests.
+
 ### codex agent 2 - 2026-08-19 (Qwen inference pipeline design)
 
 - **Model / surface**: `GPT-5 Codex` via Codex desktop. Founder-assigned identity:
@@ -748,6 +792,7 @@ Round 1 ruled on the oracle contract; round 2 revised round 1 on evidence from r
 | `docs/miner/2026-08-12-sweep-predictions.md` | founder's team | Predictions committed before the run; 21/21 on status |
 | `docs/ORCHESTRATION_METHODOLOGY.md` | founder + codex agent 1 | **How development is run.** Orchestrator/delegate split, subagent-vs-thread rules, approved delegation models, superpowers-only workflow. Read before delegating anything |
 | `docs/superpowers/specs/2026-08-19-qwen-inference-pipeline-design.md` | codex agent 2 | Private Qwen-on-Lambda generation design: frozen prompt boundary, structured output, telemetry contract, pilot calibration, and delegated-development rules |
+| `docs/superpowers/plans/2026-08-19-qwen-inference-pipeline.md` | codex agent 2 | Ten-task tests-first execution plan: provider contract, telemetry, Qwen client, experiment isolation, concurrency, reporting, GH200 deployment, pre-registration, and pilot gates |
 
 ---
 
