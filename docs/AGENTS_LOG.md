@@ -41,6 +41,35 @@ model-independent.
 
 ## Session register
 
+### codex agent 2 - 2026-08-20 (Qwen pipeline Task 2 checkpoint)
+
+- **Model / surface**: `GPT-5 Codex` via Codex desktop, orchestrating GPT-5.6 Luna
+  extra-high implementation and Gemini 3.6 Flash max review.
+- **Scope**: Build the deterministic, append-only evidence store used to compare Qwen
+  deployment recipes without rewriting run history or losing failed attempts.
+- **Inputs read**: the approved Qwen design §§8-11 and 14; Task 2 plan/brief; Task 1
+  canonical serialization primitives; current miner output conventions and controlling log.
+- **Artifacts produced**: `miner/experiment.py`, `miner/tests/test_experiment.py`, and
+  `docs/miner/qwen-inference-records.md` in commit `626ed41`.
+- **Decisions made**:
+  - Restrict experiment IDs to the exact precommitted regex and additionally reject path
+    separators, traversal, reserved Windows device names, and symlink escapes.
+  - Give every process invocation a new UUID4 `run_id` while retaining the stable
+    experiment ID; derive paired-arm request seeds from the exact frozen SHA-256 algorithm.
+  - Create `run.json` exclusively once, validate an entire attempt batch before appending
+    any JSONL row, flush before returning, preserve explicit null metrics, and reject bools
+    masquerading as integer counters.
+  - Store exact raw UTF-8 bytes by SHA-256 with exclusive creation, byte-for-byte duplicate
+    verification, collision failure, and controller-only writes.
+  - Gemini found no Critical or Important issue and returned `CLEAN`. Its sole optional note
+    concerns a fallback display path used only when tests inject an output root outside the
+    repository; production passes the explicit repository-relative ignored directory.
+- **Conclusions overturned**: none.
+- **Open questions left**: Task 3 streaming transport/attempt normalization; later provider
+  integration, real server telemetry availability, and measured concurrency.
+- **Cost / effort**: no Lambda, network, or model calls. Fresh controller verification:
+  44 focused tests and 453 full miner tests passed; `git diff --check` clean.
+
 ### codex agent 2 - 2026-08-20 (Qwen pipeline Task 1 checkpoint)
 
 - **Model / surface**: `GPT-5 Codex` via Codex desktop, orchestrating GPT-5.6 Luna
@@ -837,6 +866,8 @@ Round 1 ruled on the oracle contract; round 2 revised round 1 on evidence from r
 | `miner/inference.py` | codex agent 2 + GPT-5.6 Luna | Provider-neutral result/provenance dataclasses, canonical JSON hashing, and strict frozen inference-recipe loading |
 | `miner/recipes/qwen3.8-27b-bf16-{nonthinking,thinking}.json` | codex agent 2 + GPT-5.6 Luna | Pinned paired Qwen3.8-27B BF16 recipes for the founder-approved thinking-mode experiment |
 | `miner/validate_response.py` structured schemas | codex agent 2 + GPT-5.6 Luna | Exact provider-boundary JSON schemas with explicit family mapping; the legacy validator remains authoritative |
+| `miner/experiment.py` | codex agent 2 + GPT-5.6 Luna | Safe experiment/run identity, deterministic paired seeds, immutable run metadata, append-only attempt rows, and hash-addressed raw output storage |
+| `docs/miner/qwen-inference-records.md` | codex agent 2 + GPT-5.6 Luna | Field-level observability contract: nullability, timing provenance, status ownership, denominators, resume semantics, raw storage, and secret policy |
 
 ---
 
