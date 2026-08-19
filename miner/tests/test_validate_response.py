@@ -7,6 +7,8 @@ measured rate and these are the measurements.
 import sys
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import validate_response as vr
@@ -142,3 +144,65 @@ def test_genuinely_truncated_unterminated_json_unparseable():
     text = '```json' + NL + '{"spec": "truncated content", "unclear": fal'
     v = vr.validate(text, 'spec')
     assert not v.ok and v.reason == 'unparseable'
+
+
+def test_spec_json_schema_is_the_approved_literal_schema():
+    expected = {
+        'type': 'object',
+        'additionalProperties': False,
+        'required': ['spec', 'unclear'],
+        'properties': {
+            'spec': {'type': 'string'},
+            'unclear': {'type': 'boolean'},
+        },
+    }
+
+    assert vr.JSON_SCHEMAS['spec'] == expected
+    assert vr.json_schema_for('spec') == expected
+
+
+def test_mutant_json_schema_is_the_approved_literal_schema():
+    expected = {
+        'type': 'object',
+        'additionalProperties': False,
+        'required': ['region', 'why_wrong', 'distinguishing_input', 'confidence'],
+        'properties': {
+            'region': {'type': 'string'},
+            'why_wrong': {'type': 'string'},
+            'distinguishing_input': {'type': 'string'},
+            'confidence': {'type': 'string', 'enum': ['high', 'medium', 'low']},
+        },
+    }
+
+    assert vr.JSON_SCHEMAS['mutant'] == expected
+    assert vr.json_schema_for('mutant') == expected
+
+
+def test_alternate_json_schema_is_the_approved_literal_schema():
+    expected = {
+        'type': 'object',
+        'additionalProperties': False,
+        'required': ['full_file', 'approach', 'confidence'],
+        'properties': {
+            'full_file': {'type': 'string'},
+            'approach': {'type': 'string'},
+            'confidence': {'type': 'string', 'enum': ['high', 'medium', 'low']},
+        },
+    }
+
+    assert vr.JSON_SCHEMAS['alternate'] == expected
+    assert vr.json_schema_for('alternate') == expected
+
+
+def test_provider_family_mapping_is_explicit_and_unknown_names_fail_closed():
+    assert vr.PROVIDER_FAMILY_TO_SCHEMA == {
+        'spec': 'spec',
+        'semantic': 'mutant',
+        'alternate': 'alternate',
+    }
+    assert vr.json_schema_for('semantic') == vr.JSON_SCHEMAS['mutant']
+
+    with pytest.raises(KeyError):
+        vr.json_schema_for('semantic mutant')
+    with pytest.raises(KeyError):
+        vr.json_schema_for('unknown')

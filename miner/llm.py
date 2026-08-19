@@ -8,7 +8,6 @@ Extracts JSON payload from response text (stripping markdown fences if present).
 If JSON parsing fails, marks as invalid failure while preserving raw text.
 """
 
-from dataclasses import dataclass
 import json
 import os
 from pathlib import Path
@@ -16,23 +15,10 @@ import subprocess
 import tempfile
 from typing import Any, Dict, List, Optional
 
+from inference import LLMResult
 from validate_response import strip_fence
 
 EXE = r"C:\Users\Srijan\AppData\Local\Microsoft\WinGet\Packages\Anthropic.ClaudeCode_Microsoft.Winget.Source_8wekyb3d8bbwe\claude.exe"
-
-
-@dataclass
-class LLMResult:
-    text: str
-    tool_events: int
-    cost_usd: float
-    elapsed_ms: float
-    num_turns: int
-    rc: int
-    ok: bool
-    failure: Optional[str]  # None | "apparatus" | "invalid"
-    reason: Optional[str] = None  # exception type+message when call() failed to launch/run
-    parsed_json: Optional[Any] = None
 
 
 def parse_trace(stdout: str, rc: int = 0, elapsed_fallback_ms: float = 0.0) -> LLMResult:

@@ -1,0 +1,38 @@
+{
+  "identity": {
+    "provider": "qwen",
+    "model_repository": "Qwen/Qwen3.8-27B",
+    "model_revision": "1d4bf0f2ff6012fd82039f2fa52739d0dd7c60c0",
+    "served_model_alias": "benchme-qwen3.8-27b-bf16",
+    "precision": "BF16",
+    "quantization": null
+  },
+  "engine": {
+    "name": "vLLM",
+    "version": "0.27.1"
+  },
+  "server": {
+    "base_url_env": "BENCHME_QWEN_BASE_URL",
+    "api": "openai-compatible",
+    "structured_output": "json_schema"
+  },
+  "sampling": {
+    "temperature": 0.7,
+    "top_p": 0.8,
+    "top_k": 20,
+    "min_p": 0.0,
+    "presence_penalty": 1.5,
+    "repetition_penalty": 1.0,
+    "enable_thinking": false,
+    "reasoning_effort": null,
+    "max_tokens": 65536
+  },
+  "retry": {
+    "max_attempts": 3,
+    "connect_timeout_seconds": 10,
+    "read_timeout_seconds": 900
+  },
+  "cost": {
+    "lambda_usd_per_hour": 2.29
+  }
+}

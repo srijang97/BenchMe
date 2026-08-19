@@ -17,6 +17,7 @@ import unittest.mock as mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import llm  # noqa: E402
+import inference  # noqa: E402
 
 CLEAN_FIXTURE = """{"type":"system","subtype":"init","session_id":"s1"}
 {"type":"assistant","message":{"model":"claude-sonnet-5","role":"assistant","content":[{"type":"text","text":"{\\"region\\": \\"x = 1\\", \\"why_wrong\\": \\"Wrong logic\\"}"}]}}
@@ -216,3 +217,13 @@ def test_json_with_fence_inside_string_value_survives_extraction():
     }
     # json.loads on the extracted payload round-trips exactly (no truncation).
     assert json.loads(json.dumps(res.parsed_json))["full_file"] == expected_full
+
+
+def test_llm_reexports_provider_neutral_result_and_keeps_legacy_constructor():
+    assert llm.LLMResult is inference.LLMResult
+
+    result = llm.LLMResult("{}", 0, 0.0, 1.0, 1, 0, True, None)
+
+    assert result.text == "{}"
+    assert result.failure is None
+    assert result.usage == inference.TokenUsage()

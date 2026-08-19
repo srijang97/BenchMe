@@ -37,6 +37,54 @@ SCHEMAS = {
     'alternate': {'full_file': str, 'approach': str, 'confidence': str},
 }
 
+JSON_SCHEMAS = {
+    'spec': {
+        'type': 'object',
+        'additionalProperties': False,
+        'required': ['spec', 'unclear'],
+        'properties': {
+            'spec': {'type': 'string'},
+            'unclear': {'type': 'boolean'},
+        },
+    },
+    'mutant': {
+        'type': 'object',
+        'additionalProperties': False,
+        'required': ['region', 'why_wrong', 'distinguishing_input', 'confidence'],
+        'properties': {
+            'region': {'type': 'string'},
+            'why_wrong': {'type': 'string'},
+            'distinguishing_input': {'type': 'string'},
+            'confidence': {'type': 'string', 'enum': ['high', 'medium', 'low']},
+        },
+    },
+    'alternate': {
+        'type': 'object',
+        'additionalProperties': False,
+        'required': ['full_file', 'approach', 'confidence'],
+        'properties': {
+            'full_file': {'type': 'string'},
+            'approach': {'type': 'string'},
+            'confidence': {'type': 'string', 'enum': ['high', 'medium', 'low']},
+        },
+    },
+}
+
+PROVIDER_FAMILY_TO_SCHEMA = {
+    'spec': 'spec',
+    'semantic': 'mutant',
+    'alternate': 'alternate',
+}
+
+
+def json_schema_for(kind):
+    if not isinstance(kind, str):
+        raise KeyError(kind)
+    schema_name = PROVIDER_FAMILY_TO_SCHEMA.get(kind, kind)
+    if schema_name not in JSON_SCHEMAS:
+        raise KeyError(kind)
+    return JSON_SCHEMAS[schema_name]
+
 # Fields that may be blank without the response being useless. `spec` is not
 # among them: an empty spec would silently produce an alternate written from
 # no requirement at all.
