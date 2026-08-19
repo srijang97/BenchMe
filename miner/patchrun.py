@@ -193,8 +193,10 @@ def decide(m: PatchMeasurements) -> PatchVerdict:
 # imports sit below it and are used only here.
 # ---------------------------------------------------------------------------
 import argparse
+import concurrent.futures
 import hashlib
 import json
+import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -208,6 +210,14 @@ PILOT = (Path(__file__).resolve().parents[1] / 'docs' / 'miner'
          / '2026-08-15-pilot-capsules.json')
 PATCHRUNS = record.OUT / 'patchruns.jsonl'
 MANIFEST = record.OUT / 'patches' / 'manifest.jsonl'
+
+record_lock = threading.Lock()
+gold_lock = threading.Lock()
+
+
+def record_append(path, rec):
+    with record_lock:
+        record.append(path, rec)
 
 
 def manifest_for_capsules(capsules_path):
@@ -494,7 +504,7 @@ def run_one(container, cap, provenance, patch_text, logs, gold_baseline,
 
 
 def run_pilot(capsules, dry_run=False, limit=None, patchruns_path=None,
-              capsules_path=None):
+              capsules_path=None, jobs=1):
     """Run every control patch for every pilot capsule, batched by quarter.
 
     ONE image build and ONE container per quarter, many patches inside it:
@@ -581,7 +591,7 @@ def run_pilot(capsules, dry_run=False, limit=None, patchruns_path=None,
 
 def run_candidates(capsules, candidate_records, dry_run=False, limit=None,
                    resume=False, quarter=None, patchruns_path=None,
-                   capsules_path=None):
+                   capsules_path=None, jobs=1):
     """Run candidate patches against validated capsules, batched by quarter."""
     if patchruns_path is not None:
         patchruns = patchruns_path
@@ -635,7 +645,10 @@ def run_candidates(capsules, candidate_records, dry_run=False, limit=None,
                 gold_baselines[sha] = r['phase2_after_map']
 
     written = 0
-    for q in order:
+    written_lock = threading.Lock()
+
+    def process_quarter(q):
+        nonlocal written
         q_cands = by_quarter[q]
         q_caps_shas = sorted(list(set(r['sha'] for r in q_cands)))
         q_caps = [cap_map[sha] for sha in q_caps_shas]
@@ -644,14 +657,15 @@ def run_candidates(capsules, candidate_records, dry_run=False, limit=None,
 
         img = quarters.build_quarter_image(record.REPO, q, record.LOGS)
         if img.tag is None:
-            print('  %s: image unavailable (%s); booking apparatus for candidate patches' % (q, img.reason))
+            print('  [%s] image unavailable (%s); booking apparatus for candidate patches' % (q, img.reason), flush=True)
             for cap in q_caps:
                 sha = cap['sha']
                 for cand in [r for r in q_cands if r['sha'] == sha]:
                     prov = cand['provenance']
                     cand_patch_path = cand['patch_path']
-                    if resume and cand_patch_path in done_candidate_paths:
-                        continue
+                    with record_lock:
+                        if resume and cand_patch_path in done_candidate_paths:
+                            continue
                     rec = {
                         'sha': sha, 'quarter': q,
                         'family': cand['family'], 'provenance': prov,
@@ -664,20 +678,22 @@ def run_candidates(capsules, candidate_records, dry_run=False, limit=None,
                         'regressions': [], 'n_regressions': 0, 'phase_reached': 'none',
                         'total_ms': 0,
                     }
-                    record.append(patchruns, rec)
-                    done_candidate_paths.add(cand_patch_path)
-                    written += 1
-            continue
+                    record_append(patchruns, rec)
+                    with record_lock:
+                        done_candidate_paths.add(cand_patch_path)
+                    with written_lock:
+                        written += 1
+            return
 
         cid = quarters.start_container(img.tag, 'patchrun-%s' % q.lower())
         if not cid:
-            print('  %s: container would not start' % q)
-            continue
+            print('  [%s] container would not start' % q, flush=True)
+            return
         err = quarters.install_reporter(cid)
         if err:
             quarters.stop_container(cid)
-            print('  %s: %s' % (q, err))
-            continue
+            print('  [%s] %s' % (q, err), flush=True)
+            return
 
         logs = record.LOGS / 'patchrun' / q
         logs.mkdir(parents=True, exist_ok=True)
@@ -687,34 +703,42 @@ def run_candidates(capsules, candidate_records, dry_run=False, limit=None,
                 cands_for_cap = [r for r in q_cands if r['sha'] == sha]
 
                 # Ensure GOLD baseline is established
-                if sha not in gold_baselines or sha not in gold_reached:
-                    if (sha, CONTROL_GOLD) not in done_controls or sha not in gold_baselines:
-                        _tests, code_paths = validate.split_paths(cap['files'])
-                        gold_text = validate.make_patch(record.REPO, cap['parent'], cap['sha'], code_paths)
-                        rec_gold = run_one(cid, cap, CONTROL_GOLD, gold_text,
-                                           logs, gold_baseline={})
-                        rec_gold['required_verdict'] = 'survived'
-                        rec_gold['deviation'] = (rec_gold.get('verdict') != 'survived')
-                        phase2 = (rec_gold.get('phase_reached') == 'phase2')
+                with gold_lock:
+                    has_gold = (sha in gold_baselines and sha in gold_reached)
+                if not has_gold:
+                    _tests, code_paths = validate.split_paths(cap['files'])
+                    gold_text = validate.make_patch(record.REPO, cap['parent'], cap['sha'], code_paths)
+                    rec_gold = run_one(cid, cap, CONTROL_GOLD, gold_text,
+                                       logs, gold_baseline={})
+                    rec_gold['required_verdict'] = 'survived'
+                    rec_gold['deviation'] = (rec_gold.get('verdict') != 'survived')
+                    phase2 = (rec_gold.get('phase_reached') == 'phase2')
+                    with gold_lock:
                         gold_reached[sha] = phase2
                         if phase2:
                             gold_baselines[sha] = rec_gold.get('phase2_after_map') or {}
 
-                        if (sha, CONTROL_GOLD) not in done_controls:
-                            record.append(patchruns, rec_gold)
+                    with record_lock:
+                        needs_append = ((sha, CONTROL_GOLD) not in done_controls)
+                    if needs_append:
+                        record_append(patchruns, rec_gold)
+                        with record_lock:
                             done_controls.add((sha, CONTROL_GOLD))
+                        with written_lock:
                             written += 1
-                            flag = '  <-- DEVIATION' if rec_gold['deviation'] else ''
-                            print('    %s %-14s %-18s %sms%s' % (
-                                sha[:12], CONTROL_GOLD, rec_gold.get('verdict'),
-                                rec_gold.get('total_ms'), flag), flush=True)
+                        flag = '  <-- DEVIATION' if rec_gold['deviation'] else ''
+                        print('    [%s] %s %-14s %-18s %sms%s' % (
+                            q, sha[:12], CONTROL_GOLD, rec_gold.get('verdict'),
+                            rec_gold.get('total_ms'), flag), flush=True)
 
                 for cand in cands_for_cap:
                     cand_prov = cand['provenance']
                     cand_patch_path = cand['patch_path']
                     patch_name = Path(cand_patch_path).name
-                    if resume and cand_patch_path in done_candidate_paths:
-                        continue
+                    if resume:
+                        with record_lock:
+                            if cand_patch_path in done_candidate_paths:
+                                continue
 
                     ok, text_or_err = verify_patch_file(cand_patch_path, cand['patch_sha256'])
                     if not ok:
@@ -735,14 +759,20 @@ def run_candidates(capsules, candidate_records, dry_run=False, limit=None,
                             'phase_reached': 'none',
                             'total_ms': 0,
                         }
-                        record.append(patchruns, rec)
-                        done_candidate_paths.add(cand_patch_path)
-                        written += 1
-                        print('    %s %-14s %-16s %-18s %sms' % (
-                            sha[:12], cand_prov[:14], patch_name, 'apparatus', 0), flush=True)
+                        record_append(patchruns, rec)
+                        with record_lock:
+                            done_candidate_paths.add(cand_patch_path)
+                        with written_lock:
+                            written += 1
+                        print('    [%s] %s %-14s %-16s %-18s %sms' % (
+                            q, sha[:12], cand_prov[:14], patch_name, 'apparatus', 0), flush=True)
                         continue
 
-                    if not gold_reached.get(sha, False):
+                    with gold_lock:
+                        g_reached = gold_reached.get(sha, False)
+                        g_base = gold_baselines.get(sha, {})
+
+                    if not g_reached:
                         rec = {
                             'sha': sha,
                             'quarter': q,
@@ -760,27 +790,39 @@ def run_candidates(capsules, candidate_records, dry_run=False, limit=None,
                             'phase_reached': 'none',
                             'total_ms': 0,
                         }
-                        record.append(patchruns, rec)
-                        done_candidate_paths.add(cand_patch_path)
-                        written += 1
-                        print('    %s %-14s %-16s %-18s %sms' % (
-                            sha[:12], cand_prov[:14], patch_name, 'apparatus', 0), flush=True)
+                        record_append(patchruns, rec)
+                        with record_lock:
+                            done_candidate_paths.add(cand_patch_path)
+                        with written_lock:
+                            written += 1
+                        print('    [%s] %s %-14s %-16s %-18s %sms' % (
+                            q, sha[:12], cand_prov[:14], patch_name, 'apparatus', 0), flush=True)
                         continue
 
-                    gold_baseline = gold_baselines.get(sha, {})
                     rec = run_one(cid, cap, cand_prov, text_or_err, logs,
-                                  gold_baseline, patch_path=cand_patch_path)
+                                  g_base, patch_path=cand_patch_path)
                     rec['family'] = cand['family']
                     rec['angle'] = cand.get('angle')
                     rec['patch_sha256'] = cand['patch_sha256']
                     rec['patch_path'] = cand_patch_path
-                    record.append(patchruns, rec)
-                    done_candidate_paths.add(cand_patch_path)
-                    written += 1
-                    print('    %s %-14s %-16s %-18s %sms' % (
-                        sha[:12], cand_prov[:14], patch_name, rec.get('verdict'), rec.get('total_ms')), flush=True)
+                    record_append(patchruns, rec)
+                    with record_lock:
+                        done_candidate_paths.add(cand_patch_path)
+                    with written_lock:
+                        written += 1
+                    print('    [%s] %s %-14s %-16s %-18s %sms' % (
+                        q, sha[:12], cand_prov[:14], patch_name, rec.get('verdict'), rec.get('total_ms')), flush=True)
         finally:
             quarters.stop_container(cid)
+
+    if jobs > 1:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:
+            futures = [pool.submit(process_quarter, q) for q in order]
+            for f in futures:
+                f.result()
+    else:
+        for q in order:
+            process_quarter(q)
 
     print('appended %d record(s) to %s' % (written, patchruns))
     return 0
@@ -806,6 +848,8 @@ def main(argv=None):
                         help='max capsules per quarter')
     parser.add_argument('--quarter', default=None,
                         help='restrict to one quarter')
+    parser.add_argument('--jobs', type=int, default=1,
+                        help='number of quarter workers to run concurrently')
     args = parser.parse_args(argv)
     if not args.pilot and not args.candidates:
         parser.error('nothing to do: pass --pilot or --candidates')
@@ -830,11 +874,13 @@ def main(argv=None):
                               limit=args.limit, resume=args.resume,
                               quarter=args.quarter,
                               patchruns_path=patchruns_path,
-                              capsules_path=capsules_path)
+                              capsules_path=capsules_path,
+                              jobs=args.jobs)
 
     return run_pilot(capsules, dry_run=args.dry_run, limit=args.limit,
                      patchruns_path=patchruns_path,
-                     capsules_path=capsules_path)
+                     capsules_path=capsules_path,
+                     jobs=args.jobs)
 
 
 if __name__ == '__main__':

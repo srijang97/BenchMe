@@ -605,3 +605,127 @@ def test_run_candidates_default_results_path_is_pilot_file(tmp_path, monkeypatch
     lines = [l for l in pr_file.read_text(encoding='utf-8').splitlines() if l.strip()]
     assert len(lines) == 1
     assert _json.loads(lines[0])['sha'] == sha
+
+
+def test_jobs_1_planning_output_byte_identical(capsys):
+    import patchrun
+    patchrun.main(['--candidates', '--dry-run', '--jobs', '1'])
+    out1 = capsys.readouterr().out
+
+    patchrun.main(['--candidates', '--dry-run'])
+    out_default = capsys.readouterr().out
+
+    assert out1 == out_default
+
+
+def test_concurrent_appends_do_not_interleave(tmp_path):
+    import concurrent.futures
+    import json
+    import patchrun
+
+    pr_file = tmp_path / 'patchruns.jsonl'
+    n_threads = 8
+    records_per_thread = 200
+
+    def worker(worker_id):
+        for i in range(records_per_thread):
+            rec = {
+                'worker': worker_id,
+                'idx': i,
+                'sha': f'{worker_id:04d}-{i:04d}',
+                'data': 'x' * 50,
+            }
+            patchrun.record_append(pr_file, rec)
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=n_threads) as pool:
+        futures = [pool.submit(worker, w) for w in range(n_threads)]
+        for f in futures:
+            f.result()
+
+    lines = pr_file.read_text(encoding='utf-8').splitlines()
+    assert len(lines) == n_threads * records_per_thread
+    for line in lines:
+        parsed = json.loads(line)
+        assert 'worker' in parsed and 'idx' in parsed
+
+
+def test_resume_with_jobs_n_skips_already_graded(tmp_path, monkeypatch):
+    import json
+    from types import SimpleNamespace
+    import patchrun
+    import quarters
+
+    pr_file = tmp_path / 'patchruns.jsonl'
+    monkeypatch.setattr(patchrun, 'PATCHRUNS', pr_file)
+    monkeypatch.setattr(quarters, 'build_quarter_image',
+                        lambda repo, q, logs: SimpleNamespace(tag=None, reason='no docker in test'))
+
+    sha1 = 'a' * 40
+    sha2 = 'b' * 40
+    caps = [
+        {'sha': sha1, 'quarter': '2023Q3', 'files': ['a.py', 'tests/test_a.py'], 'f2p': ['tests/test_a.py::t1']},
+        {'sha': sha2, 'quarter': '2023Q4', 'files': ['b.py', 'tests/test_b.py'], 'f2p': ['tests/test_b.py::t1']},
+    ]
+
+    cand_records = [
+        {'sha': sha1, 'family': 'op', 'provenance': 'p1', 'patch_path': 'miner/out/patches/a/1.patch', 'patch_sha256': '0'*64},
+        {'sha': sha1, 'family': 'op', 'provenance': 'p2', 'patch_path': 'miner/out/patches/a/2.patch', 'patch_sha256': '0'*64},
+        {'sha': sha2, 'family': 'op', 'provenance': 'p3', 'patch_path': 'miner/out/patches/b/1.patch', 'patch_sha256': '0'*64},
+        {'sha': sha2, 'family': 'op', 'provenance': 'p4', 'patch_path': 'miner/out/patches/b/2.patch', 'patch_sha256': '0'*64},
+    ]
+
+    # Pre-populate 1 patch already done
+    pre_done = {
+        'sha': sha1, 'quarter': '2023Q3', 'family': 'op', 'provenance': 'p1',
+        'patch_path': 'miner/out/patches/a/1.patch', 'patch_sha256': '0'*64,
+        'oracle_ids': ['tests/test_a.py::t1'], 'verdict': 'killed', 'reason': 'phase-1'
+    }
+    pr_file.write_text(json.dumps(pre_done) + '\n', encoding='utf-8')
+
+    patchrun.run_candidates(caps, cand_records, resume=True, jobs=2)
+
+    lines = [json.loads(l) for l in pr_file.read_text(encoding='utf-8').splitlines() if l.strip()]
+    assert len(lines) == 4
+    patch_paths = [r['patch_path'] for r in lines]
+    assert len(set(patch_paths)) == 4
+    assert patch_paths[0] == 'miner/out/patches/a/1.patch'
+
+
+def test_no_two_workers_assigned_same_quarter(tmp_path, monkeypatch):
+    import json
+    import threading
+    from types import SimpleNamespace
+    import patchrun
+    import quarters
+
+    pr_file = tmp_path / 'patchruns.jsonl'
+    monkeypatch.setattr(patchrun, 'PATCHRUNS', pr_file)
+
+    assigned_quarters = []
+    assigned_lock = threading.Lock()
+
+    def mock_build_quarter_image(repo, q, logs):
+        with assigned_lock:
+            assigned_quarters.append(q)
+        return SimpleNamespace(tag=None, reason='no docker in test')
+
+    monkeypatch.setattr(quarters, 'build_quarter_image', mock_build_quarter_image)
+
+    caps = [
+        {'sha': 'a'*40, 'quarter': '2023Q3', 'files': ['a.py'], 'f2p': ['t1']},
+        {'sha': 'b'*40, 'quarter': '2023Q4', 'files': ['b.py'], 'f2p': ['t2']},
+        {'sha': 'c'*40, 'quarter': '2024Q1', 'files': ['c.py'], 'f2p': ['t3']},
+        {'sha': 'd'*40, 'quarter': '2024Q2', 'files': ['d.py'], 'f2p': ['t4']},
+    ]
+    cand_records = [
+        {'sha': 'a'*40, 'family': 'op', 'provenance': 'p1', 'patch_path': 'miner/out/patches/a/1.patch', 'patch_sha256': '0'*64},
+        {'sha': 'b'*40, 'family': 'op', 'provenance': 'p2', 'patch_path': 'miner/out/patches/b/1.patch', 'patch_sha256': '0'*64},
+        {'sha': 'c'*40, 'family': 'op', 'provenance': 'p3', 'patch_path': 'miner/out/patches/c/1.patch', 'patch_sha256': '0'*64},
+        {'sha': 'd'*40, 'family': 'op', 'provenance': 'p4', 'patch_path': 'miner/out/patches/d/1.patch', 'patch_sha256': '0'*64},
+    ]
+
+    patchrun.run_candidates(caps, cand_records, jobs=4)
+
+    assert len(assigned_quarters) == 4
+    assert len(set(assigned_quarters)) == 4
+    assert sorted(assigned_quarters) == ['2023Q3', '2023Q4', '2024Q1', '2024Q2']
