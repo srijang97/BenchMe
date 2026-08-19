@@ -76,6 +76,13 @@ model-independent.
   - Split work into ten tests-first tasks, each implemented by Luna, reviewed by Gemini,
     integrated/logged by Codex Agent 2, with pre-registration before paid pilot calls and a
     founder-only git integration decision at the end.
+  - The first Gemini plan-review task returned findings about nonexistent files and was
+    rejected as fabricated after checking its worktree at the correct commit. A fresh
+    filesystem-verified Gemini 3.6 Flash max review checked commit `0bcb483` and approved the
+    plan with three minor observations. The semantic-family-to-`mutant` schema mapping and
+    exact vLLM CLI preflight were made explicit. Its suggested silent CUDA 12.x fallback was
+    rejected: current official GH200 build guidance uses the pinned CUDA 13.0 ARM64 builder,
+    so compatibility is a hard preflight gate and any fallback is a new reviewed recipe.
 - **Conclusions overturned**: none. A missing detail in the approved design was closed:
   per-recipe artifact paths must be isolated or the paired arms would reuse current patch
   filenames. This is an implementation-safety clarification, not a changed quality rule.

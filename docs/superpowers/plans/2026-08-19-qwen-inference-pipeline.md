@@ -154,6 +154,12 @@ class LLMResult:
 
 - [ ] Add `JSON_SCHEMAS` and `json_schema_for(kind)` to `validate_response.py`. The three schemas are literal transcriptions of design section 5, use `additionalProperties: false`, and do not replace `validate()`.
 
+Use the existing validator keys as the canonical schema keys: `spec`, `mutant`, and
+`alternate`. Add and test one explicit provider-boundary mapping
+`{"spec": "spec", "semantic": "mutant", "alternate": "alternate"}`. Unknown family or
+schema names fail closed; do not rely on a label such as "semantic mutant" becoming an
+implicit lookup alias.
+
 - [ ] Implement `canonical_json_bytes`, `canonical_sha256`, and a strict `load_recipe(path)` that validates required identity, engine, server, sampling, retry, and cost fields before returning a frozen recipe object.
 
 - [ ] Add the two recipe files with these paired sampling settings:
@@ -560,6 +566,12 @@ DOCKER_BUILDKIT=1 sudo docker build . \
 
 The script records source commit, final image ID/digest, build start/end, and non-secret host versions.
 
+Before the build, run a CUDA-container compatibility check against the CUDA 13.0 ARM64
+builder image. Driver compatibility and the container CUDA runtime matter here; the host's
+12.8 toolkit does not by itself require a 12.x container. If the pinned CUDA 13.0 image
+cannot run on driver 580.105.08, stop and review a new pinned build recipe. Do not silently
+fall back to an older builder tag.
+
 - [ ] `run_vllm_gh200.sh` launches one named container with the public model but immutable revision:
 
 ```bash
@@ -584,6 +596,12 @@ sudo docker run --detach --name benchme-qwen38 \
 ```
 
 Docker's host mapping is loopback-only even though the process listens on `0.0.0.0` inside its private container namespace.
+
+Before model download/start, execute the pinned image's `vllm serve --help` path and assert
+that `--language-model-only`, `--reasoning-parser`, `--enable-per-request-metrics`, and
+`--structured-outputs-config.enable_in_reasoning` are accepted by vLLM 0.27.1. A missing or
+renamed flag is a preflight stop requiring a reviewed recipe correction, not an argument to
+drop structured reasoning or telemetry.
 
 - [ ] The initial baseline deliberately omits speculative/MTP decoding and quantization. Either would create a new serving recipe and requires a later precommitted addendum.
 
