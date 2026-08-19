@@ -41,6 +41,52 @@ model-independent.
 
 ## Session register
 
+### codex agent 2 - 2026-08-19 (Qwen inference pipeline design)
+
+- **Model / surface**: `GPT-5 Codex` via Codex desktop. Founder-assigned identity:
+  `codex agent 2`.
+- **Scope**: Design the best deployable open-weight generation pipeline for BenchMe on the
+  founder's Lambda GH200, beginning with `Qwen/Qwen3.8-27B`, while preserving the existing
+  prompt, context, validation, and information-policy contracts.
+- **Inputs read**: this log including Contested / Superseded; `docs/CLAUDE_AGENT_2_HANDOFF.md`;
+  `docs/ORCHESTRATION_METHODOLOGY.md`; `miner/prompts.py`, `miner/validate_response.py`,
+  `miner/llm.py`, `miner/generate.py`; the mutant-generation design; current pilot,
+  held-out, and census generation manifests; official Qwen, vLLM, XGrammar, NVIDIA, and
+  Lambda documentation used during the design discussion.
+- **Artifacts produced**:
+  `docs/superpowers/specs/2026-08-19-qwen-inference-pipeline-design.md` on branch
+  `codex/qwen-inference-pipeline`.
+- **Decisions made**:
+  - The optimization target is the complete deployable recipe, not a bare-model ranking.
+  - Existing prompt strings and context boundaries remain the baseline; Qwen adaptation
+    belongs in the provider/serving envelope.
+  - Qwen uses JSON-Schema-constrained output while the existing validator and all
+    downstream content gates remain authoritative.
+  - BenchMe remains local; Lambda exposes a loopback-only model server reached through an
+    SSH tunnel. The repository is not copied to Lambda and the model receives no tools.
+  - Observability is lean but mandatory: one run record, one append-only row per attempt,
+    existing manifests linked by request id, and a small summary report.
+  - Calibration uses only the approved 30-capsule pilot: BF16 thinking versus non-thinking,
+    then a concurrency ramp for the winner. FP8 and SGLang are conditional follow-ups.
+  - Founder-directed delegation for this work is GPT-5.6 Luna extra-high for scoped
+    implementation and Gemini 3.6 Flash at max reasoning for independent review, with
+    Codex Agent 2 orchestrating and verifying.
+  - Independent spec review ran on configured backend
+    `google-antigravity/gemini-3.6-flash` with `reasoning=max` and returned REQUEST CHANGES:
+    model/request provenance was not wired into existing manifests; truncation ownership
+    crossed the transport/validator boundary; concurrency dispatch was unspecified;
+    resumed-run identity was ambiguous; and sampling was not precommitted. All five were
+    resolved in the written spec. A clean reviewer follow-up could not be created because
+    the Codex app rejected both project identifiers it exposed; no APPROVE verdict is
+    claimed. Founder review remains the controlling written-spec gate.
+- **Conclusions overturned**: none. The design distinguishes structured format compliance
+  from downstream code quality and does not reinterpret prior Claude results.
+- **Open questions left**: founder review of the written spec; implementation-plan approval;
+  live vLLM compatibility and reasoning/structured-output behaviour for the immutable
+  Qwen3.8 revision; measured BF16 concurrency on the GH200.
+- **Cost / effort**: design and documentation only; no Qwen generation calls. Lambda billing
+  was not measured in this phase.
+
 ### codex agent 1 - 2026-08-19 (Stage 2: held-out predictor result)
 
 - **Model / surface**: `claude-opus-5` via Codex (OpenCodex), delegating to Gemini 3.6
@@ -701,6 +747,7 @@ Round 1 ruled on the oracle contract; round 2 revised round 1 on evidence from r
 | `miner/adjudicate.py` | claude-code agent 2 + team | **The verdict table.** Pure, no I/O, guard-tested against imports that would make it untestable |
 | `docs/miner/2026-08-12-sweep-predictions.md` | founder's team | Predictions committed before the run; 21/21 on status |
 | `docs/ORCHESTRATION_METHODOLOGY.md` | founder + codex agent 1 | **How development is run.** Orchestrator/delegate split, subagent-vs-thread rules, approved delegation models, superpowers-only workflow. Read before delegating anything |
+| `docs/superpowers/specs/2026-08-19-qwen-inference-pipeline-design.md` | codex agent 2 | Private Qwen-on-Lambda generation design: frozen prompt boundary, structured output, telemetry contract, pilot calibration, and delegated-development rules |
 
 ---
 
