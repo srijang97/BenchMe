@@ -18,6 +18,20 @@ this order of preference:
    unresponsive
 4. `openai/gpt-luna-5.6` extra-high — last resort
 
+**Always pass the reasoning effort explicitly.** `create_thread` takes a `thinking`
+argument (`none|minimal|low|medium|high|xhigh|max|ultra`). Omitting it silently uses the
+default, which is NOT what this project wants: every Gemini task on 2026-08-19 ran at the
+default because the argument was never passed, and one produced a 0-byte report plus 12
+stray scratch files. Use:
+
+- `google-antigravity/gemini-3.6-flash` -> `thinking: "max"`
+- `command-code/deepseek-deepseek-v4-flash` -> `thinking: "high"`
+- `anthropic/claude-sonnet-5` -> `thinking: "high"`
+- `openai/gpt-luna-5.6` -> `thinking: "xhigh"`
+
+Also: instruct workers to write documents with `apply_patch`, never by echoing text
+through the shell — the shell route produced the 0-byte file.
+
 Rules that have been earned the hard way:
 
 - **Verify every delegated claim from files on disk.** Workers on this project have
