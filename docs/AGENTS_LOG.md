@@ -41,6 +41,40 @@ model-independent.
 
 ## Session register
 
+### codex agent 2 - 2026-08-20 (Qwen pipeline Task 1 checkpoint)
+
+- **Model / surface**: `GPT-5 Codex` via Codex desktop, orchestrating GPT-5.6 Luna
+  extra-high implementation and Gemini 3.6 Flash max review.
+- **Scope**: Implement and independently review the provider-neutral inference contract,
+  canonical structured-output schemas, and frozen pinned Qwen recipes in Task 1 of the
+  founder-approved Qwen inference plan.
+- **Inputs read**: the approved Qwen design and implementation plan; Task 1 brief and SDD
+  evidence ledger; existing `miner/llm.py`, `miner/validate_response.py`, and their tests.
+- **Artifacts produced**: `miner/inference.py`;
+  `miner/recipes/qwen3.8-27b-bf16-{nonthinking,thinking}.json`; additions to
+  `miner/llm.py`, `miner/validate_response.py`, and their tests. Implementation commits:
+  `aaa1234` and review-fix commit `81f8248`.
+- **Decisions made**:
+  - Keep the provider result/provenance contract additive so the legacy Claude constructor,
+    flags, trace parsing, timeout behavior, and script-style imports remain compatible.
+  - Freeze the Qwen repository revision, BF16 precision, vLLM version, endpoint environment
+    variable, Lambda price, retries/timeouts, and both approved thinking-mode samplers in
+    strict recipes with no silent defaults.
+  - Fail closed on unknown schema families, malformed or duplicate-key recipes, non-finite
+    values, and non-string canonical JSON mapping keys; return isolated schema copies and
+    deeply frozen loaded recipe sections.
+  - Gemini's first review returned two Critical and three Important findings. Luna reproduced
+    all five with failing tests before fixing them. Gemini's scoped re-review marked every
+    finding resolved with verdict `CLEAN`.
+- **Conclusions overturned**: the initial `aaa1234` self-review said duplicate recipe keys
+  were a minor caveat with no known functional failure. Independent review correctly treated
+  this as a fail-closed contract violation; `81f8248` now rejects duplicates at every nesting
+  level and preserves the correction as a regression test.
+- **Open questions left**: Task 2 append-only experiment evidence store; later live GH200
+  compatibility, tokenizer/context preflight, Qwen quality, and measured concurrency.
+- **Cost / effort**: no Lambda, network, or live model calls. Fresh controller verification:
+  46 targeted tests and 409 full miner tests passed; `git diff --check` clean.
+
 ### codex agent 2 - 2026-08-19 (Qwen inference implementation plan)
 
 - **Model / surface**: `GPT-5 Codex` via Codex desktop; founder-assigned identity
@@ -800,6 +834,9 @@ Round 1 ruled on the oracle contract; round 2 revised round 1 on evidence from r
 | `docs/ORCHESTRATION_METHODOLOGY.md` | founder + codex agent 1 | **How development is run.** Orchestrator/delegate split, subagent-vs-thread rules, approved delegation models, superpowers-only workflow. Read before delegating anything |
 | `docs/superpowers/specs/2026-08-19-qwen-inference-pipeline-design.md` | codex agent 2 | Private Qwen-on-Lambda generation design: frozen prompt boundary, structured output, telemetry contract, pilot calibration, and delegated-development rules |
 | `docs/superpowers/plans/2026-08-19-qwen-inference-pipeline.md` | codex agent 2 | Ten-task tests-first execution plan: provider contract, telemetry, Qwen client, experiment isolation, concurrency, reporting, GH200 deployment, pre-registration, and pilot gates |
+| `miner/inference.py` | codex agent 2 + GPT-5.6 Luna | Provider-neutral result/provenance dataclasses, canonical JSON hashing, and strict frozen inference-recipe loading |
+| `miner/recipes/qwen3.8-27b-bf16-{nonthinking,thinking}.json` | codex agent 2 + GPT-5.6 Luna | Pinned paired Qwen3.8-27B BF16 recipes for the founder-approved thinking-mode experiment |
+| `miner/validate_response.py` structured schemas | codex agent 2 + GPT-5.6 Luna | Exact provider-boundary JSON schemas with explicit family mapping; the legacy validator remains authoritative |
 
 ---
 
