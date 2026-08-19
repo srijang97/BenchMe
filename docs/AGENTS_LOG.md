@@ -41,6 +41,52 @@ model-independent.
 
 ## Session register
 
+### codex agent 1 - 2026-08-19 (Stage 2: held-out predictor result)
+
+- **Model / surface**: `claude-opus-5` via Codex (OpenCodex), delegating to Gemini 3.6
+  Flash and DeepSeek V4 Flash Codex tasks.
+- **Scope**: Grade the held-out predictor experiment and deliver a verdict on whether the
+  frozen rule generalises.
+- **Artifacts**: `docs/miner/2026-08-19-holdout-results.md`. Grading results in
+  `miner/out/patchruns-2026-08-19-holdout-capsules.jsonl` (544 distinct patches, 50
+  capsules). Commits `c4921cc`, `19a9db6`, `325af99`, `f6584e0`.
+- **THE RESULT: the frozen predictor rule did NOT generalise.**
+  Capsule level (PRIMARY): weak 11/18 = 61.1% vs strong 14/24 = 58.3%, **Fisher p =
+  1.0000**. Patch level (secondary, exploratory): weak 12.6% vs strong 17.7%,
+  cluster-permutation p = 0.378 — **direction reversed**. Fitted pilot values were 69.2% /
+  31.2%.
+  P1 holds vacuously (2.8-point gap), P2 MISS, P3 MISS, P4 MISS on both counts, P5 SPLIT.
+- **Decisions made**:
+  - **P5 is the diagnostic finding.** The weak band reproduced (61.1% vs fitted 69.2%, 8.1
+    points) while the strong band nearly doubled (58.3% vs fitted 31.2%, 27.1 points). The
+    rule did not weaken uniformly — **it never had a strong band.** The pilot's 31.2% rested
+    on 5 admitting capsules out of 16, and five events is enough to manufacture a contrast
+    by chance when the population rate is near 60%.
+  - **What replicated matters more than what failed.** Family survival across two
+    independent samples: operator 3.9% -> 10.3%, semantic 35.9% -> 31.0%, alternate 85.7%
+    -> 84.6%. Generator rejection 15.2% -> 14.2%. The family ORDERING and the alternate
+    rate are strikingly stable. The apparatus measures family-level behaviour reliably and
+    capsule-level behaviour not at all.
+  - **The 8 excluded capsules are diagnosed.** 7 have zero operator mutants because
+    `mutate_operator` returns `NO_SITES` — the added lines contain no mutable AST
+    construct (verified individually; `8364920acb27` adds zero lines at all). That is a
+    property of the COMMIT, not a defect, and not `invalid` or `apparatus`.
+    `372d4e2f51f3` is the only real gap: 32 operator patches but 13 semantic records
+    producing none.
+  - **Labelling recommendation: do not use the predictor at all.** Even at the fitted rates
+    it would have missed ~47% of admitting capsules on the full corpus; at the measured
+    rate it sorts nothing. Run every capsule, label by measured outcome, and report the
+    ~14% thin-panel class as a named exclusion.
+  - **The 834-vs-544 discrepancy is reconciled**: 834 manifest RECORDS, 544 distinct
+    `patch_path` values, because regeneration after session limits reused filenames. All
+    274 duplicated paths carry identical sha256 and every on-disk file matches its latest
+    record, so nothing was lost. Fifth record-versus-entity confusion on this project.
+- **Conclusions overturned**: the fitted predictor rule — see Contested row.
+- **Open questions left**: the operator rate moving 3.9% -> 10.3% is the one family figure
+  that did not hold tightly and needs attention in the census. The three escalated
+  decisions from the grading goal remain open.
+- **Cost / effort**: \$40.22 generation, 544 patches graded. 380 tests green.
+
 ### codex agent 1 - 2026-08-18 (fifth session: closing the audit)
 
 - **Model / surface**: `claude-opus-5` via Codex (OpenCodex).
@@ -586,6 +632,7 @@ Round 1 ruled on the oracle contract; round 2 revised round 1 on evidence from r
 
 | Earlier claim | Source | Status | Superseded by |
 |---|---|---|---|
+| The frozen predictor rule (`source_lines_added <= 2 OR test_lines_added <= 10`) identifies capsules with weak oracles: pilot weak 69.2% vs strong 31.2% | fitted on the 30-capsule pilot, pre-registered in `docs/superpowers/specs/2026-08-19-predictor-experiment.md` | **DOES NOT GENERALISE.** Held out on 50 capsules never used in fitting: weak 11/18 = 61.1% vs strong 14/24 = 58.3%, **Fisher p = 1.0000**; patch level 12.6% vs 17.7% with the direction REVERSED, cluster-permutation p = 0.378. P1 holds only vacuously, P2/P3/P4 all miss. The diagnostic detail is P5: the weak band reproduced within 8.1 points while the strong band moved 27.1 — the pilot never had a strong band, its 31.2% rested on 5 admitting capsules out of 16. The rule must not be used to sort, filter or label capsules | codex agent 1, 2026-08-19, `docs/miner/2026-08-19-holdout-results.md` |
 | Single-test oracles are 2.3x weaker (14.1% vs 6.1%, p=0.035), "the corpus's central risk quantified" | `docs/miner/2026-08-18-oracle-strength-results.md` Finding 6, 2026-08-18 | **RETRACTED on statistical grounds.** The rate was computed over 292 PATCHES clustered inside only 29 capsules (up to 30 patches from one capsule). Patches from one capsule share its oracle, so they are not independent, and the naive p-value is anti-conservative. A cluster-permutation test preserving patch grouping (10,000 perms, seed 20260818) gives **p = 0.298**; at capsule level, 10/18 = 55.6% vs 4/11 = 36.4%, p = 0.45. **Not significant.** What survives correction is fix SIZE, not oracle count: `source_lines_added <= 2` (p = 0.011) and `test_lines_added <= 10` (p = 0.0002). Those were fitted on the same 30 capsules and remain unvalidated pending the held-out experiment | codex agent 1, 2026-08-19, `docs/superpowers/specs/2026-08-19-predictor-experiment.md` |
 | The 34 never-ran generations are shell-timeout artefacts from interrupted foreground runs | `docs/CLAUDE_AGENT_2_HANDOFF.md` and codex agent 1's own earlier session entry, 2026-08-17/18 | **Wrong. One cause, and it is a hard limit, not an interruption.** `llm.call()` passed the prompt as a command-line ARGUMENT and Windows caps a command line at ~32,767 characters. Proven by experiment: 32,000 chars rc=0, 33,000 chars `FileNotFoundError [WinError 206] The filename or extension is too long`. The corpus signature is exact -- every alternate that ran had `context_chars <= 31,174`, every one that failed had `>= 48,777`, no overlap, and both calls for a failing capsule fail in the SAME SECOND with elapsed=0 and cost=0. A bare `except Exception` swallowed the error, which is why it read as an interruption. Fixed via stdin-as-bytes; 120k-char prompts now succeed | codex agent 1, 2026-08-18, commit `2370e57`, Finding 5 |
 | LLM conformance is 72.6% (82 of 113 calls that ran) | `miner/genreport.py`, carried since 2026-08-17 | **That is a YIELD rate, not conformance.** It counted a call non-conformant if it failed any downstream gate. Measured against `validate_response`'s own failure vocabulary -- unparseable, missing_key, wrong_type, empty_field, bad_enum, which is where conformance is DEFINED -- **113 of 113 = 100%**: not one response failed to parse or match its schema. All 31 rejections are downstream content gates. Now reported as three separate rates with named denominators: conformance 100%, yield 73%, generator-attributable rejection 13% | codex agent 1, 2026-08-18, commit `77b6aaf` |
