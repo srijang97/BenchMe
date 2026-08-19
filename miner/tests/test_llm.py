@@ -11,6 +11,7 @@ Tests use recorded fixture traces as strings to verify:
 
 import json
 from pathlib import Path
+import subprocess
 import sys
 import unittest.mock as mock
 
@@ -227,3 +228,15 @@ def test_llm_reexports_provider_neutral_result_and_keeps_legacy_constructor():
     assert result.text == "{}"
     assert result.failure is None
     assert result.usage == inference.TokenUsage()
+
+
+def test_llm_imports_as_a_package_from_repository_root():
+    repo_root = Path(__file__).resolve().parents[2]
+    completed = subprocess.run(
+        [sys.executable, '-c', 'import miner.llm'],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+    )
+
+    assert completed.returncode == 0, completed.stderr

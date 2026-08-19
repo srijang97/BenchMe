@@ -1,6 +1,7 @@
 """Provider-neutral inference contracts and recipe utilities."""
 
 from dataclasses import dataclass, field
+from collections.abc import Mapping as MappingABC
 import hashlib
 import json
 import math
@@ -60,7 +61,19 @@ class LLMResult:
     attempts: Tuple[Dict[str, Any], ...] = ()
 
 
+def _validate_json_mapping_keys(value: Any) -> None:
+    if isinstance(value, MappingABC):
+        for key, child in value.items():
+            if not isinstance(key, str):
+                raise TypeError('canonical JSON object keys must be strings')
+            _validate_json_mapping_keys(child)
+    elif isinstance(value, (list, tuple)):
+        for child in value:
+            _validate_json_mapping_keys(child)
+
+
 def canonical_json_bytes(value: Any) -> bytes:
+    _validate_json_mapping_keys(value)
     return json.dumps(
         value,
         ensure_ascii=False,
@@ -85,7 +98,10 @@ class InferenceRecipe:
     recipe_hash: str
 
     def __getitem__(self, key: str) -> Any:
-        return getattr(self, key)
+        try:
+            return getattr(self, key)
+        except AttributeError:
+            raise KeyError(key) from None
 
 
 Recipe = InferenceRecipe
@@ -181,11 +197,23 @@ def _freeze(value: Any) -> Any:
     return value
 
 
+def _reject_duplicate_keys(pairs: Any) -> dict:
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f'duplicate JSON object key: {key!r}')
+        result[key] = value
+    return result
+
+
 def load_recipe(path: Any) -> InferenceRecipe:
     recipe_path = Path(path)
     try:
-        payload = json.loads(recipe_path.read_text(encoding='utf-8'))
-    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        payload = json.loads(
+            recipe_path.read_text(encoding='utf-8'),
+            object_pairs_hook=_reject_duplicate_keys,
+        )
+    except (OSError, UnicodeError, ValueError) as exc:
         _invalid_recipe(f'cannot read {recipe_path}: {exc}')
     if not isinstance(payload, dict):
         _invalid_recipe('top level must be an object')

@@ -206,3 +206,13 @@ def test_provider_family_mapping_is_explicit_and_unknown_names_fail_closed():
         vr.json_schema_for('semantic mutant')
     with pytest.raises(KeyError):
         vr.json_schema_for('unknown')
+
+
+def test_json_schema_lookup_returns_an_independent_copy():
+    first = vr.json_schema_for('spec')
+    first['properties']['spec']['type'] = 'integer'
+
+    second = vr.json_schema_for('spec')
+
+    assert second['properties']['spec']['type'] == 'string'
+    assert vr.JSON_SCHEMAS['spec']['properties']['spec']['type'] == 'string'

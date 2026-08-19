@@ -195,3 +195,29 @@ def test_load_recipe_rejects_zero_lambda_price(tmp_path):
 
     with pytest.raises(ValueError):
         inference.load_recipe(path)
+
+
+def test_load_recipe_rejects_duplicate_json_object_keys(tmp_path):
+    payload = json.dumps(_valid_recipe_payload())
+    duplicate = payload.replace('"temperature": 0.7,', '"temperature": 0.7, "temperature": 0.9,', 1)
+    path = tmp_path / 'duplicate-key-recipe.json'
+    path.write_text(duplicate, encoding='utf-8')
+
+    with pytest.raises(ValueError, match='duplicate'):
+        inference.load_recipe(path)
+
+
+def test_canonical_json_rejects_non_string_mapping_keys_in_nested_values():
+    with pytest.raises((TypeError, ValueError)):
+        inference.canonical_json_bytes({1: 'top-level'})
+
+    nested = {'items': [{'valid': 'value'}, ({True: 'nested'},)]}
+    with pytest.raises((TypeError, ValueError)):
+        inference.canonical_json_bytes(nested)
+
+
+def test_recipe_unknown_item_raises_key_error():
+    recipe = inference.Recipe({}, {}, {}, {}, {}, {}, 'hash')
+
+    with pytest.raises(KeyError):
+        recipe['non_existent']

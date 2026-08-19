@@ -15,8 +15,15 @@ import subprocess
 import tempfile
 from typing import Any, Dict, List, Optional
 
-from inference import LLMResult
-from validate_response import strip_fence
+try:
+    from .inference import LLMResult
+except ImportError:
+    from inference import LLMResult
+
+try:
+    from .validate_response import strip_fence
+except ImportError:
+    from validate_response import strip_fence
 
 EXE = r"C:\Users\Srijan\AppData\Local\Microsoft\WinGet\Packages\Anthropic.ClaudeCode_Microsoft.Winget.Source_8wekyb3d8bbwe\claude.exe"
 

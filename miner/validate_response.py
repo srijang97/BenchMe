@@ -25,6 +25,7 @@ a weak oracle, and the corpus looks stronger than it is. Prediction G5 (the
 invalid rate stays under 15% per family) is only checkable because every
 rejection is recorded with its reason and its capsule.
 """
+import copy
 import json
 from typing import NamedTuple
 
@@ -83,7 +84,7 @@ def json_schema_for(kind):
     schema_name = PROVIDER_FAMILY_TO_SCHEMA.get(kind, kind)
     if schema_name not in JSON_SCHEMAS:
         raise KeyError(kind)
-    return JSON_SCHEMAS[schema_name]
+    return copy.deepcopy(JSON_SCHEMAS[schema_name])
 
 # Fields that may be blank without the response being useless. `spec` is not
 # among them: an empty spec would silently produce an alternate written from
