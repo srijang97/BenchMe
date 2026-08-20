@@ -374,6 +374,65 @@ def test_report_prints_explicit_denominators_and_null_missing_telemetry(tmp_path
     assert "0/0" not in text or "0/0" in text
 
 
+def test_report_aggregates_split_percentiles_and_accounting_status_denominators(tmp_path):
+    root = tmp_path / "exp-v1"
+    run = _run(root, RUN1, "2026-08-20T00:00:00+00:00", "2026-08-20T00:00:01+00:00")
+    _write_calls(
+        run,
+        [
+            _attempt(
+                RUN1,
+                REQ1,
+                1,
+                content_tokens=2,
+                unassigned_tokens=0,
+                reasoning_chars=10,
+                reasoning_bytes=11,
+                content_chars=20,
+                content_bytes=21,
+                token_accounting_status="exact",
+            ),
+            _attempt(
+                RUN1,
+                REQ2,
+                1,
+                content_tokens=None,
+                unassigned_tokens=2,
+                reasoning_chars=30,
+                reasoning_bytes=31,
+                content_chars=40,
+                content_bytes=41,
+                token_accounting_status="ambiguous",
+            ),
+        ],
+    )
+
+    report = qwen_report.summarize(qwen_report.load_experiment(root))
+    telemetry = report["telemetry"]
+    text = qwen_report.render(report)
+
+    assert telemetry["content_tokens"] == {
+        "p50": 2.0,
+        "p95": 2.0,
+        "measured": 1,
+        "total": 2,
+        "numerator": 1,
+        "denominator": 2,
+    }
+    assert telemetry["unassigned_tokens"]["p50"] == 0.0
+    assert telemetry["unassigned_tokens"]["p95"] == 2.0
+    assert telemetry["reasoning_chars"]["p95"] == 30.0
+    assert telemetry["reasoning_bytes"]["p95"] == 31.0
+    assert telemetry["content_chars"]["p95"] == 40.0
+    assert telemetry["content_bytes"]["p95"] == 41.0
+    status = telemetry["accounting_status"]
+    assert status["measured"] == 2
+    assert status["total"] == 2
+    assert status["exact"] == {"n": 1, "d": 2, "rate": 0.5}
+    assert status["ambiguous"] == {"n": 1, "d": 2, "rate": 0.5}
+    assert "accounting_status exact: 1/2" in text
+
+
 def test_quality_joins_owning_artifacts_and_patchruns_by_canonical_path(tmp_path):
     root = tmp_path / "exp-v1"
     run = _run(root, RUN1, "2026-08-20T00:00:00+00:00", "2026-08-20T00:00:01+00:00")

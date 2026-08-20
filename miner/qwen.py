@@ -58,6 +58,12 @@ class _StreamState:
     text_parts: list[str] = field(default_factory=list)
     reasoning_parts: list[str] = field(default_factory=list)
     reasoning_content_parts: list[str] = field(default_factory=list)
+    reasoning_token_ids: list[int] = field(default_factory=list)
+    content_token_ids: list[int] = field(default_factory=list)
+    unassigned_token_ids: list[int] = field(default_factory=list)
+    saw_token_ids: bool = False
+    missing_token_ids: bool = False
+    empty_token_ids_for_text: bool = False
     finish_reason: Optional[str] = None
     saw_finish_field: bool = False
     done: bool = False
@@ -78,6 +84,10 @@ class _StreamState:
         if not self.reasoning_content_parts:
             return None
         return "".join(self.reasoning_content_parts)
+
+    @property
+    def all_reasoning_text(self) -> str:
+        return self.reasoning_text + (self.reasoning_content or "")
 
 
 class _StreamFailure(SSEError):
@@ -301,6 +311,67 @@ def _count(usage: Optional[Mapping[str, Any]], name: str) -> Optional[int]:
         return None
 
 
+def _validate_token_ids(value: Any) -> list[int]:
+    if not isinstance(value, list):
+        raise ValueError("choice.token_ids must be a list of non-boolean non-negative integers")
+    if any(isinstance(token_id, bool) or not isinstance(token_id, int) or token_id < 0 for token_id in value):
+        raise ValueError("choice.token_ids must be a list of non-boolean non-negative integers")
+    return list(value)
+
+
+def _channel_classification(state: _StreamState) -> str:
+    has_reasoning = bool(state.all_reasoning_text)
+    has_content = bool(state.text)
+    if has_reasoning and has_content:
+        return "reasoning_and_content"
+    if has_reasoning:
+        return "reasoning_only"
+    if has_content:
+        return "content_only"
+    return "empty"
+
+
+def _token_accounting(
+    state: _StreamState, server_completion_tokens: Optional[int]
+) -> tuple[Optional[int], Optional[int], Optional[int], str]:
+    returned_token_count = (
+        len(state.reasoning_token_ids)
+        + len(state.content_token_ids)
+        + len(state.unassigned_token_ids)
+    )
+    explicit_unassigned = len(state.unassigned_token_ids)
+    server_mismatch = (
+        server_completion_tokens is not None
+        and server_completion_tokens != returned_token_count
+    )
+    if state.unassigned_token_ids:
+        missing_from_returned_ids = (
+            max(server_completion_tokens - returned_token_count, 0)
+            if server_completion_tokens is not None
+            else 0
+        )
+        return None, None, explicit_unassigned + missing_from_returned_ids, "ambiguous"
+    if (
+        not state.saw_token_ids
+        or state.missing_token_ids
+        or state.empty_token_ids_for_text
+    ):
+        return None, None, None, "unavailable"
+    if server_mismatch:
+        missing_from_returned_ids = (
+            max(server_completion_tokens - returned_token_count, 0)
+            if server_completion_tokens is not None
+            else 0
+        )
+        return None, None, missing_from_returned_ids, "ambiguous"
+    return (
+        len(state.reasoning_token_ids),
+        len(state.content_token_ids),
+        0,
+        "exact",
+    )
+
+
 class QwenClient:
     """OpenAI-compatible streaming client with bounded transport retries."""
 
@@ -461,6 +532,9 @@ class QwenClient:
             "reasoning_tokens": None,
             "completion_tokens": None,
             "total_tokens": None,
+            "content_tokens": None,
+            "unassigned_tokens": None,
+            "token_accounting_status": None,
             "client_request_started_at": None,
             "queue_ms": None,
             "client_ttft_ms": None,
@@ -485,6 +559,15 @@ class QwenClient:
             "reasoning_content_compatibility": False,
             "reasoning_content": None,
             "reasoning_text": "",
+            "reasoning_chars": None,
+            "reasoning_bytes": None,
+            "content_chars": None,
+            "content_bytes": None,
+            "channel_classification": None,
+            "final_content_empty": None,
+            "reasoning_token_ids": [],
+            "content_token_ids": [],
+            "unassigned_token_ids": [],
             "outcome": "in_progress",
             "error_type": None,
             "error_text": None,
@@ -521,6 +604,16 @@ class QwenClient:
         if "finish_reason" in choice:
             state.saw_finish_field = True
             state.finish_reason = choice.get("finish_reason")
+        token_ids_present = "token_ids" in choice
+        if token_ids_present:
+            try:
+                token_ids = _validate_token_ids(choice["token_ids"])
+            except ValueError as error:
+                raise _StreamFailure("malformed_json", state, str(error)) from error
+        else:
+            token_ids = []
+        if token_ids_present:
+            state.saw_token_ids = True
         delta = choice.get("delta", {})
         if delta is None:
             delta = {}
@@ -550,6 +643,25 @@ class QwenClient:
                 state.reasoning_content_parts.append(compatibility)
                 if state.client_ttft_ms is None:
                     state.client_ttft_ms = (self.monotonic() - started) * 1000.0
+        nonempty_channels = []
+        if reasoning:
+            nonempty_channels.append("reasoning")
+        if compatibility:
+            nonempty_channels.append("reasoning_content")
+        if content:
+            nonempty_channels.append("content")
+        if nonempty_channels and not token_ids_present:
+            state.missing_token_ids = True
+        if nonempty_channels and token_ids_present and not token_ids:
+            state.empty_token_ids_for_text = True
+        if token_ids_present:
+            if len(nonempty_channels) == 1:
+                if nonempty_channels[0] in {"reasoning", "reasoning_content"}:
+                    state.reasoning_token_ids.extend(token_ids)
+                else:
+                    state.content_token_ids.extend(token_ids)
+            else:
+                state.unassigned_token_ids.extend(token_ids)
 
     def _stream(self, response: Any, started: float) -> tuple[_StreamState, float, int]:
         state = _StreamState()
@@ -587,14 +699,27 @@ class QwenClient:
         text = state.text
         usage = state.usage
         metrics = state.metrics
+        reasoning_text = state.all_reasoning_text
+        if self.recipe.schema_version == 2:
+            reasoning_tokens, content_tokens, unassigned_tokens, accounting_status = _token_accounting(
+                state, _count(usage, "completion_tokens")
+            )
+        else:
+            reasoning_tokens = _count(usage, "reasoning_tokens")
+            content_tokens = None
+            unassigned_tokens = None
+            accounting_status = None
         attempt.update(
             {
                 "http_status": status,
                 "server_request_id": server_request_id,
                 "prompt_tokens": _count(usage, "prompt_tokens"),
-                "reasoning_tokens": _count(usage, "reasoning_tokens"),
+                "reasoning_tokens": reasoning_tokens,
                 "completion_tokens": _count(usage, "completion_tokens"),
                 "total_tokens": _count(usage, "total_tokens"),
+                "content_tokens": content_tokens,
+                "unassigned_tokens": unassigned_tokens,
+                "token_accounting_status": accounting_status,
                 "client_ttft_ms": state.client_ttft_ms,
                 "queue_ms": _metric(metrics, "queue_time_ms", "queue_ms"),
                 "server_ttft_ms": _metric(metrics, "server_ttft_ms", "ttft_ms"),
@@ -613,6 +738,15 @@ class QwenClient:
                 "reasoning_content_compatibility": state.reasoning_content is not None,
                 "reasoning_content": state.reasoning_content,
                 "reasoning_text": state.reasoning_text,
+                "reasoning_chars": len(reasoning_text),
+                "reasoning_bytes": len(reasoning_text.encode("utf-8")),
+                "content_chars": len(text),
+                "content_bytes": len(text.encode("utf-8")),
+                "channel_classification": _channel_classification(state),
+                "final_content_empty": text == "",
+                "reasoning_token_ids": list(state.reasoning_token_ids),
+                "content_token_ids": list(state.content_token_ids),
+                "unassigned_token_ids": list(state.unassigned_token_ids),
             }
         )
 
@@ -645,10 +779,13 @@ class QwenClient:
         else:
             reasoning_text = state.reasoning_text
         usage = TokenUsage(
-            attempt["prompt_tokens"],
-            attempt["reasoning_tokens"],
-            attempt["completion_tokens"],
-            attempt["total_tokens"],
+            prompt_tokens=attempt["prompt_tokens"],
+            reasoning_tokens=attempt["reasoning_tokens"],
+            completion_tokens=attempt["completion_tokens"],
+            total_tokens=attempt["total_tokens"],
+            content_tokens=attempt["content_tokens"],
+            unassigned_tokens=attempt["unassigned_tokens"],
+            accounting_status=attempt["token_accounting_status"],
         )
         timing = TimingMetrics(
             attempt["queue_ms"],

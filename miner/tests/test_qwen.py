@@ -164,7 +164,7 @@ def _sse_event(payload, *, ending="\n"):
     return f"data: {data}{ending}{ending}".encode("utf-8")
 
 
-def _chunk(*, content=None, reasoning=None, reasoning_content=None, finish_reason=None):
+def _chunk(*, content=None, reasoning=None, reasoning_content=None, token_ids=None, finish_reason=None):
     delta = {}
     if content is not None:
         delta["content"] = content
@@ -172,9 +172,12 @@ def _chunk(*, content=None, reasoning=None, reasoning_content=None, finish_reaso
         delta["reasoning"] = reasoning
     if reasoning_content is not None:
         delta["reasoning_content"] = reasoning_content
+    choice = {"index": 0, "delta": delta, "finish_reason": finish_reason}
+    if token_ids is not None:
+        choice["token_ids"] = token_ids
     return {
         "id": "completion-1",
-        "choices": [{"index": 0, "delta": delta, "finish_reason": finish_reason}],
+        "choices": [choice],
     }
 
 
@@ -185,14 +188,14 @@ def _terminal(*, finish_reason="stop"):
     }
 
 
-def _usage_metrics():
+def _usage_metrics(*, completion_tokens=7, total_tokens=18):
     return {
         "id": "completion-1",
         "choices": [],
         "usage": {
             "prompt_tokens": 11,
-            "completion_tokens": 7,
-            "total_tokens": 18,
+            "completion_tokens": completion_tokens,
+            "total_tokens": total_tokens,
             "reasoning_tokens": None,
         },
         "metrics": {
@@ -211,7 +214,16 @@ def _response(events, *, chunks=None, headers=None):
     return FakeResponse(body, chunks=chunks, headers=headers or {"X-Request-ID": "server-request-1"})
 
 
-def _client(events, *, thinking=False, clock=None, opener=None, sleeper=None, http_ids=None):
+def _client(
+    events,
+    *,
+    thinking=False,
+    v2=False,
+    clock=None,
+    opener=None,
+    sleeper=None,
+    http_ids=None,
+):
     if opener is None:
         opener = FakeOpener([_response(events)])
     if clock is None:
@@ -220,8 +232,13 @@ def _client(events, *, thinking=False, clock=None, opener=None, sleeper=None, ht
         sleeper = lambda _seconds: None
     if http_ids is None:
         http_ids = iter(("http-request-1", "http-request-2", "http-request-3"))
+    recipe = (
+        _v2_recipe(thinking=thinking, reasoning_effort="xhigh" if thinking else None)
+        if v2
+        else _recipe(thinking=thinking)
+    )
     return qwen.QwenClient(
-        recipe=_recipe(thinking=thinking),
+        recipe=recipe,
         endpoint="https://qwen.test/v1/chat/completions",
         opener=opener,
         monotonic=clock,
@@ -356,7 +373,8 @@ def _assert_attempt_has_design_fields(attempt):
         "thinking_mode", "structured_output_mode", "requested_concurrency", "server_batch_size",
         "temperature", "top_p", "top_k", "min_p", "presence_penalty", "repetition_penalty",
         "max_tokens", "reasoning_effort", "seed", "prompt_tokens", "reasoning_tokens",
-        "completion_tokens", "total_tokens", "client_request_started_at", "queue_ms",
+        "completion_tokens", "total_tokens", "content_tokens", "unassigned_tokens",
+        "token_accounting_status", "client_request_started_at", "queue_ms",
         "client_ttft_ms", "server_ttft_ms", "decode_ms", "mean_itl_ms", "elapsed_ms", "tokens_per_second",
         "finish_reason", "http_status", "server_request_id", "http_request_id", "failure",
         "inference_reason", "validation_ok", "validation_reason", "raw_response_sha256",
@@ -364,6 +382,9 @@ def _assert_attempt_has_design_fields(attempt):
         "reasoning_content_compatibility", "reasoning_content",
         "recipe_schema_version", "system_instruction_sha256", "message_stack_sha256",
         "structured_outputs_enable_in_reasoning", "preserve_thinking",
+        "reasoning_chars", "reasoning_bytes", "content_chars", "content_bytes",
+        "channel_classification", "final_content_empty", "reasoning_token_ids",
+        "content_token_ids", "unassigned_token_ids",
     }
     assert expected <= set(attempt)
 
@@ -444,6 +465,189 @@ def test_thinking_reasoning_is_separate_from_content_and_compatibility_is_record
     assert request.data == json.dumps(
         _expected_body(thinking=True), ensure_ascii=False, sort_keys=True, separators=(",", ":")
     ).encode("utf-8")
+
+
+def test_v2_token_ids_produce_exact_reasoning_content_split_and_byte_telemetry():
+    reasoning = "reasoning é"
+    content = '{"spec":"answer","unclear":false}'
+    opener = FakeOpener([_response([
+        _sse_event(_chunk(reasoning=reasoning, token_ids=[1, 2, 3])),
+        _sse_event(_chunk(content=content, token_ids=[4, 5])),
+        _sse_event(_terminal()),
+        _sse_event(_usage_metrics(completion_tokens=5, total_tokens=5)),
+        _sse_event("[DONE]"),
+    ])])
+    client = _client([], thinking=True, v2=True, opener=opener)
+
+    result = _complete(client)
+    attempt = result.attempts[0]
+
+    assert result.ok is True
+    assert attempt["reasoning_tokens"] == 3
+    assert attempt["content_tokens"] == 2
+    assert attempt["unassigned_tokens"] == 0
+    assert attempt["token_accounting_status"] == "exact"
+    assert attempt["reasoning_chars"] == len(reasoning)
+    assert attempt["reasoning_bytes"] == len(reasoning.encode("utf-8"))
+    assert attempt["content_chars"] == len(content)
+    assert attempt["content_bytes"] == len(content.encode("utf-8"))
+    assert attempt["channel_classification"] == "reasoning_and_content"
+    assert attempt["final_content_empty"] is False
+    assert attempt["reasoning_token_ids"] == [1, 2, 3]
+    assert attempt["content_token_ids"] == [4, 5]
+    assert attempt["unassigned_token_ids"] == []
+    assert result.usage.content_tokens == 2
+    assert result.usage.unassigned_tokens == 0
+    assert result.usage.accounting_status == "exact"
+
+
+def test_legacy_reasoning_content_token_ids_count_as_reasoning_tokens():
+    reasoning = "legacy reasoning"
+    content = '{"spec":"answer","unclear":false}'
+    opener = FakeOpener([_response([
+        _sse_event(_chunk(reasoning_content=reasoning, token_ids=[6, 7])),
+        _sse_event(_chunk(content=content, token_ids=[8])),
+        _sse_event(_terminal()),
+        _sse_event(_usage_metrics(completion_tokens=3, total_tokens=3)),
+        _sse_event("[DONE]"),
+    ])])
+    client = _client([], thinking=True, v2=True, opener=opener)
+
+    result = _complete(client)
+    attempt = result.attempts[0]
+
+    assert result.ok is True
+    assert attempt["reasoning_content_compatibility"] is True
+    assert attempt["reasoning_tokens"] == 2
+    assert attempt["content_tokens"] == 1
+    assert attempt["token_accounting_status"] == "exact"
+    assert attempt["channel_classification"] == "reasoning_and_content"
+
+
+def test_mixed_reasoning_and_content_chunk_is_ambiguous_but_response_remains_valid():
+    content = '{"spec":"answer","unclear":false}'
+    opener = FakeOpener([_response([
+        _sse_event(_chunk(reasoning="think", content=content, token_ids=[9, 10])),
+        _sse_event(_terminal()),
+        _sse_event(_usage_metrics(completion_tokens=2, total_tokens=2)),
+        _sse_event("[DONE]"),
+    ])])
+    client = _client([], thinking=True, v2=True, opener=opener)
+
+    result = _complete(client)
+    attempt = result.attempts[0]
+
+    assert result.ok is True
+    assert result.failure is None
+    assert attempt["reasoning_tokens"] is None
+    assert attempt["content_tokens"] is None
+    assert attempt["unassigned_tokens"] == 2
+    assert attempt["unassigned_token_ids"] == [9, 10]
+    assert attempt["token_accounting_status"] == "ambiguous"
+    assert attempt["channel_classification"] == "reasoning_and_content"
+    assert result.usage.completion_tokens == 2
+
+
+def test_channel_less_token_ids_are_unassigned_without_invalidating_valid_content():
+    content = '{"spec":"answer","unclear":false}'
+    opener = FakeOpener([_response([
+        _sse_event(_chunk(token_ids=[11, 12])),
+        _sse_event(_chunk(content=content, token_ids=[13])),
+        _sse_event(_terminal()),
+        _sse_event(_usage_metrics(completion_tokens=3, total_tokens=3)),
+        _sse_event("[DONE]"),
+    ])])
+    client = _client([], thinking=True, v2=True, opener=opener)
+
+    result = _complete(client)
+    attempt = result.attempts[0]
+
+    assert result.ok is True
+    assert attempt["reasoning_tokens"] is None
+    assert attempt["content_tokens"] is None
+    assert attempt["unassigned_tokens"] == 2
+    assert attempt["unassigned_token_ids"] == [11, 12]
+    assert attempt["token_accounting_status"] == "ambiguous"
+    assert attempt["channel_classification"] == "content_only"
+
+
+def test_server_completion_total_mismatch_invalidates_split_but_stays_authoritative():
+    content = '{"spec":"answer","unclear":false}'
+    opener = FakeOpener([_response([
+        _sse_event(_chunk(reasoning="think", token_ids=[14, 15])),
+        _sse_event(_chunk(content=content, token_ids=[16])),
+        _sse_event(_terminal()),
+        _sse_event(_usage_metrics(completion_tokens=4, total_tokens=4)),
+        _sse_event("[DONE]"),
+    ])])
+    client = _client([], thinking=True, v2=True, opener=opener)
+
+    result = _complete(client)
+    attempt = result.attempts[0]
+
+    assert result.ok is True
+    assert attempt["completion_tokens"] == 4
+    assert attempt["reasoning_tokens"] is None
+    assert attempt["content_tokens"] is None
+    assert attempt["unassigned_tokens"] == 1
+    assert attempt["token_accounting_status"] == "ambiguous"
+    assert result.usage.completion_tokens == 4
+
+
+def test_missing_token_ids_are_unavailable_not_estimated():
+    content = '{"spec":"answer","unclear":false}'
+    opener = FakeOpener([_response([
+        _sse_event(_chunk(content=content)),
+        _sse_event(_terminal()),
+        _sse_event(_usage_metrics(completion_tokens=1, total_tokens=1)),
+        _sse_event("[DONE]"),
+    ])])
+    client = _client([], thinking=True, v2=True, opener=opener)
+
+    result = _complete(client)
+    attempt = result.attempts[0]
+
+    assert result.ok is True
+    assert attempt["reasoning_tokens"] is None
+    assert attempt["content_tokens"] is None
+    assert attempt["unassigned_tokens"] is None
+    assert attempt["token_accounting_status"] == "unavailable"
+
+
+def test_reasoning_only_persists_empty_final_content_truthfully():
+    opener = FakeOpener([_response([
+        _sse_event(_chunk(reasoning="only reasoning", token_ids=[17, 18])),
+        _sse_event(_terminal()),
+        _sse_event(_usage_metrics(completion_tokens=2, total_tokens=2)),
+        _sse_event("[DONE]"),
+    ])])
+    client = _client([], thinking=True, v2=True, opener=opener)
+
+    result = _complete(client)
+    attempt = result.attempts[0]
+
+    assert result.ok is False
+    assert result.failure == "invalid"
+    assert attempt["channel_classification"] == "reasoning_only"
+    assert attempt["final_content_empty"] is True
+    assert attempt["token_accounting_status"] == "exact"
+
+
+@pytest.mark.parametrize("token_ids", [[True], [-1], [1.5], "not-a-list"])
+def test_token_ids_are_strictly_validated(token_ids):
+    opener = FakeOpener([_response([
+        _sse_event(_chunk(content='{"spec":"ok","unclear":false}', token_ids=token_ids)),
+        _sse_event(_terminal()),
+        _sse_event("[DONE]"),
+    ])])
+    client = _client([], thinking=True, v2=True, opener=opener)
+
+    result = _complete(client)
+
+    assert result.ok is False
+    assert result.failure == "apparatus"
+    assert result.reason == "malformed_json"
+    assert "token_ids" in result.attempts[0]["error_text"]
 
 
 def test_v2_request_body_has_explicit_thinking_prompt_stack_options():

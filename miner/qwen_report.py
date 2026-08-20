@@ -646,6 +646,12 @@ def _telemetry(latest: Mapping[str, Mapping[str, Any]]) -> dict[str, Any]:
         "reasoning_tokens": ("reasoning_tokens",),
         "completion_tokens": ("completion_tokens",),
         "total_tokens": ("total_tokens",),
+        "content_tokens": ("content_tokens",),
+        "unassigned_tokens": ("unassigned_tokens",),
+        "reasoning_chars": ("reasoning_chars",),
+        "reasoning_bytes": ("reasoning_bytes",),
+        "content_chars": ("content_chars",),
+        "content_bytes": ("content_bytes",),
     }
     result = {}
     total = len(latest)
@@ -663,6 +669,19 @@ def _telemetry(latest: Mapping[str, Mapping[str, Any]]) -> dict[str, Any]:
             "numerator": len(values),
             "denominator": total,
         }
+    statuses = {"exact": 0, "ambiguous": 0, "unavailable": 0}
+    measured = 0
+    for row in latest.values():
+        status = row.get("token_accounting_status")
+        if status in statuses:
+            statuses[status] += 1
+            measured += 1
+    total = len(latest)
+    result["accounting_status"] = {
+        status: _rate(count, total) for status, count in statuses.items()
+    }
+    result["accounting_status"]["measured"] = measured
+    result["accounting_status"]["total"] = total
     return result
 
 
@@ -917,6 +936,13 @@ def render(report: Mapping[str, Any]) -> str:
     out.append("")
     out.append("## telemetry")
     for name, metrics in report["telemetry"].items():
+        if name == "accounting_status":
+            for status in ("exact", "ambiguous", "unavailable"):
+                out.append(
+                    f"accounting_status {status}: {_rate_text(metrics[status])} "
+                    f"({metrics['measured']}/{metrics['total']} measured)"
+                )
+            continue
         out.append(
             f"{name} p50: {'null' if metrics['p50'] is None else metrics['p50']} "
             f"({metrics['measured']}/{metrics['total']} measured) ["

@@ -16,6 +16,9 @@ class TokenUsage:
     reasoning_tokens: Optional[int] = None
     completion_tokens: Optional[int] = None
     total_tokens: Optional[int] = None
+    content_tokens: Optional[int] = None
+    unassigned_tokens: Optional[int] = None
+    accounting_status: Optional[str] = None
 
 
 @dataclass(frozen=True)

@@ -745,6 +745,64 @@ class _FakeQwenClient:
         return result
 
 
+def test_qwen_result_fields_propagate_exact_and_ambiguous_telemetry_without_estimates():
+    recipe = inference.load_recipe(
+        Path(generate.ROOT) / "recipes" / "qwen3.8-27b-bf16-thinking-xhigh-v2.json"
+    )
+    run = SimpleNamespace(
+        experiment_id="qwen-telemetry",
+        run_id="00000000-0000-4000-8000-000000000001",
+        recipe=recipe,
+    )
+    result = inference.LLMResult(
+        text='{"spec":"answer","unclear":false}',
+        tool_events=0,
+        cost_usd=0.0,
+        elapsed_ms=10.0,
+        num_turns=1,
+        rc=0,
+        ok=True,
+        failure=None,
+        parsed_json={"spec": "answer", "unclear": False},
+        finish_reason="stop",
+        usage=inference.TokenUsage(
+            prompt_tokens=2,
+            reasoning_tokens=None,
+            completion_tokens=7,
+            total_tokens=9,
+            content_tokens=None,
+            unassigned_tokens=2,
+            accounting_status="ambiguous",
+        ),
+        attempts=(
+            {
+                "reasoning_chars": 11,
+                "reasoning_bytes": 12,
+                "content_chars": 30,
+                "content_bytes": 30,
+                "channel_classification": "reasoning_and_content",
+                "final_content_empty": False,
+                "unassigned_token_ids": [3, 4],
+            },
+        ),
+    )
+
+    fields = generate._qwen_result_fields(
+        run, result, "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "telemetry prompt"
+    )
+
+    assert fields["completion_tokens"] == 7
+    assert fields["content_tokens"] is None
+    assert fields["unassigned_tokens"] == 2
+    assert fields["token_accounting_status"] == "ambiguous"
+    assert fields["reasoning_chars"] == 11
+    assert fields["reasoning_bytes"] == 12
+    assert fields["content_chars"] == 30
+    assert fields["content_bytes"] == 30
+    assert fields["channel_classification"] == "reasoning_and_content"
+    assert fields["final_content_empty"] is False
+
+
 class _FailingQwenClient(_FakeQwenClient):
     failure_kind = "error"
     failure_reason = "connection_reset"

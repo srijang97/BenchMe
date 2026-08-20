@@ -118,14 +118,48 @@ it is never inferred from an output.
 
 ### Token and timing fields
 
-The call row may contain `prompt_tokens`, `reasoning_tokens`,
-`completion_tokens`, `total_tokens`, `client_request_started_at`, `queue_ms`,
-`client_ttft_ms`, `server_ttft_ms`, `decode_ms`, `elapsed_ms`, and
-`tokens_per_second`.
+The call row may contain `prompt_tokens`, `reasoning_tokens`, `content_tokens`,
+`unassigned_tokens`, `completion_tokens`, `total_tokens`,
+`client_request_started_at`, `queue_ms`, `client_ttft_ms`, `server_ttft_ms`,
+`decode_ms`, `elapsed_ms`, and `tokens_per_second`.
 
 Missing metrics are explicit JSON `null`, not zeroes, estimates, or omitted
-values. In particular, reasoning tokens remain `null` when the server does not
-expose them; the client does not retokenize text to manufacture a value.
+values. In particular, the client never retokenizes text or converts a null
+split into an estimate.
+
+For v2 Qwen requests, `return_token_ids=true` enables exact channel accounting
+only when every returned `choice.token_ids` value is a list of non-boolean,
+non-negative integers and every returned ID belongs unambiguously to one
+non-empty channel. The attempt field `token_accounting_status` is exactly one
+of `exact`, `ambiguous`, or `unavailable`; `TokenUsage.accounting_status` is the
+same value. An `exact` row has `reasoning_tokens` and `content_tokens` set to
+the counts of the assigned IDs and `unassigned_tokens=0`. An `ambiguous` row
+has both split counts set to `null`; `unassigned_tokens` remains exact for
+returned IDs that were channel-less or mixed, plus any positive deficit when
+the authoritative server completion total exceeds the returned-ID count. A
+server total smaller than the returned-ID count is still a mismatch and is
+never silently reconciled. An `unavailable` row has null split and unassigned
+counts because at least one non-empty channel had no assignable token IDs.
+
+`completion_tokens` is always copied from the server usage record and remains
+authoritative even when it disagrees with assignable token IDs. A mismatch
+therefore makes the split `ambiguous`; it does not invalidate an otherwise
+valid model response. `reasoning_token_ids`, `content_token_ids`, and
+`unassigned_token_ids` retain the exact returned-ID partitions for audit. IDs
+from a mixed reasoning/content chunk, a chunk with both modern `reasoning` and
+legacy `reasoning_content`, or a chunk with neither channel are put in
+`unassigned_token_ids`.
+
+The attempt also records UTF-8-aware `reasoning_chars`, `reasoning_bytes`,
+`content_chars`, and `content_bytes`. `channel_classification` uses exactly
+`empty`, `content_only`, `reasoning_only`, or `reasoning_and_content`, based on
+the final accumulated channels. `final_content_empty` is `true` exactly when
+the final content string is empty, including a `reasoning_only` response;
+schema validation remains a separate fail-closed result.
+
+Legacy schema-version-1 requests retain their existing server-reported
+`reasoning_tokens` behavior and keep the v2 split fields null. No null-to-token
+estimate conversion is performed in attempts, manifests, calls, or reports.
 
 Client and server timing have different owners and meanings:
 
@@ -162,6 +196,15 @@ that reached the relevant content gate. `error` and `apparatus` are included in
 reliability, latency, and cost accounting but excluded from content-quality
 rates. Invalid model content is recorded and excluded from usable-output counts;
 it is not silently retried. Every report prints its numerator and denominator.
+
+Qwen report telemetry computes nearest-rank p50 and p95, with measured/total
+and numerator/denominator fields, for reasoning/content token counts,
+unassigned tokens, and all reasoning/content character and byte counts. The
+`accounting_status` aggregate counts `exact`, `ambiguous`, and `unavailable`
+rows separately and reports both the number of rows with a known status
+(`measured`) and the total logical-request denominator (`total`). Rows without
+a status remain outside the measured numerator; they are not reclassified as
+exact or unavailable.
 
 Run cost is derived from wall-clock run duration and the instance hourly price;
 concurrent request durations are not summed. Cold-start/model-load cost and

@@ -41,6 +41,47 @@ model-independent.
 
 ## Session register
 
+### codex agent 2 - 2026-08-20 (Task 4 exact Qwen reasoning/content telemetry)
+
+- **Scope**: Implement Task 4 from the approved Qwen thinking optimization
+  plan: exact streamed reasoning/content token accounting, channel
+  classification, propagation, report aggregates, and record documentation.
+- **Inputs read**: the complete Task 4 brief, approved design and plan,
+  Task 1–3 reports, current inference/Qwen/generator/report code and tests,
+  the Qwen inference-record contract, this log, and the Qwen development
+  ledger. Work started from BASE
+  `7610e37324c163c7053a97def01bf549244e136a` on the isolated
+  `codex/qwen-thinking-optimization` checkout.
+- **Artifacts produced**: strict token-ID validation; exact, ambiguous, and
+  unavailable v2 accounting; reasoning/content character and UTF-8 byte
+  telemetry; four-value channel classification and truthful
+  `final_content_empty`; propagation through attempts/manifests/calls;
+  p50/p95 and accounting-status report aggregates; focused tests; and the
+  updated inference-record documentation.
+- **TDD evidence**: the focused RED command failed
+  `13 failed in 0.43s` for the intended absent telemetry behavior.
+  The focused GREEN command passed `13 passed in 0.27s`. The required
+  combined suite passed `146 passed in 6.73s`. The full miner suite
+  passed `717 passed, 1 skipped in 69.33s`; py_compile exited 0 and
+  `git diff --check` exited 0 apart from the existing line-ending
+  normalization warnings. Full transcripts are in
+  `.superpowers/sdd/2026-08-20-qwen-thinking-optimization/task-4-report.md`.
+- **Decisions made**: only a chunk with exactly one non-empty
+  `reasoning`/legacy `reasoning_content`/`content` channel receives its IDs;
+  mixed/channel-less IDs are exact unassigned evidence; server
+  `completion_tokens` remains authoritative; a mismatch makes the
+  split ambiguous without invalidating valid model content; no token estimate
+  is created; legacy schema-version-1 behavior remains compatible; and report
+  status denominators keep unknown status rows outside the measured count.
+- **Conclusions overturned**: none.
+- **Review / concerns**: no implementation blocker remains. The current Codex
+  tool surface exposed no independent subagent/reviewer dispatch capability,
+  so controller diff review plus focused/full verification was used and no
+  delegated approval is claimed. No live model call, Lambda/server contact,
+  historical mutation, pilot, push, PR, merge, or worktree deletion occurred.
+- **Commit**: exact-message commit; final hash is recorded in the Task 4 report
+  and controller handoff after the final amend.
+
 ### codex agent 2 - 2026-08-20 (Task 3 versioned Qwen thinking recipes)
 
 - **Scope**: Implement Task 3 from the approved Qwen thinking optimization plan:

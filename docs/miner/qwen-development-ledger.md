@@ -1241,3 +1241,43 @@ Manual scoped review found no remaining Task 3 issue. Independent delegated
 review was unavailable because the current Codex session exposes no subagent
 dispatch tools; this limitation is carried into the Task 3 report. The exact
 commit SHA and final verification transcript are recorded there.
+
+## Checkpoint 2026-08-20 — Task 4 exact reasoning/content streaming telemetry
+
+Task 4 was implemented in the isolated
+`codex/qwen-thinking-optimization` checkout from BASE
+`7610e37324c163c7053a97def01bf549244e136a`. The v2 Qwen stream now
+strictly validates `choice.token_ids`, assigns IDs only to one
+unambiguous non-empty channel, retains mixed/channel-less IDs as
+`unassigned_token_ids`, and keeps the model response valid when
+accounting is ambiguous. Exact splits require status `exact`;
+ambiguous splits null reasoning/content counts and preserve exact unassigned
+evidence; missing assignable IDs are `unavailable` with null counts.
+The four channel classifications are exactly `empty`,
+`content_only`, `reasoning_only`, and
+`reasoning_and_content`. `final_content_empty` is persisted
+from the final content string, including reasoning-only responses.
+
+Server `completion_tokens` remains authoritative. A mismatch with
+returned-ID count makes the split ambiguous and never creates an estimate.
+Character/UTF-8 byte counts, ID partitions, content/unassigned fields, and
+status propagate through attempts, manifests, calls, and report aggregates.
+Reports provide p50/p95 numeric telemetry plus exact/ambiguous/unavailable
+measured/total status denominators. The record contract is documented in
+`docs/miner/qwen-inference-records.md`.
+
+Strict TDD evidence: the focused RED command failed
+`13 failed in 0.43s`; the same focused command GREEN passed
+`13 passed in 0.27s`. The required combined suite passed
+`146 passed in 6.73s`. Full verification passed
+`717 passed, 1 skipped in 69.33s`, py_compile exited 0, and
+`git diff --check` exited 0 with only existing line-ending warnings.
+No live model call, Lambda/server contact, historical artifact mutation,
+pilot, push, PR, merge, or worktree deletion occurred. Full evidence is in
+`.superpowers/sdd/2026-08-20-qwen-thinking-optimization/task-4-report.md`.
+
+Independent delegated review was unavailable because the current Codex tool
+surface exposes no subagent/reviewer dispatch capability; the controller
+performed the scoped diff/spec review and records that limitation rather than
+claiming approval. Exact commit SHA is pending the final exact-message
+commit/amend; final hash is recorded in the Task 4 report and controller handoff.

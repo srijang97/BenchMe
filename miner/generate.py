@@ -511,6 +511,7 @@ def _qwen_result_fields(run, result, request_id, prompt=None):
     identity = run.recipe.identity
     usage = getattr(result, "usage", None)
     timing = getattr(result, "timing", None)
+    latest_attempt = (result.attempts[-1] if getattr(result, "attempts", None) else {})
     served_model_alias = getattr(provenance, "served_model_alias", None) or identity["served_model_alias"]
     model_repository = getattr(provenance, "model_repository", None) or identity["model_repository"]
     model_revision = getattr(provenance, "model_revision", None) or identity["model_revision"]
@@ -533,6 +534,18 @@ def _qwen_result_fields(run, result, request_id, prompt=None):
         "reasoning_tokens": getattr(usage, "reasoning_tokens", None),
         "completion_tokens": getattr(usage, "completion_tokens", None),
         "total_tokens": getattr(usage, "total_tokens", None),
+        "content_tokens": getattr(usage, "content_tokens", None),
+        "unassigned_tokens": getattr(usage, "unassigned_tokens", None),
+        "token_accounting_status": getattr(usage, "accounting_status", None),
+        "reasoning_chars": latest_attempt.get("reasoning_chars"),
+        "reasoning_bytes": latest_attempt.get("reasoning_bytes"),
+        "content_chars": latest_attempt.get("content_chars"),
+        "content_bytes": latest_attempt.get("content_bytes"),
+        "channel_classification": latest_attempt.get("channel_classification"),
+        "final_content_empty": latest_attempt.get("final_content_empty"),
+        "reasoning_token_ids": latest_attempt.get("reasoning_token_ids"),
+        "content_token_ids": latest_attempt.get("content_token_ids"),
+        "unassigned_token_ids": latest_attempt.get("unassigned_token_ids"),
         "queue_ms": getattr(timing, "queue_ms", None),
         "client_ttft_ms": getattr(timing, "client_ttft_ms", None),
         "server_ttft_ms": getattr(timing, "server_ttft_ms", None),
@@ -560,6 +573,18 @@ def _qwen_config_fields(run):
         "reasoning_tokens": None,
         "completion_tokens": None,
         "total_tokens": None,
+        "content_tokens": None,
+        "unassigned_tokens": None,
+        "token_accounting_status": None,
+        "reasoning_chars": None,
+        "reasoning_bytes": None,
+        "content_chars": None,
+        "content_bytes": None,
+        "channel_classification": None,
+        "final_content_empty": None,
+        "reasoning_token_ids": None,
+        "content_token_ids": None,
+        "unassigned_token_ids": None,
         "queue_ms": None,
         "client_ttft_ms": None,
         "server_ttft_ms": None,
