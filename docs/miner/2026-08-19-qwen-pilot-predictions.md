@@ -1,9 +1,10 @@
 # Qwen pilot pre-registration and predictions
 
-**Artifact version:** `2026-08-19.v3`
+**Artifact version:** `2026-08-19.v4`
 **Pre-call status:** frozen documentation; commit gate remains with Codex Agent 2
-**Live status:** Lambda was deployed and tokenizer requests occurred; one v2 apparatus generation request occurred, but no successful Qwen generation/model output or pilot/concurrency request is claimed by this artifact
-**Pre-call amendment (2026-08-20):** qwen38-longest-nonthinking-v2 was consumed by one persisted apparatus row with `inference_reason=http_404` and zero model tokens/output. qwen38-longest-thinking-v2 was never started and is retired unused. Both modes advance together to v3; there are no asymmetric IDs. The root cause was local transport routing: the configured base URL `/v1` was passed as a full endpoint, producing `POST /v1` instead of `/v1/chat/completions`. The serving envelope changed only for authorized transport-endpoint derivation and endpoint-evidence persistence in commits `40d2098` and `4006ce7`; prompts, response schemas, sampling, seeds, recipes, eligibility, and tokenizer artifact/counts remain unchanged. No prompt, recipe, eligibility, token budget, tokenizer artifact/count, schema, sampling, seed, model identity, or falsifiable prediction changed. v3 remains pre-call; no v3 request is claimed.
+**Live status:** Lambda/vLLM identity and tokenizer calls occurred; v2 had one 404 apparatus request; v3 nonthinking had three persisted successful schema-valid smoke model outputs with the since-repaired failure-label defect (see retired v3 history below); no pilot/concurrency request and no thinking-mode model request has occurred.
+**Pre-call amendment (2026-08-20) (v3 amendment, retained as history):** qwen38-longest-nonthinking-v2 was consumed by one persisted apparatus row with `inference_reason=http_404` and zero model tokens/output. qwen38-longest-thinking-v2 was never started and is retired unused. Both modes advance together to v3; there are no asymmetric IDs. The root cause was local transport routing: the configured base URL `/v1` was passed as a full endpoint, producing `POST /v1` instead of `/v1/chat/completions`. The serving envelope changed only for authorized transport-endpoint derivation and endpoint-evidence persistence in commits `40d2098` and `4006ce7`; prompts, response schemas, sampling, seeds, recipes, eligibility, and tokenizer artifact/counts remain unchanged. No prompt, recipe, eligibility, token budget, tokenizer artifact/count, schema, sampling, seed, model identity, or falsifiable prediction changed. At v3 issuance it remained pre-call; later v3 smoke evidence is recorded only as immutable apparatus history below, and no v4 request is claimed.
+**Pre-call amendment (2026-08-20, v4):** Commit `f6b9da2` makes successful `failure=null` remain `null` in persisted rows and summaries instead of `unknown`. Commit `3502514` records the truthful probe kind/directory: the v3 immutable metadata defect left the longest run's `run.json` saying `probe="concurrency"`, and the v3 recovery `probe.json` resides under the misleading `concurrency-`-prefixed directory despite being a longest run; run kind is recoverable from `probe.json` `selected_families`/`selected_payload_sha256` and per-family calls; no retroactive edit was made. Starting with v4, longest `run.json` says `longest` and its probe directory prefix is `longest-`; concurrency remains `concurrency`. No prompt, recipe, eligibility, token budget, tokenizer artifact/count, schema, sampling, seed, model identity, or falsifiable prediction changed.
 
 This pre-registration applies only to the committed 30-capsule pilot. The held-out
 and census selections are not calibration inputs. The paired alternate arm uses the
@@ -12,14 +13,14 @@ specification.
 
 ## Frozen identities and hashes
 
-The table records both the historical freeze checkout and the active v3 code
+The table records both the historical freeze checkout and the active v4 code
 baseline:
 
 | item | frozen value |
 |---|---|
 | branch | `codex/qwen-inference-pipeline` |
 | repository commit | `43ef24dd63846b72eb7064db6064d91f2db3b135` |
-| v3 execution CODE BASELINE | `4006ce70c9590550b89f6a8856938d200e5a34e9` |
+| v4 execution CODE BASELINE | `35025142d022fc5ed507581ec2a2e676aa7e633f` |
 | model repository | `Qwen/Qwen3.8-27B` |
 | model revision | `1d4bf0f2ff6012fd82039f2fa52739d0dd7c60c0` |
 | precision / quantization | BF16 / `null` |
@@ -29,9 +30,12 @@ baseline:
 | maximum output | `65536` tokens |
 | Lambda price assumption | `2.29` USD/hour |
 
-The v3 execution CODE BASELINE is not a self-referential final checkout: later
+The v4 execution CODE BASELINE is not a self-referential final checkout: later
 preregistration/evidence-only commits do not alter execution code, and actual run
 metadata records the full execution checkout.
+
+The v4 execution-code changes are limited to failure-null persistence in `f6b9da2`
+and truthful probe kind/directory in `3502514`.
 
 The observed startup configuration establishes the frozen model revision and BF16
 precision. The live host evidence records an NVIDIA GH200 480GB, driver
@@ -39,8 +43,8 @@ precision. The live host evidence records an NVIDIA GH200 480GB, driver
 `benchme/vllm-gh200@sha256:a938eb2a050f0965018b4e6647e347572bb8566fa41c36144c0db1f080f624b9`.
 Live vLLM started; `/version` and `/v1/models` establish vLLM `0.27.1`, served
 alias `benchme-qwen3.8-27b-bf16`, root repository `Qwen/Qwen3.8-27B`, and maximum
-model length `131072`; tokenizer calls occurred. No successful generation or model
-output is claimed.
+model length `131072`; identity/tokenizer calls produced no model output. The later
+v3 smoke outputs are recorded in the retired v3 history below.
 
 ### Pre-registered experiment IDs
 
@@ -48,8 +52,8 @@ output is claimed.
 qwen38-27b-bf16-nonthinking-pilot-v1
 qwen38-27b-bf16-thinking-pilot-v1
 qwen38-27b-bf16-winner-concurrency-v1
-qwen38-longest-nonthinking-v3
-qwen38-longest-thinking-v3
+qwen38-longest-nonthinking-v4
+qwen38-longest-thinking-v4
 ```
 
 The first two IDs are the paired BF16 arms. The third is reserved for the winning
@@ -63,6 +67,15 @@ are not pilot quality arms.
 `inference_reason=http_404`, zero model tokens/output, and no successful Qwen output.
 `qwen38-longest-thinking-v2` was never started and is retired unused. These v2 IDs
 are immutable history, not active or reserved IDs, and must not be reused.
+
+`qwen38-longest-nonthinking-v3` consumed exactly three transport-clean `HTTP200`,
+`finish=stop`, schema-valid smoke outputs, but persisted `failure="unknown"` instead
+of correct `null` because of a probe evidence-normalization defect. The v3 paired
+matrix consumed 3 of 6 pre-registered calls in nonthinking; thinking made 0. These
+v3 smoke rows remain immutable and are excluded from any quality decision because
+smoke is apparatus-only evidence. `qwen38-longest-thinking-v3` was never started and is retired
+unused. Both modes advance together to v4; no asymmetric IDs. These v3 IDs are
+immutable history, not active or reserved IDs, and must not be reused.
 
 ### Exact file and schema hashes
 
