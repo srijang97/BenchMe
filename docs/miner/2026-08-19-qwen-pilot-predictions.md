@@ -1,10 +1,12 @@
 # Qwen pilot pre-registration and predictions
 
-**Artifact version:** `2026-08-19.v4`
+**Artifact version:** `2026-08-19.v5`
 **Pre-call status:** frozen documentation; commit gate remains with Codex Agent 2
-**Live status:** Lambda/vLLM identity and tokenizer calls occurred; v2 had one 404 apparatus request; v3 nonthinking had three persisted successful schema-valid smoke model outputs with the since-repaired failure-label defect (see retired v3 history below); no pilot/concurrency request and no thinking-mode model request has occurred.
+**Live status:** v4 nonthinking smoke PASS; v4 thinking recipe REJECT at first spec; no pilot/concurrency call yet.
 **Pre-call amendment (2026-08-20) (v3 amendment, retained as history):** qwen38-longest-nonthinking-v2 was consumed by one persisted apparatus row with `inference_reason=http_404` and zero model tokens/output. qwen38-longest-thinking-v2 was never started and is retired unused. Both modes advance together to v3; there are no asymmetric IDs. The root cause was local transport routing: the configured base URL `/v1` was passed as a full endpoint, producing `POST /v1` instead of `/v1/chat/completions`. The serving envelope changed only for authorized transport-endpoint derivation and endpoint-evidence persistence in commits `40d2098` and `4006ce7`; prompts, response schemas, sampling, seeds, recipes, eligibility, and tokenizer artifact/counts remain unchanged. No prompt, recipe, eligibility, token budget, tokenizer artifact/count, schema, sampling, seed, model identity, or falsifiable prediction changed. At v3 issuance it remained pre-call; later v3 smoke evidence is recorded only as immutable apparatus history below, and no v4 request is claimed.
 **Pre-call amendment (2026-08-20, v4):** Commit `f6b9da2` makes successful `failure=null` remain `null` in persisted rows and summaries instead of `unknown`. Commit `3502514` records the truthful probe kind/directory: the v3 immutable metadata defect left the longest run's `run.json` saying `probe="concurrency"`, and the v3 recovery `probe.json` resides under the misleading `concurrency-`-prefixed directory despite being a longest run; run kind is recoverable from `probe.json` `selected_families`/`selected_payload_sha256` and per-family calls; no retroactive edit was made. Starting with v4, longest `run.json` says `longest` and its probe directory prefix is `longest-`; concurrency remains `concurrency`. No prompt, recipe, eligibility, token budget, tokenizer artifact/count, schema, sampling, seed, model identity, or falsifiable prediction changed.
+**Pre-call amendment (2026-08-20, v5):** `qwen38-longest-nonthinking-v4` consumed 3/3 calls; all were HTTP 200, `finish=stop`, schema-valid, and `failure=null`, so the smoke is qualified. `qwen38-longest-thinking-v4` consumed only its first `spec` call: HTTP 200, `finish=stop`, empty final content, 2165 reasoning chars; persisted `outcome=invalid`, `failure=invalid`, validation/inference reason=unparseable; semantic and alternate calls were not sent. This is a recipe-level structured-thinking serving/format failure under pinned vLLM `0.27.1` + reasoning parser + `json_schema`, not apparatus and not a Qwen-model-wide verdict. No thinking v5 exists. Fable selected nonthinking and closes smoke. `qwen38-27b-bf16-nonthinking-pilot-v1` remains active/authorized only after the reviewed runbook; `qwen38-27b-bf16-thinking-pilot-v1` is retired unused. Nonthinking predictions 1-3 remain scoreable; predictions 4-5 and all thinking-arm measures are unscoreable-by-gate, not false. Nonthinking smoke outputs remain quality-excluded apparatus evidence; the thinking row's quality/usable denominator is excluded while reliability/latency evidence is retained. No prediction wording, prompt, recipe, eligibility, token budget, tokenizer artifact/count, schema, sampling, seed, or model identity changed.
+**Pre-call amendment (2026-08-20, v5 baseline repair):** The CODE BASELINE is `6b85cadbed46d2258d771ce7a0aa7a6d19ecd933`, including the persisted-record-wins Qwen `--resume` safety repair in `miner/generate.py`, covered by `miner/tests/test_generate.py`. Every persisted logical record is final regardless of status; ordinary resume fills only missing logical units. Malformed persisted records fail closed before run creation or provider calls. Retrying an `apparatus` or `error` record requires a separately authorized recovery decision. This changes no prompts, recipes, schemas, model configuration, sampling, or preregistered predictions.
 
 This pre-registration applies only to the committed 30-capsule pilot. The held-out
 and census selections are not calibration inputs. The paired alternate arm uses the
@@ -13,14 +15,14 @@ specification.
 
 ## Frozen identities and hashes
 
-The table records both the historical freeze checkout and the active v4 code
+The table records both the historical freeze checkout and the active v5 code
 baseline:
 
 | item | frozen value |
 |---|---|
 | branch | `codex/qwen-inference-pipeline` |
 | repository commit | `43ef24dd63846b72eb7064db6064d91f2db3b135` |
-| v4 execution CODE BASELINE | `35025142d022fc5ed507581ec2a2e676aa7e633f` |
+| CODE BASELINE | `6b85cadbed46d2258d771ce7a0aa7a6d19ecd933` |
 | model repository | `Qwen/Qwen3.8-27B` |
 | model revision | `1d4bf0f2ff6012fd82039f2fa52739d0dd7c60c0` |
 | precision / quantization | BF16 / `null` |
@@ -30,12 +32,14 @@ baseline:
 | maximum output | `65536` tokens |
 | Lambda price assumption | `2.29` USD/hour |
 
-The v4 execution CODE BASELINE is not a self-referential final checkout: later
+The CODE BASELINE is not a self-referential final checkout: later
 preregistration/evidence-only commits do not alter execution code, and actual run
 metadata records the full execution checkout.
 
-The v4 execution-code changes are limited to failure-null persistence in `f6b9da2`
-and truthful probe kind/directory in `3502514`.
+The CODE BASELINE includes failure-null persistence in `f6b9da2`, truthful probe
+kind/directory in `3502514`, and the persisted-record-wins Qwen `--resume` safety
+repair in `6b85cad`, implemented in `miner/generate.py` and covered by
+`miner/tests/test_generate.py`.
 
 The observed startup configuration establishes the frozen model revision and BF16
 precision. The live host evidence records an NVIDIA GH200 480GB, driver
@@ -46,20 +50,19 @@ alias `benchme-qwen3.8-27b-bf16`, root repository `Qwen/Qwen3.8-27B`, and maximu
 model length `131072`; identity/tokenizer calls produced no model output. The later
 v3 smoke outputs are recorded in the retired v3 history below.
 
-### Pre-registered experiment IDs
+### Active pilot and reserved concurrency IDs
 
 ```text
 qwen38-27b-bf16-nonthinking-pilot-v1
-qwen38-27b-bf16-thinking-pilot-v1
 qwen38-27b-bf16-winner-concurrency-v1
-qwen38-longest-nonthinking-v4
-qwen38-longest-thinking-v4
 ```
 
-The first two IDs are the paired BF16 arms. The third is reserved for the winning
-mode’s fixed concurrency probe and must not be used before the winner decision. The
-final two IDs are the active smoke-only IDs; they produce apparatus evidence only and
-are not pilot quality arms.
+`qwen38-27b-bf16-nonthinking-pilot-v1` remains active/authorized only after the
+reviewed runbook. `qwen38-27b-bf16-winner-concurrency-v1` remains reserved for the
+winning mode’s fixed concurrency probe until after the authorized nonthinking pilot
+and review. The
+thinking pilot is retired unused. No v5 smoke ID exists; the v2, v3, and v4 smoke IDs
+are retired/consumed immutable history, not active or reserved IDs.
 
 ### Retired smoke IDs and immutable history
 
@@ -76,6 +79,16 @@ v3 smoke rows remain immutable and are excluded from any quality decision becaus
 smoke is apparatus-only evidence. `qwen38-longest-thinking-v3` was never started and is retired
 unused. Both modes advance together to v4; no asymmetric IDs. These v3 IDs are
 immutable history, not active or reserved IDs, and must not be reused.
+
+`qwen38-longest-nonthinking-v4` consumed 3/3 calls; all were HTTP 200, `finish=stop`,
+schema-valid, and `failure=null`, so the smoke is qualified. `qwen38-longest-thinking-v4`
+consumed only its first `spec` call: HTTP 200, `finish=stop`, empty final content, 2165
+reasoning chars; persisted `outcome=invalid`, `failure=invalid`, validation/inference
+reason=unparseable; semantic and alternate calls
+were not sent. This is a recipe-level structured-thinking serving/format failure under
+pinned vLLM `0.27.1` + reasoning parser + `json_schema`, not apparatus and not a
+Qwen-model-wide verdict. Both v4 smoke IDs are retired/consumed immutable history; no
+v5 smoke ID exists. `qwen38-27b-bf16-thinking-pilot-v1` is retired unused.
 
 ### Exact file and schema hashes
 
@@ -233,23 +246,32 @@ new attempt row; it is not a new sample.
 
 ## Hard gates before the first pilot call
 
-Both BF16 recipes must pass the single optionless local synthetic smoke and the
-six-call family-longest smoke matrix before any pilot quality call. Before a
+The selected BF16 recipe must pass the single optionless local synthetic smoke and its three-call family-longest smoke before any pilot quality call. The nonthinking recipe passed both; the thinking recipe was rejected at its first `spec` call and its pilot is retired unused. Before a
 provider is constructed, the committed tokenizer artifact must cover every unique
 eligible `(family,prompt_sha256)` identity under both recipe maps, and every
 measured tokenizer count plus `65536` must be less than or equal to `131072`. A
 missing count or identity is a failure, not permission to estimate.
 
-Stop before the pilot if either arm corrupts long strings, mixes reasoning into the
+Stop before the pilot if the selected arm corrupts long strings, mixes reasoning into the
 JSON body, lacks a normal `stop` finish reason, exceeds the context budget, OOMs,
 fails schema enforcement, or omits the identity/attempt ledger. Do not lower
 `max_tokens`, rewrite prompts, change either recipe, alter eligibility, or revise
 these predictions after any tokenizer, smoke, or generation outcome; create a new
-reviewed recipe and prediction version.
+reviewed recipe and prediction version. The thinking arm already met this stop condition at smoke and is retired.
 
 Smoke calls produce apparatus evidence only. They cannot support a quality claim.
-Each recipe invocation makes exactly three calls in family order `spec`, `semantic`,
-`alternate`; non-thinking followed by thinking makes exactly six calls total.
+Each recipe invocation makes exactly three calls in family order `spec`, `semantic`, `alternate`. The closed smoke consumed three nonthinking calls and one thinking `spec` call; no further smoke call is pre-registered.
+
+## Scoring status after smoke
+
+Nonthinking predictions 1-3 remain scoreable. Predictions 4-5 and all thinking-arm
+measures are unscoreable-by-gate, not false. Nonthinking smoke outputs remain
+quality-excluded apparatus evidence. The thinking row's quality/usable denominator is
+excluded; its reliability/latency record is retained.
+
+Prediction 2's pre-registered denominator of 60 assumed both arms. With the thinking arm retired, only 30 specification outputs exist. Report the nonthinking numerator over 30 and state explicitly that the paired 60-denominator form is unscoreable-by-gate; do not rescale the pre-registered wording.
+
+Retained as history. With the thinking arm retired at smoke, step 1 already rejected it; no paired comparison will be run, and the concurrency phase proceeds with nonthinking.
 
 ## Falsifiable pre-call predictions
 
