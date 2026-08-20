@@ -379,6 +379,70 @@ def test_fragmented_sse_handles_crlf_lf_unicode_quotes_backslashes_and_triple_ba
     assert result.attempts[0]["raw_response_text"] == encoded
 
 
+def test_standard_sse_metadata_fields_comments_and_multiline_data_are_ignored_safely():
+    first_payload = json.dumps(
+        _chunk(content='{"spec":"ok",'), ensure_ascii=False, separators=(",", ":")
+    )
+    first_line, second_line = first_payload.split(",", 1)
+    metadata_event = (
+        b": keep this comment\r\n"
+        b"event: message\r\n"
+        b"id: event-1\r\n"
+        b"retry: 1000\r\n"
+        + f"data: {first_line},\r\n".encode("utf-8")
+        + f"data: {second_line}\r\n\r\n".encode("utf-8")
+    )
+    opener = FakeOpener([_response([
+        metadata_event,
+        _sse_event(_chunk(content='"unclear":false}')),
+        _sse_event(_terminal()),
+        _sse_event("[DONE]"),
+    ])])
+    client = _client([], opener=opener)
+
+    result = _complete(client)
+
+    assert result.ok is True
+    assert result.parsed_json == {"spec": "ok", "unclear": False}
+
+
+def test_unknown_sse_field_still_fails_closed():
+    opener = FakeOpener([FakeResponse(
+        b"event: message\n"
+        b"unknown-field: reject-me\n\n"
+    )])
+    client = _client([], opener=opener)
+
+    result = _complete(client)
+
+    assert result.ok is False
+    assert result.failure == "apparatus"
+    assert result.reason == "malformed_sse"
+    assert result.attempts[0]["inference_reason"] == "malformed_sse"
+
+
+def test_reasoning_content_compatibility_delta_starts_ttft_without_leaking_into_content():
+    clock = FakeClock(50.0, 50.1, 50.8)
+    opener = FakeOpener([_response([
+        _sse_event(_chunk(reasoning_content="legacy-first")),
+        _sse_event(_terminal()),
+        _sse_event("[DONE]"),
+    ])])
+    client = _client([], clock=clock, opener=opener)
+
+    result = _complete(client)
+
+    assert result.ok is False
+    assert result.failure == "invalid"
+    assert result.reason == "unparseable"
+    assert result.text == ""
+    assert result.reasoning_text == ""
+    assert "legacy-first" not in result.text
+    assert result.timing.client_ttft_ms == pytest.approx(100.0)
+    assert result.attempts[0]["client_ttft_ms"] == pytest.approx(100.0)
+    assert result.attempts[0]["reasoning_content"] == "legacy-first"
+
+
 def test_final_usage_and_metrics_only_supply_server_measurements_and_done_ends_latency():
     payload = '{"spec":"ok","unclear":false}'
     clock = FakeClock(100.0, 100.2, 101.75)
@@ -565,6 +629,7 @@ def test_connection_reset_and_bounded_timeouts_retry_only_at_transport_layer(tra
     assert result.attempts[0]["failure"] == "error"
     assert result.attempts[0]["inference_reason"] in {"connection_reset", "timeout"}
     assert result.attempts[0]["error_type"]
+    assert result.attempts[0]["http_status"] is None
     assert result.attempts[1]["failure"] is None
 
 
@@ -590,6 +655,7 @@ def test_stream_timeout_after_content_preserves_partial_raw_text_on_retry():
     assert len(result.attempts) == 2
     assert result.attempts[0]["failure"] == "error"
     assert result.attempts[0]["inference_reason"] == "timeout"
+    assert result.attempts[0]["http_status"] == 200
     assert result.attempts[0]["raw_response_text"] == partial
     assert result.attempts[0]["raw_response_sha256"] == hashlib.sha256(partial.encode()).hexdigest()
 

@@ -137,6 +137,8 @@ def iter_sse_events(chunks: Iterable[bytes]) -> Iterable[str]:
                 value = value[1:]
             data_lines.append(value)
             return None
+        if line.startswith(("event:", "id:", "retry:")):
+            return None
         raise SSEError("malformed_sse", f"unsupported SSE field: {line[:80]}")
 
     for chunk in chunks:
@@ -480,6 +482,8 @@ class QwenClient:
                 raise _StreamFailure("malformed_json", state, "delta.reasoning_content must be a string")
             if compatibility:
                 state.reasoning_content_parts.append(compatibility)
+                if state.client_ttft_ms is None:
+                    state.client_ttft_ms = (self.monotonic() - started) * 1000.0
 
     def _stream(self, response: Any, started: float) -> tuple[_StreamState, float, int]:
         state = _StreamState()
@@ -674,6 +678,7 @@ class QwenClient:
                 },
                 method="POST",
             )
+            response = None
             try:
                 with self.opener(
                     request,
@@ -750,7 +755,7 @@ class QwenClient:
                     attempt,
                     state,
                     elapsed_ms,
-                    _response_status(locals().get("response")) or 200,
+                    _response_status(response) or 200,
                     server_request_id,
                 )
                 attempt.update({
@@ -778,7 +783,7 @@ class QwenClient:
                     attempt,
                     state,
                     elapsed_ms,
-                    _response_status(locals().get("response")) or 200,
+                    _response_status(response) or 200,
                     server_request_id,
                 )
                 retryable, transport_reason = _is_retryable_transport_error(transport_error)
