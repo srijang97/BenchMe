@@ -1057,13 +1057,6 @@ def run_longest(
             recipe_hash,
             clock=clock,
         )
-        original_attempts = _result_attempts(result)
-        for index, row in enumerate(rows):
-            original = original_attempts[index] if index < len(original_attempts) else {}
-            outcome = original.get("outcome") if "outcome" in original else _value(result, "outcome")
-            failure = original.get("failure") if "failure" in original else _value(result, "failure")
-            row["outcome"] = _status_or_unknown(outcome)
-            row["failure"] = _status_or_unknown(failure)
         experiment.append_attempts(store.calls_jsonl, rows)
         stop = _longest_stop(result, job)
         if stop is not None:
@@ -1073,7 +1066,7 @@ def run_longest(
         for result in results
     ]
     failures = [
-        _status_or_unknown(_longest_result_value(result, "failure"))
+        _longest_result_value(result, "failure")
         for result in results
     ]
     output = {
@@ -1087,7 +1080,7 @@ def run_longest(
         "outcomes": outcomes,
         "failures": failures,
         "outcome": outcomes[-1] if outcomes and len(set(outcomes)) == 1 else "mixed",
-        "failure": failures[-1] if failures and len(set(failures)) == 1 else "mixed",
+        "failure": failures[0] if failures and all(value == failures[0] for value in failures) else "mixed",
         "stop": stop,
     }
     with open(store.probe_dir / "probe.json", "x", encoding="utf-8", newline="\n") as handle:

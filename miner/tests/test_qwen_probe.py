@@ -526,10 +526,31 @@ def test_longest_success_makes_three_calls_and_has_no_stop(tmp_path):
     assert [job.family for job in provider.calls] == list(qwen_probe.FAMILIES)
     assert result["stop"] is None
     assert result["outcomes"] == ["completed", "completed", "completed"]
-    assert result["failures"] == ["unknown", "unknown", "unknown"]
+    assert result["failures"] == [None, None, None]
+    assert result["outcome"] == "completed"
+    assert result["failure"] is None
+
+    calls_path = (
+        tmp_path
+        / "inference"
+        / "qwen-probe"
+        / "runs"
+        / result["run_id"]
+        / "calls.jsonl"
+    )
+    rows = [json.loads(line) for line in calls_path.read_text(encoding="utf-8").splitlines()]
+    assert len(rows) == 3
+    assert all(row["outcome"] == "completed" for row in rows)
+    assert all(row["failure"] is None for row in rows)
+
+    probe = json.loads(Path(result["selected_panel"]).with_name("probe.json").read_text(encoding="utf-8"))
+    assert probe["failures"] == [None, None, None]
+    assert probe["failure"] is None
 
 
-def test_longest_maps_absent_outcome_and_failure_to_unknown(tmp_path):
+def test_longest_statusless_provider_uses_unknown_summary_but_persists_canonical_success(
+    tmp_path,
+):
     class MissingStatusProvider(_Provider):
         def __call__(self, job):
             self.calls.append(job)
@@ -554,7 +575,9 @@ def test_longest_maps_absent_outcome_and_failure_to_unknown(tmp_path):
     )
 
     assert result["outcomes"] == ["unknown", "unknown", "unknown"]
-    assert result["failures"] == ["unknown", "unknown", "unknown"]
+    assert result["outcome"] == "unknown"
+    assert result["failures"] == [None, None, None]
+    assert result["failure"] is None
     calls_path = (
         tmp_path
         / "inference"
@@ -564,8 +587,41 @@ def test_longest_maps_absent_outcome_and_failure_to_unknown(tmp_path):
         / "calls.jsonl"
     )
     rows = [json.loads(line) for line in calls_path.read_text(encoding="utf-8").splitlines()]
-    assert all(row["outcome"] == "unknown" for row in rows)
-    assert all(row["failure"] == "unknown" for row in rows)
+    assert all(row["outcome"] == "completed" for row in rows)
+    assert all(row["failure"] is None for row in rows)
+
+
+@pytest.mark.parametrize(
+    ("failures", "expected_failure"),
+    [
+        (("timeout", "timeout", "timeout"), "timeout"),
+        (("first", None, "third"), "mixed"),
+    ],
+)
+def test_longest_failure_summary_preserves_uniform_and_mixed_values(
+    tmp_path,
+    failures,
+    expected_failure,
+):
+    class FailureProvider(_Provider):
+        def __call__(self, job):
+            self.calls.append(job)
+            result = _completed_result(job)
+            result["failure"] = failures[job.sequence]
+            return result
+
+    result = qwen_probe.run_longest(
+        _all_payloads(),
+        provider=FailureProvider(tmp_path),
+        tokenizer=lambda prompt: 1,
+        max_model_length=100,
+        max_output_tokens=10,
+        experiment_id="qwen-probe",
+        output_root=tmp_path / "inference",
+    )
+
+    assert result["failures"] == list(failures)
+    assert result["failure"] == expected_failure
 
 
 @pytest.mark.parametrize(("stop", "expected_exit"), [(None, 0), ({"reason": "invalid"}, 1)])
