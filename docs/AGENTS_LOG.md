@@ -41,6 +41,49 @@ model-independent.
 
 ## Session register
 
+### codex agent 2 - 2026-08-20 (Qwen pipeline Task 9 pre-registration checkpoint)
+
+- **Model / surface**: `GPT-5 Codex` via Codex desktop, orchestrating GPT-5.6 Luna
+  extra-high artifact construction and Gemini 3.6 Flash max independent review.
+- **Scope**: Review the complete Qwen branch, freeze the paired Claude specification
+  inputs, and pre-register the BF16 thinking-mode pilot before any Lambda or Qwen call.
+- **Inputs read**: approved design/Task 9 plan; all changed branch code and tests; the
+  30-capsule pilot; all 30 ignored source-specification records; Qwen recipes, schemas,
+  prompts, probe panel, inference records, deployment runbook, and prior Agent Log entries.
+- **Artifacts produced**: `docs/miner/2026-08-19-qwen-paired-alternate-specs.json`,
+  `docs/miner/2026-08-19-qwen-pilot-predictions.md`, and
+  `docs/miner/qwen-development-ledger.md`.
+- **Decisions made**:
+  - Preserve all 30 Claude/Sonnet source outcomes in exact pilot order and bind each to
+    its exact source-record hash. Five empty/unclear and five leak-flagged records remain
+    visibly ineligible; 20 pass the loader, 18 also pass the one-code-path alternate gate,
+    fixing the paired alternate denominator at 36 calls.
+  - Freeze 30 specification, 120 semantic, and 36 alternate requests per arm: 186 total,
+    not the plan's earlier 171 starting fact. Freeze the separate 27-record concurrency
+    panel and every recipe, model, schema, prompt, seed, context, and artifact identity.
+  - Pre-register falsifiable family-specific predictions, explicit numerator/denominator
+    rules, quality-first indistinguishability/winner logic, concurrency levels 1/2/4/8,
+    and hard FP8/SGLang/MTP/prompt-change gates before deployment.
+  - The whole-branch Gemini review returned `APPROVE_FOR_PREREGISTRATION`; its one minor
+    legacy-Claude dry-run source-availability finding was fixed in `43ef24d`, and re-review
+    returned the same verdict with no new findings. The artifact review returned
+    `APPROVE_FOR_COMMIT`; its one ledger-status correction was applied and re-reviewed
+    `CLEAN`.
+  - No forbidden reference diff, oracle/test information, source-code payload, or hidden
+    solution information is exposed by the paired artifact. This does not relabel the five
+    pre-existing `leaked: true` source records; they remain frozen and unusable.
+- **Conclusions overturned**: the plan's 171-payload starting fact. The implemented,
+  source-preserving dispatcher deterministically derives 186 because 18 eligible
+  single-code-path specifications each produce two alternate requests.
+- **Open questions left**: actual SSH/host identity, driver/CUDA compatibility, pinned
+  image build and digest, model download/readiness, tokenizer counts/context headroom,
+  GPU memory, endpoint metrics, and both synthetic/longest-payload live smoke gates.
+- **Cost / effort**: no Lambda, SSH, Docker, endpoint, or paid model call. Luna and the
+  controller independently verified 30/30 source rows, 20 loader entries, 18 callable
+  rows, 36 alternate calls, 186 dry-run calls with zero execution/writes, and all frozen
+  hashes. The hermetic miner suite passed 608 tests with one privilege-dependent skip;
+  `git diff --check` was clean.
+
 ### codex agent 2 - 2026-08-20 (Qwen pipeline Task 8 checkpoint)
 
 - **Model / surface**: `GPT-5 Codex` via Codex desktop, orchestrating GPT-5.6 Luna
@@ -1073,6 +1116,9 @@ Round 1 ruled on the oracle contract; round 2 revised round 1 on evidence from r
 | `miner/patchrun.py` experiment overrides | codex agent 2 + GPT-5.6 Luna | Safe explicit candidate-manifest/result routing with isolated resume domains and additive generation provenance; adjudication is unchanged |
 | `ops/qwen/` | codex agent 2 + GPT-5.6 Luna | Pinned ARM64 GH200 build, preflight, private launch, lifecycle, and redaction-safe evidence scripts for Qwen3.8-27B/vLLM |
 | `docs/miner/qwen-lambda-runbook.md` | codex agent 2 + GPT-5.6 Luna | Private SSH-tunnel deployment and recovery runbook with compatibility, disk, readiness, evidence, and billing gates |
+| `docs/miner/2026-08-19-qwen-paired-alternate-specs.json` | codex agent 2 + GPT-5.6 Luna | Hash-addressed 30-row Claude/Sonnet specification freeze; 20 loader-eligible rows, 18 alternate-callable rows, and no hidden fix/test/oracle payload |
+| `docs/miner/2026-08-19-qwen-pilot-predictions.md` | codex agent 2 + GPT-5.6 Luna | Pre-call paired-pilot identities, hashes, predictions, explicit family denominators, winner rule, concurrency stop rule, and conditional follow-up gates |
+| `docs/miner/qwen-development-ledger.md` | codex agent 2 + GPT-5.6 Luna | Append-friendly Qwen development/deployment evidence ledger with independent-review chronology and pending live-smoke fields |
 
 ---
 

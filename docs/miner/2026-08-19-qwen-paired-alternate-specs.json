@@ -1,0 +1,1010 @@
+{
+  "schema_version": 1,
+  "artifact": "qwen-paired-alternate-specs",
+  "artifact_version": "2026-08-19.v1",
+  "row_count": 30,
+  "source_sha256": "2cae61af922b0c56aa17aac65d520e06c78f2c9f125b8e59d6389cf23989549e",
+  "source_path": "docs/miner/2026-08-15-pilot-capsules.json",
+  "ordering": {
+    "method": "source pilot capsules array order",
+    "indexing": "row_index is one-based and preserves the exact order in the source file; no SHA sort or eligibility filter is applied",
+    "source_rows": 30
+  },
+  "alternate_call_contract": {
+    "loader_eligible_rows": 20,
+    "alternate_callable_rows": 18,
+    "calls_per_callable_row": 2,
+    "callable_attempt_denominator": 36,
+    "definition": "A callable alternate row must pass the frozen-source loader rules and the existing generator's exactly-one-code-path gate. Each callable row schedules positions 1 and 2. Rows that are not callable schedule zero alternate calls and are excluded from alternate quality denominators."
+  },
+  "provenance": {
+    "provider": "claude",
+    "model": "sonnet",
+    "model_family": "claude-sonnet-5",
+    "evidence": [
+      "docs/superpowers/plans/2026-08-19-qwen-inference-pipeline.md:637 labels the 30 source specifications Claude-generated",
+      "miner/generate.py:1688-1689 routes legacy specification generation to llm.call(..., model='sonnet')",
+      "miner/llm.py:184-206 defines the Claude Code model alias and command contract",
+      "docs/superpowers/specs/2026-08-17-mutant-generation-design.md:38-48,70-74 records the disabled-tool Claude run and frozen claude-sonnet-5 round-one panel",
+      "docs/miner/2026-08-18-oracle-strength-results.md:157-165 verifies all 30 source specification records and their leakage exclusions"
+    ],
+    "assumption": "The per-row source JSON files do not contain runtime model metadata. This is an auditable repository attribution to the frozen Claude/Sonnet generation contract; the exact per-request service build and runtime trace are unavailable."
+  },
+  "specs": [
+    {
+      "row_index": 1,
+      "sha": "02f963cc91e4363c3ebaaa2754c2af3c46999368",
+      "spec": "When validation fails for a field whose type is an enum with three or more allowed values, the resulting error message must list the valid values separated by a comma followed by a space (e.g. \"Input should be 'a', 'b' or 'c'\"), instead of a comma with no following space (e.g. \"Input should be 'a','b' or 'c'\"). This affects only enums with more than two members, since the message-building logic joins all values except the last with this separator and appends the last value after \"or\". The message wording, ordering, and use of \"or\" before the final value remain unchanged.",
+      "unclear": false,
+      "leaked": false,
+      "symbols_leaked": [],
+      "eligible": true,
+      "eligibility_reason": "loader-eligible: nonempty spec, unclear=false, leaked=false, and symbols_leaked is empty",
+      "alternate_callable": true,
+      "alternate_eligibility_reason": "callable: loader-eligible and existing alternate gate has exactly one code path",
+      "alternate_call_count": 2,
+      "code_path_count": 1,
+      "failure": null,
+      "validation_reason": null,
+      "source_file_path": "miner/out/specs/02f963cc91e4.json",
+      "source_file_basename": "02f963cc91e4.json",
+      "source_file_sha256": "8e57f51dd7686665a494b5967091bfb13f40190f50313eff55c05d1606ee66bd",
+      "source_model_provenance": {
+        "provider": "claude",
+        "model": "sonnet",
+        "model_family": "claude-sonnet-5",
+        "evidence": [
+          "docs/superpowers/plans/2026-08-19-qwen-inference-pipeline.md:637 labels the 30 source specifications Claude-generated",
+          "miner/generate.py:1688-1689 routes legacy specification generation to llm.call(..., model='sonnet')",
+          "miner/llm.py:184-206 defines the Claude Code model alias and command contract",
+          "docs/superpowers/specs/2026-08-17-mutant-generation-design.md:38-48,70-74 records the disabled-tool Claude run and frozen claude-sonnet-5 round-one panel",
+          "docs/miner/2026-08-18-oracle-strength-results.md:157-165 verifies all 30 source specification records and their leakage exclusions"
+        ],
+        "assumption": "The per-row source JSON files do not contain runtime model metadata. This is an auditable repository attribution to the frozen Claude/Sonnet generation contract; the exact per-request service build and runtime trace are unavailable."
+      }
+    },
+    {
+      "row_index": 2,
+      "sha": "0ca1cf2649fc2f0d7fa795a65d9c84aef62ef462",
+      "spec": null,
+      "unclear": null,
+      "leaked": false,
+      "symbols_leaked": [],
+      "eligible": false,
+      "eligibility_reason": "ineligible: spec is missing or blank; preserved failed/empty source outcome",
+      "alternate_callable": false,
+      "alternate_eligibility_reason": "ineligible: spec is missing or blank; preserved failed/empty source outcome",
+      "alternate_call_count": 0,
+      "code_path_count": 3,
+      "failure": "apparatus",
+      "validation_reason": "unparseable",
+      "source_file_path": "miner/out/specs/0ca1cf2649fc.json",
+      "source_file_basename": "0ca1cf2649fc.json",
+      "source_file_sha256": "816f1a0a4350edd75335840271180e34b7c77de0b168059fc39c7ff3a3da40ed",
+      "source_model_provenance": {
+        "provider": "claude",
+        "model": "sonnet",
+        "model_family": "claude-sonnet-5",
+        "evidence": [
+          "docs/superpowers/plans/2026-08-19-qwen-inference-pipeline.md:637 labels the 30 source specifications Claude-generated",
+          "miner/generate.py:1688-1689 routes legacy specification generation to llm.call(..., model='sonnet')",
+          "miner/llm.py:184-206 defines the Claude Code model alias and command contract",
+          "docs/superpowers/specs/2026-08-17-mutant-generation-design.md:38-48,70-74 records the disabled-tool Claude run and frozen claude-sonnet-5 round-one panel",
+          "docs/miner/2026-08-18-oracle-strength-results.md:157-165 verifies all 30 source specification records and their leakage exclusions"
+        ],
+        "assumption": "The per-row source JSON files do not contain runtime model metadata. This is an auditable repository attribution to the frozen Claude/Sonnet generation contract; the exact per-request service build and runtime trace are unavailable."
+      }
+    },
+    {
+      "row_index": 3,
+      "sha": "09d2036f872e5ab2a8df229c6315311d2ec454b9",
+      "spec": "When defining a model class that inherits a field from a parent class, a warning of the form 'Field name \"<name>\" in \"<ClassName>\" shadows an attribute in parent \"<ParentClassName>\"' should only be emitted if that field name is actually declared with a type annotation directly in the child class's own body. If the field name is only inherited (i.e., it appears on the class only because it was defined in a parent class, and is not re-annotated in the child class itself), no such warning should be raised, even if the field also matches an attribute name on a base class. All other existing conditions for suppressing or emitting this warning remain unchanged.",
+      "unclear": false,
+      "leaked": false,
+      "symbols_leaked": [],
+      "eligible": true,
+      "eligibility_reason": "loader-eligible: nonempty spec, unclear=false, leaked=false, and symbols_leaked is empty",
+      "alternate_callable": true,
+      "alternate_eligibility_reason": "callable: loader-eligible and existing alternate gate has exactly one code path",
+      "alternate_call_count": 2,
+      "code_path_count": 1,
+      "failure": null,
+      "validation_reason": null,
+      "source_file_path": "miner/out/specs/09d2036f872e.json",
+      "source_file_basename": "09d2036f872e.json",
+      "source_file_sha256": "99263c3d41be2a6e825dc364feeb999d884d7ce78eaf5ca8a52bb9bf5007ab9c",
+      "source_model_provenance": {
+        "provider": "claude",
+        "model": "sonnet",
+        "model_family": "claude-sonnet-5",
+        "evidence": [
+          "docs/superpowers/plans/2026-08-19-qwen-inference-pipeline.md:637 labels the 30 source specifications Claude-generated",
+          "miner/generate.py:1688-1689 routes legacy specification generation to llm.call(..., model='sonnet')",
+          "miner/llm.py:184-206 defines the Claude Code model alias and command contract",
+          "docs/superpowers/specs/2026-08-17-mutant-generation-design.md:38-48,70-74 records the disabled-tool Claude run and frozen claude-sonnet-5 round-one panel",
+          "docs/miner/2026-08-18-oracle-strength-results.md:157-165 verifies all 30 source specification records and their leakage exclusions"
+        ],
+        "assumption": "The per-row source JSON files do not contain runtime model metadata. This is an auditable repository attribution to the frozen Claude/Sonnet generation contract; the exact per-request service build and runtime trace are unavailable."
+      }
+    },
+    {
+      "row_index": 4,
+      "sha": "2241983a84a508e1e88411399ef7a6113b5c65bc",
+      "spec": "When generating a JSON schema for a RootModel subclass that has no class docstring (or whose docstring isn't used to populate the schema's \"description\"), and the model's schema doesn't already have a \"description\" set some other way, check whether the model's root field was defined with a description (e.g. via Field(description=...)). If the root field has a description and the schema still lacks one, set the schema's \"description\" to that root field's description. This gives RootModel-based schemas a meaningful description derived from the root field when the class itself doesn't supply one via its docstring, instead of leaving the schema without a description. Behaviour for non-RootModel classes, and for RootModel classes that already get a description from their docstring or an existing 'description' key, remains unchanged.",
+      "unclear": false,
+      "leaked": false,
+      "symbols_leaked": [],
+      "eligible": true,
+      "eligibility_reason": "loader-eligible: nonempty spec, unclear=false, leaked=false, and symbols_leaked is empty",
+      "alternate_callable": true,
+      "alternate_eligibility_reason": "callable: loader-eligible and existing alternate gate has exactly one code path",
+      "alternate_call_count": 2,
+      "code_path_count": 1,
+      "failure": null,
+      "validation_reason": null,
+      "source_file_path": "miner/out/specs/2241983a84a5.json",
+      "source_file_basename": "2241983a84a5.json",
+      "source_file_sha256": "d1fe1b7c51ba1d314a90107d59029168088965d9eea76f87ff1ffcecbfe4b5cb",
+      "source_model_provenance": {
+        "provider": "claude",
+        "model": "sonnet",
+        "model_family": "claude-sonnet-5",
+        "evidence": [
+          "docs/superpowers/plans/2026-08-19-qwen-inference-pipeline.md:637 labels the 30 source specifications Claude-generated",
+          "miner/generate.py:1688-1689 routes legacy specification generation to llm.call(..., model='sonnet')",
+          "miner/llm.py:184-206 defines the Claude Code model alias and command contract",
+          "docs/superpowers/specs/2026-08-17-mutant-generation-design.md:38-48,70-74 records the disabled-tool Claude run and frozen claude-sonnet-5 round-one panel",
+          "docs/miner/2026-08-18-oracle-strength-results.md:157-165 verifies all 30 source specification records and their leakage exclusions"
+        ],
+        "assumption": "The per-row source JSON files do not contain runtime model metadata. This is an auditable repository attribution to the frozen Claude/Sonnet generation contract; the exact per-request service build and runtime trace are unavailable."
+      }
+    },
+    {
+      "row_index": 5,
+      "sha": "0061aabcfd6a521d9801282af88e5b2f146b2780",
+      "spec": "When a field uses a `Predicate` or `Not` annotated-type constraint (e.g. `Annotated[int, Predicate(some_func)]`), validating a value that passes the predicate check (i.e. does not raise the corresponding validation error) must result in the field's value being the original validated value, unchanged. Previously, when the predicate check passed, the validated value was silently replaced with `None` instead of being preserved. After the fix, successfully validated values that satisfy the predicate must be returned as-is (not replaced by `None`), so that models using `Predicate`/`Not` constraints retain the correct field value after validation, while validation failures still raise the appropriate `predicate_failed` or `not_operation_failed` error as before.",
+      "unclear": false,
+      "leaked": false,
+      "symbols_leaked": [],
+      "eligible": true,
+      "eligibility_reason": "loader-eligible: nonempty spec, unclear=false, leaked=false, and symbols_leaked is empty",
+      "alternate_callable": true,
+      "alternate_eligibility_reason": "callable: loader-eligible and existing alternate gate has exactly one code path",
+      "alternate_call_count": 2,
+      "code_path_count": 1,
+      "failure": null,
+      "validation_reason": null,
+      "source_file_path": "miner/out/specs/0061aabcfd6a.json",
+      "source_file_basename": "0061aabcfd6a.json",
+      "source_file_sha256": "fe88d1abfa8b3db029ae49e7806039339a91ce91c508a741849492bacc5c6e61",
+      "source_model_provenance": {
+        "provider": "claude",
+        "model": "sonnet",
+        "model_family": "claude-sonnet-5",
+        "evidence": [
+          "docs/superpowers/plans/2026-08-19-qwen-inference-pipeline.md:637 labels the 30 source specifications Claude-generated",
+          "miner/generate.py:1688-1689 routes legacy specification generation to llm.call(..., model='sonnet')",
+          "miner/llm.py:184-206 defines the Claude Code model alias and command contract",
+          "docs/superpowers/specs/2026-08-17-mutant-generation-design.md:38-48,70-74 records the disabled-tool Claude run and frozen claude-sonnet-5 round-one panel",
+          "docs/miner/2026-08-18-oracle-strength-results.md:157-165 verifies all 30 source specification records and their leakage exclusions"
+        ],
+        "assumption": "The per-row source JSON files do not contain runtime model metadata. This is an auditable repository attribution to the frozen Claude/Sonnet generation contract; the exact per-request service build and runtime trace are unavailable."
+      }
+    },
+    {
+      "row_index": 6,
+      "sha": "050972eb42e0d42fa5a7cf0da8cd480506e2af3e",
+      "spec": "When a model field holds an IP address, IP network, or IP interface value (e.g. IPv4Address, IPv6Address, IPv4Network, IPv6Network, IPv4Interface, IPv6Interface), calling the model's serialization method with mode='python' must return the original IP object itself (unchanged, not converted to a string), while serializing with mode='json' (or dumping to a JSON string) must continue to convert the value to its string representation. Previously, serializing with mode='python' also incorrectly converted these IP values to strings; after this change, `model.model_dump(mode='python')` returns the actual IP object for such fields, whereas `model.model_dump(mode='json')` and `model.model_dump_json()` still return the string form. Validation behavior (accepting IP objects or strings as input, and raising an error when the value is not an instance of the expected IP type or a string during serialization) remains unchanged.",
+      "unclear": false,
+      "leaked": true,
+      "symbols_leaked": [
+        "serialization"
+      ],
+      "eligible": false,
+      "eligibility_reason": "ineligible: spec is leaked",
+      "alternate_callable": false,
+      "alternate_eligibility_reason": "ineligible: spec is leaked",
+      "alternate_call_count": 0,
+      "code_path_count": 2,
+      "failure": null,
+      "validation_reason": null,
+      "source_file_path": "miner/out/specs/050972eb42e0.json",
+      "source_file_basename": "050972eb42e0.json",
+      "source_file_sha256": "f7ceed25a9906b8cc09c238c4de62e2a80ad38218af944a0b4a3b2ddc72ccb87",
+      "source_model_provenance": {
+        "provider": "claude",
+        "model": "sonnet",
+        "model_family": "claude-sonnet-5",
+        "evidence": [
+          "docs/superpowers/plans/2026-08-19-qwen-inference-pipeline.md:637 labels the 30 source specifications Claude-generated",
+          "miner/generate.py:1688-1689 routes legacy specification generation to llm.call(..., model='sonnet')",
+          "miner/llm.py:184-206 defines the Claude Code model alias and command contract",
+          "docs/superpowers/specs/2026-08-17-mutant-generation-design.md:38-48,70-74 records the disabled-tool Claude run and frozen claude-sonnet-5 round-one panel",
+          "docs/miner/2026-08-18-oracle-strength-results.md:157-165 verifies all 30 source specification records and their leakage exclusions"
+        ],
+        "assumption": "The per-row source JSON files do not contain runtime model metadata. This is an auditable repository attribution to the frozen Claude/Sonnet generation contract; the exact per-request service build and runtime trace are unavailable."
+      }
+    },
+    {
+      "row_index": 7,
+      "sha": "1c698d7a6e3159070884bb8ba1a14ef7476e8194",
+      "spec": "When building a schema, the internal core schema is no longer validated against pydantic-core's schema validator by default. This validation step should only run when an environment variable named PYDANTIC_VALIDATE_CORE_SCHEMAS is set to a truthy value; if that variable is unset, empty, or otherwise falsy, the schema is returned unmodified without being validated. Previously, this internal validation ran by default and could only be skipped by setting a different environment variable (PYDANTIC_SKIP_VALIDATING_CORE_SCHEMAS) to opt out; that opt-out variable and its behavior should be removed. The net observable effect is that any errors or warnings previously raised by this internal schema validation step will no longer appear unless the new opt-in environment variable is explicitly set.",
+      "unclear": false,
+      "leaked": false,
+      "symbols_leaked": [],
+      "eligible": true,
+      "eligibility_reason": "loader-eligible: nonempty spec, unclear=false, leaked=false, and symbols_leaked is empty",
+      "alternate_callable": true,
+      "alternate_eligibility_reason": "callable: loader-eligible and existing alternate gate has exactly one code path",
+      "alternate_call_count": 2,
+      "code_path_count": 1,
+      "failure": null,
+      "validation_reason": null,
+      "source_file_path": "miner/out/specs/1c698d7a6e31.json",
+      "source_file_basename": "1c698d7a6e31.json",
+      "source_file_sha256": "312ed8389ce303764d58cd30e168ce147fd789d3f0daf47d63364357535e950d",
+      "source_model_provenance": {
+        "provider": "claude",
+        "model": "sonnet",
+        "model_family": "claude-sonnet-5",
+        "evidence": [
+          "docs/superpowers/plans/2026-08-19-qwen-inference-pipeline.md:637 labels the 30 source specifications Claude-generated",
+          "miner/generate.py:1688-1689 routes legacy specification generation to llm.call(..., model='sonnet')",
+          "miner/llm.py:184-206 defines the Claude Code model alias and command contract",
+          "docs/superpowers/specs/2026-08-17-mutant-generation-design.md:38-48,70-74 records the disabled-tool Claude run and frozen claude-sonnet-5 round-one panel",
+          "docs/miner/2026-08-18-oracle-strength-results.md:157-165 verifies all 30 source specification records and their leakage exclusions"
+        ],
+        "assumption": "The per-row source JSON files do not contain runtime model metadata. This is an auditable repository attribution to the frozen Claude/Sonnet generation contract; the exact per-request service build and runtime trace are unavailable."
+      }
+    },
+    {
+      "row_index": 8,
+      "sha": "0d33ece12cd7c03af997c2ecde6dd7718d1bd044",
+      "spec": "When the library decides whether a given class should be treated as a plain, unmodified standard-library dataclass (as opposed to a class that has already been processed/validated by this library), the decision must be based only on whether that exact class itself was directly decorated with the standard library's dataclass decorator (i.e. it defines its own set of dataclass fields) and does not already carry validation behavior inherited from a base class. The decision must no longer be based on comparing the set of dataclass field names against the set of type annotations declared on the class.\n\nConcretely, fix the following misclassification: a class that merely inherits from a dataclass but is not itself decorated with the dataclass decorator, and declares no new annotated attributes of its own, was previously (incorrectly) classified as a 'plain standard-library dataclass' eligible to be wrapped by this library's dataclass processing (creating a new validating subclass and discarding its auto-generated docstring). After the fix, such a class must NOT be classified as a plain standard-library dataclass, since it was never itself decorated by the standard dataclass decorator; it should be handled the same way as any other non-dataclass class.\n\nThis corrected classification must be applied consistently in two places:\n1. When wrapping a class with this library's dataclass decorator: only classes that are themselves directly standard-library-decorated dataclasses should have their existing docstring discarded (since such a docstring is normally just the auto-generated constructor signature) before being subclassed into a validating dataclass. Classes that only inherit dataclass status without being decorated themselves must keep their own docstring handling unaffected by this path.\n2. When generating a JSON Schema description for a dataclass: the schema generator should omit using the class's `__doc__` as the description only when the class is itself a directly standard-library-decorated dataclass (for the same signature-docstring reason); otherwise it should fall back to using the class's actual docstring as the description, including for classes that merely inherit dataclass status without being decorated themselves.\n\nIn both cases, a class that already has this library's validator attached (directly or inherited from a base class) must never be classified as a plain standard-library dataclass, regardless of its own field/annotation contents.",
+      "unclear": false,
+      "leaked": false,
+      "symbols_leaked": [],
+      "eligible": true,
+      "eligibility_reason": "loader-eligible: nonempty spec, unclear=false, leaked=false, and symbols_leaked is empty",
+      "alternate_callable": false,
+      "alternate_eligibility_reason": "not callable: source spec is loader-eligible, but existing alternate gate rejects multi-file capsules",
+      "alternate_call_count": 0,
+      "code_path_count": 3,
+      "failure": null,
+      "validation_reason": null,
+      "source_file_path": "miner/out/specs/0d33ece12cd7.json",
+      "source_file_basename": "0d33ece12cd7.json",
+      "source_file_sha256": "59187044a40ae5482fa42b82fb05e8ad7cdf2298905194f4a8a5f59c3faf3711",
+      "source_model_provenance": {
+        "provider": "claude",
+        "model": "sonnet",
+        "model_family": "claude-sonnet-5",
+        "evidence": [
+          "docs/superpowers/plans/2026-08-19-qwen-inference-pipeline.md:637 labels the 30 source specifications Claude-generated",
+          "miner/generate.py:1688-1689 routes legacy specification generation to llm.call(..., model='sonnet')",
+          "miner/llm.py:184-206 defines the Claude Code model alias and command contract",
+          "docs/superpowers/specs/2026-08-17-mutant-generation-design.md:38-48,70-74 records the disabled-tool Claude run and frozen claude-sonnet-5 round-one panel",
+          "docs/miner/2026-08-18-oracle-strength-results.md:157-165 verifies all 30 source specification records and their leakage exclusions"
+        ],
+        "assumption": "The per-row source JSON files do not contain runtime model metadata. This is an auditable repository attribution to the frozen Claude/Sonnet generation contract; the exact per-request service build and runtime trace are unavailable."
+      }
+    },
+    {
+      "row_index": 9,
+      "sha": "9c5eb6e59e3fe3b4f553929c62cd9f578cefc4de",
+      "spec": "When getting an attribute from a model instance that has extra fields enabled and currently holds at least one extra value, if the requested attribute name is not one of the stored extra value keys, the lookup must no longer immediately fail with a generic 'object has no attribute' error. Instead it must behave the same as when no extra values are stored at all: check whether the class defines that attribute (for example a property or method) and use its value/behavior. If the class exposes such an attribute, its normal result (or, if it raises an AttributeError internally, that specific error and message) must be returned/propagated as-is, rather than being replaced by the model's own generic 'no attribute' error. The generic 'no attribute' error should only be raised when the class does not define the attribute either.",
+      "unclear": false,
+      "leaked": false,
+      "symbols_leaked": [],
+      "eligible": true,
+      "eligibility_reason": "loader-eligible: nonempty spec, unclear=false, leaked=false, and symbols_leaked is empty",
+      "alternate_callable": true,
+      "alternate_eligibility_reason": "callable: loader-eligible and existing alternate gate has exactly one code path",
+      "alternate_call_count": 2,
+      "code_path_count": 1,
+      "failure": null,
+      "validation_reason": null,
+      "source_file_path": "miner/out/specs/9c5eb6e59e3f.json",
+      "source_file_basename": "9c5eb6e59e3f.json",
+      "source_file_sha256": "76231576af3f7e97d6e08ec964a7575afe891cec796a976f55b8a9d5e62514f9",
+      "source_model_provenance": {
+        "provider": "claude",
+        "model": "sonnet",
+        "model_family": "claude-sonnet-5",
+        "evidence": [
+          "docs/superpowers/plans/2026-08-19-qwen-inference-pipeline.md:637 labels the 30 source specifications Claude-generated",
+          "miner/generate.py:1688-1689 routes legacy specification generation to llm.call(..., model='sonnet')",
+          "miner/llm.py:184-206 defines the Claude Code model alias and command contract",
+          "docs/superpowers/specs/2026-08-17-mutant-generation-design.md:38-48,70-74 records the disabled-tool Claude run and frozen claude-sonnet-5 round-one panel",
+          "docs/miner/2026-08-18-oracle-strength-results.md:157-165 verifies all 30 source specification records and their leakage exclusions"
+        ],
+        "assumption": "The per-row source JSON files do not contain runtime model metadata. This is an auditable repository attribution to the frozen Claude/Sonnet generation contract; the exact per-request service build and runtime trace are unavailable."
+      }
+    },
+    {
+      "row_index": 10,
+      "sha": "05b973b30671795c19ee30ad90617186340b1ab8",
+      "spec": "When calling the JSON-dumping method on a TypeAdapter instance with the `ensure_ascii` parameter set to `True`, the returned JSON bytes must have all non-ASCII characters escaped (e.g., using \\uXXXX sequences), matching the documented behavior of that parameter. Previously, setting `ensure_ascii=True` had no effect: non-ASCII characters were always output as-is regardless of the value passed for `ensure_ascii`. After this fix, passing `ensure_ascii=True` actually causes non-ASCII characters in the serialized output to be escaped, while `ensure_ascii=False` (the default) continues to output them unescaped as before.",
+      "unclear": false,
+      "leaked": true,
+      "symbols_leaked": [
+        "ensure_ascii"
+      ],
+      "eligible": false,
+      "eligibility_reason": "ineligible: spec is leaked",
+      "alternate_callable": false,
+      "alternate_eligibility_reason": "ineligible: spec is leaked",
+      "alternate_call_count": 0,
+      "code_path_count": 1,
+      "failure": null,
+      "validation_reason": null,
+      "source_file_path": "miner/out/specs/05b973b30671.json",
+      "source_file_basename": "05b973b30671.json",
+      "source_file_sha256": "836fc0860860ad3df272ceeab7d4059d55a1e6b269c14114c4d10799eb535eb6",
+      "source_model_provenance": {
+        "provider": "claude",
+        "model": "sonnet",
+        "model_family": "claude-sonnet-5",
+        "evidence": [
+          "docs/superpowers/plans/2026-08-19-qwen-inference-pipeline.md:637 labels the 30 source specifications Claude-generated",
+          "miner/generate.py:1688-1689 routes legacy specification generation to llm.call(..., model='sonnet')",
+          "miner/llm.py:184-206 defines the Claude Code model alias and command contract",
+          "docs/superpowers/specs/2026-08-17-mutant-generation-design.md:38-48,70-74 records the disabled-tool Claude run and frozen claude-sonnet-5 round-one panel",
+          "docs/miner/2026-08-18-oracle-strength-results.md:157-165 verifies all 30 source specification records and their leakage exclusions"
+        ],
+        "assumption": "The per-row source JSON files do not contain runtime model metadata. This is an auditable repository attribution to the frozen Claude/Sonnet generation contract; the exact per-request service build and runtime trace are unavailable."
+      }
+    },
+    {
+      "row_index": 11,
+      "sha": "0b7b855b5ef468c2d0f7928df7fe37f732ff18e7",
+      "spec": "For a model configured to allow extra (undeclared) fields, when an attribute whose name is not a declared field and does not already exist on the instance is set via normal attribute assignment (e.g. `instance.some_extra_name = value`) after the model has been constructed, that attribute name must now be recorded as one of the model's 'set' fields, in addition to being stored as an extra field value. Previously, assigning such a new extra attribute after initialization stored the value but did not mark the field name as set, so it would be missing from whatever mechanism reports which fields have been explicitly set on the instance (e.g. it would not appear in the set of field names considered 'set', and could be excluded from output when only explicitly-set fields are included, such as with an 'exclude unset' style serialization option). After this change, such dynamically-added extra attributes are treated as set, consistent with how declared fields are marked as set when assigned.",
+      "unclear": false,
+      "leaked": false,
+      "symbols_leaked": [],
+      "eligible": true,
+      "eligibility_reason": "loader-eligible: nonempty spec, unclear=false, leaked=false, and symbols_leaked is empty",
+      "alternate_callable": true,
+      "alternate_eligibility_reason": "callable: loader-eligible and existing alternate gate has exactly one code path",
+      "alternate_call_count": 2,
+      "code_path_count": 1,
+      "failure": null,
+      "validation_reason": null,
+      "source_file_path": "miner/out/specs/0b7b855b5ef4.json",
+      "source_file_basename": "0b7b855b5ef4.json",
+      "source_file_sha256": "5e3f4b1a7228103ff0775f5c181e902967474604a5f8a4c774f32e7bcda81190",
+      "source_model_provenance": {
+        "provider": "claude",
+        "model": "sonnet",
+        "model_family": "claude-sonnet-5",
+        "evidence": [
+          "docs/superpowers/plans/2026-08-19-qwen-inference-pipeline.md:637 labels the 30 source specifications Claude-generated",
+          "miner/generate.py:1688-1689 routes legacy specification generation to llm.call(..., model='sonnet')",
+          "miner/llm.py:184-206 defines the Claude Code model alias and command contract",
+          "docs/superpowers/specs/2026-08-17-mutant-generation-design.md:38-48,70-74 records the disabled-tool Claude run and frozen claude-sonnet-5 round-one panel",
+          "docs/miner/2026-08-18-oracle-strength-results.md:157-165 verifies all 30 source specification records and their leakage exclusions"
+        ],
+        "assumption": "The per-row source JSON files do not contain runtime model metadata. This is an auditable repository attribution to the frozen Claude/Sonnet generation contract; the exact per-request service build and runtime trace are unavailable."
+      }
+    },
+    {
+      "row_index": 12,
+      "sha": "b1bf19445d8ac144a7a0e82674d2d87eebab6c18",
+      "spec": "When comparing two model instances for equality with `==`, two changes apply:\n\n1. The type comparison for the models' effective classes (accounting for generic origin types) must use identity comparison rather than equality comparison. In practice this means two model classes/origins are only considered the same type if they are the exact same object; classes that merely compare equal but are different objects are treated as different types.\n\n2. When comparing the 'extra' fields captured on each model (the fields not explicitly declared, collected when a model allows extra attributes), a model instance whose extra-fields value is `None` (i.e., extra field collection is empty/unset) must be treated as equivalent to a model instance whose extra-fields value is an empty dictionary `{}`. In other words, if one model has no extra fields at all (`None`) and another model has an empty extra-fields dictionary, they should be considered equal on this criterion rather than unequal. Any non-empty extra-fields dictionaries must still be compared for equality as before.\n\nThe overall equality result for models should reflect these two adjustments, while all other equality logic (private attributes comparison, per-field comparison, etc.) remains unchanged.",
+      "unclear": false,
+      "leaked": false,
+      "symbols_leaked": [],
+      "eligible": true,
+      "eligibility_reason": "loader-eligible: nonempty spec, unclear=false, leaked=false, and symbols_leaked is empty",
+      "alternate_callable": true,
+      "alternate_eligibility_reason": "callable: loader-eligible and existing alternate gate has exactly one code path",
+      "alternate_call_count": 2,
+      "code_path_count": 1,
+      "failure": null,
+      "validation_reason": null,
+      "source_file_path": "miner/out/specs/b1bf19445d8a.json",
+      "source_file_basename": "b1bf19445d8a.json",
+      "source_file_sha256": "8668035cb9c4fbfee7bb691acf5c0104777b6494e750248d61b7e9ef4d3e27fc",
+      "source_model_provenance": {
+        "provider": "claude",
+        "model": "sonnet",
+        "model_family": "claude-sonnet-5",
+        "evidence": [
+          "docs/superpowers/plans/2026-08-19-qwen-inference-pipeline.md:637 labels the 30 source specifications Claude-generated",
+          "miner/generate.py:1688-1689 routes legacy specification generation to llm.call(..., model='sonnet')",
+          "miner/llm.py:184-206 defines the Claude Code model alias and command contract",
+          "docs/superpowers/specs/2026-08-17-mutant-generation-design.md:38-48,70-74 records the disabled-tool Claude run and frozen claude-sonnet-5 round-one panel",
+          "docs/miner/2026-08-18-oracle-strength-results.md:157-165 verifies all 30 source specification records and their leakage exclusions"
+        ],
+        "assumption": "The per-row source JSON files do not contain runtime model metadata. This is an auditable repository attribution to the frozen Claude/Sonnet generation contract; the exact per-request service build and runtime trace are unavailable."
+      }
+    },
+    {
+      "row_index": 13,
+      "sha": "05bc5da8b40540eee8491ec5e81622b36f7db12f",
+      "spec": "When retrieving annotations for a class (a type object) on Python versions before 3.14, only annotations defined directly on that class itself should be returned, not annotations inherited from a parent/base class. Currently, when a class does not define its own `__annotations__` (i.e., it has none of its own annotated attributes), looking up its annotations incorrectly returns the annotations belonging to one of its base classes instead of an empty result. The fix must ensure that for class objects, annotation lookup checks only the class's own attribute dictionary, and returns an empty mapping when the class itself defines no annotations, even if a base class does. This behavior does not need to change for non-class objects (e.g., modules or functions), which should continue to have their annotations retrieved as before.",
+      "unclear": false,
+      "leaked": false,
+      "symbols_leaked": [],
+      "eligible": true,
+      "eligibility_reason": "loader-eligible: nonempty spec, unclear=false, leaked=false, and symbols_leaked is empty",
+      "alternate_callable": true,
+      "alternate_eligibility_reason": "callable: loader-eligible and existing alternate gate has exactly one code path",
+      "alternate_call_count": 2,
+      "code_path_count": 1,
+      "failure": null,
+      "validation_reason": null,
+      "source_file_path": "miner/out/specs/05bc5da8b405.json",
+      "source_file_basename": "05bc5da8b405.json",
+      "source_file_sha256": "245541f5b55a089e593d32b72ecfc6a0aab74ccb999f697eb96cc92c5551f1be",
+      "source_model_provenance": {
+        "provider": "claude",
+        "model": "sonnet",
+        "model_family": "claude-sonnet-5",
+        "evidence": [
+          "docs/superpowers/plans/2026-08-19-qwen-inference-pipeline.md:637 labels the 30 source specifications Claude-generated",
+          "miner/generate.py:1688-1689 routes legacy specification generation to llm.call(..., model='sonnet')",
+          "miner/llm.py:184-206 defines the Claude Code model alias and command contract",
+          "docs/superpowers/specs/2026-08-17-mutant-generation-design.md:38-48,70-74 records the disabled-tool Claude run and frozen claude-sonnet-5 round-one panel",
+          "docs/miner/2026-08-18-oracle-strength-results.md:157-165 verifies all 30 source specification records and their leakage exclusions"
+        ],
+        "assumption": "The per-row source JSON files do not contain runtime model metadata. This is an auditable repository attribution to the frozen Claude/Sonnet generation contract; the exact per-request service build and runtime trace are unavailable."
+      }
+    },
+    {
+      "row_index": 14,
+      "sha": "38bc2da1a68a71c9f36c61c000bb95ebc77764ef",
+      "spec": null,
+      "unclear": null,
+      "leaked": false,
+      "symbols_leaked": [],
+      "eligible": false,
+      "eligibility_reason": "ineligible: spec is missing or blank; preserved failed/empty source outcome",
+      "alternate_callable": false,
+      "alternate_eligibility_reason": "ineligible: spec is missing or blank; preserved failed/empty source outcome",
+      "alternate_call_count": 0,
+      "code_path_count": 2,
+      "failure": "apparatus",
+      "validation_reason": "unparseable",
+      "source_file_path": "miner/out/specs/38bc2da1a68a.json",
+      "source_file_basename": "38bc2da1a68a.json",
+      "source_file_sha256": "5f044d4f9a821f476dd3d853bb4dbddff50d6b0543f337243904ccd25ab1a360",
+      "source_model_provenance": {
+        "provider": "claude",
+        "model": "sonnet",
+        "model_family": "claude-sonnet-5",
+        "evidence": [
+          "docs/superpowers/plans/2026-08-19-qwen-inference-pipeline.md:637 labels the 30 source specifications Claude-generated",
+          "miner/generate.py:1688-1689 routes legacy specification generation to llm.call(..., model='sonnet')",
+          "miner/llm.py:184-206 defines the Claude Code model alias and command contract",
+          "docs/superpowers/specs/2026-08-17-mutant-generation-design.md:38-48,70-74 records the disabled-tool Claude run and frozen claude-sonnet-5 round-one panel",
+          "docs/miner/2026-08-18-oracle-strength-results.md:157-165 verifies all 30 source specification records and their leakage exclusions"
+        ],
+        "assumption": "The per-row source JSON files do not contain runtime model metadata. This is an auditable repository attribution to the frozen Claude/Sonnet generation contract; the exact per-request service build and runtime trace are unavailable."
+      }
+    },
+    {
+      "row_index": 15,
+      "sha": "8ff235ae86344b4963444466785d97a3e6cb8108",
+      "spec": "When validating a value for a `SecretStr` (or `SecretBytes`) field using JSON input (e.g. `model_validate_json`, or validating data parsed from JSON), the validation must succeed for a plain string (or bytes-like) input just as it did before v2.4, converting it into the appropriate secret-wrapped value. Previously, providing such a plain string/bytes value via JSON validation raised a validation error (e.g. an 'instance of SecretStr expected' or similar type error) because JSON input was being checked against the same strict union of 'already an instance of the secret type' or 'constructible from the inner type' as Python object input, but JSON never produces actual `SecretStr`/`SecretBytes` instances, only raw strings/bytes, so the instance-check branch could never match and the constructor branch was being evaluated in a stricter mode than needed. After the fix, when the input comes from JSON, a raw string (for `SecretStr`) or raw string/bytes (for `SecretBytes`) must be accepted directly and converted into the secret type without requiring it to already be an instance of the secret class. Validation behavior for non-JSON (Python object) input is unchanged: it should still accept either an existing instance of the secret type or a value convertible to the inner type, with the same error message/type ('string_type' or 'bytes_type') as before when neither applies. Serialization behavior, JSON schema generation, and the `write-only`/`password` format markers remain unchanged.",
+      "unclear": false,
+      "leaked": true,
+      "symbols_leaked": [
+        "strict"
+      ],
+      "eligible": false,
+      "eligibility_reason": "ineligible: spec is leaked",
+      "alternate_callable": false,
+      "alternate_eligibility_reason": "ineligible: spec is leaked",
+      "alternate_call_count": 0,
+      "code_path_count": 1,
+      "failure": null,
+      "validation_reason": null,
+      "source_file_path": "miner/out/specs/8ff235ae8634.json",
+      "source_file_basename": "8ff235ae8634.json",
+      "source_file_sha256": "b39bb71163b199fe6d7e01d2a4ebb04df39f498743132eccb95c736191cb8824",
+      "source_model_provenance": {
+        "provider": "claude",
+        "model": "sonnet",
+        "model_family": "claude-sonnet-5",
+        "evidence": [
+          "docs/superpowers/plans/2026-08-19-qwen-inference-pipeline.md:637 labels the 30 source specifications Claude-generated",
+          "miner/generate.py:1688-1689 routes legacy specification generation to llm.call(..., model='sonnet')",
+          "miner/llm.py:184-206 defines the Claude Code model alias and command contract",
+          "docs/superpowers/specs/2026-08-17-mutant-generation-design.md:38-48,70-74 records the disabled-tool Claude run and frozen claude-sonnet-5 round-one panel",
+          "docs/miner/2026-08-18-oracle-strength-results.md:157-165 verifies all 30 source specification records and their leakage exclusions"
+        ],
+        "assumption": "The per-row source JSON files do not contain runtime model metadata. This is an auditable repository attribution to the frozen Claude/Sonnet generation contract; the exact per-request service build and runtime trace are unavailable."
+      }
+    },
+    {
+      "row_index": 16,
+      "sha": "57922bac42e3b485d858fc6cb80361057b3ec6d9",
+      "spec": "When defining a Pydantic model class whose namespace dictionary does not contain a `__qualname__` key (for example, a model class created dynamically via `type()` or via `create_model`/metaclass-based construction without a `__qualname__` entry in the namespace), the model creation process must not raise a `KeyError` when it encounters a class-typed attribute (e.g., a nested class) in the model's namespace. Previously, when processing each attribute in the namespace to determine whether it is a nested type defined within the class body (and therefore should be skipped rather than treated as a field or raise a 'non-annotated attribute' error), the code assumed `namespace['__qualname__']` always exists and would fail with a `KeyError` if it was missing. The corrected behaviour is: only attempt the qualname-based check (comparing the attribute's `__qualname__` against the namespace's `__qualname__` to identify nested types) when `__qualname__` is actually present in the namespace; if it is absent, treat the attribute as not matching this 'nested type' case and fall through to the subsequent checks (e.g., ignored types, private attributes, field annotation checks) instead of erroring out.",
+      "unclear": false,
+      "leaked": false,
+      "symbols_leaked": [],
+      "eligible": true,
+      "eligibility_reason": "loader-eligible: nonempty spec, unclear=false, leaked=false, and symbols_leaked is empty",
+      "alternate_callable": true,
+      "alternate_eligibility_reason": "callable: loader-eligible and existing alternate gate has exactly one code path",
+      "alternate_call_count": 2,
+      "code_path_count": 1,
+      "failure": null,
+      "validation_reason": null,
+      "source_file_path": "miner/out/specs/57922bac42e3.json",
+      "source_file_basename": "57922bac42e3.json",
+      "source_file_sha256": "434115b9516e96b2ee1e66f051956d7bb21b78af1ed859b7933aeba6e0ee8e4f",
+      "source_model_provenance": {
+        "provider": "claude",
+        "model": "sonnet",
+        "model_family": "claude-sonnet-5",
+        "evidence": [
+          "docs/superpowers/plans/2026-08-19-qwen-inference-pipeline.md:637 labels the 30 source specifications Claude-generated",
+          "miner/generate.py:1688-1689 routes legacy specification generation to llm.call(..., model='sonnet')",
+          "miner/llm.py:184-206 defines the Claude Code model alias and command contract",
+          "docs/superpowers/specs/2026-08-17-mutant-generation-design.md:38-48,70-74 records the disabled-tool Claude run and frozen claude-sonnet-5 round-one panel",
+          "docs/miner/2026-08-18-oracle-strength-results.md:157-165 verifies all 30 source specification records and their leakage exclusions"
+        ],
+        "assumption": "The per-row source JSON files do not contain runtime model metadata. This is an auditable repository attribution to the frozen Claude/Sonnet generation contract; the exact per-request service build and runtime trace are unavailable."
+      }
+    },
+    {
+      "row_index": 17,
+      "sha": "131cfa73aa6ea1c9a6b973fd01f94d29b832475b",
+      "spec": "When generating a JSON schema for a field typed as ImportString, the generated schema entry must represent it as a plain string type (i.e., the same JSON schema that would be produced for a `str` field), rather than failing to generate a schema or producing an incompatible/incorrect schema representation. This allows models containing ImportString fields to have `.model_json_schema()` (or equivalent schema generation) called on them successfully, with the ImportString field appearing in the output as a string-typed property.",
+      "unclear": false,
+      "leaked": false,
+      "symbols_leaked": [],
+      "eligible": true,
+      "eligibility_reason": "loader-eligible: nonempty spec, unclear=false, leaked=false, and symbols_leaked is empty",
+      "alternate_callable": true,
+      "alternate_eligibility_reason": "callable: loader-eligible and existing alternate gate has exactly one code path",
+      "alternate_call_count": 2,
+      "code_path_count": 1,
+      "failure": null,
+      "validation_reason": null,
+      "source_file_path": "miner/out/specs/131cfa73aa6e.json",
+      "source_file_basename": "131cfa73aa6e.json",
+      "source_file_sha256": "6dd921684b15b47790f62e97531c4d3b389ecbf3441134ba8299da623ea986f6",
+      "source_model_provenance": {
+        "provider": "claude",
+        "model": "sonnet",
+        "model_family": "claude-sonnet-5",
+        "evidence": [
+          "docs/superpowers/plans/2026-08-19-qwen-inference-pipeline.md:637 labels the 30 source specifications Claude-generated",
+          "miner/generate.py:1688-1689 routes legacy specification generation to llm.call(..., model='sonnet')",
+          "miner/llm.py:184-206 defines the Claude Code model alias and command contract",
+          "docs/superpowers/specs/2026-08-17-mutant-generation-design.md:38-48,70-74 records the disabled-tool Claude run and frozen claude-sonnet-5 round-one panel",
+          "docs/miner/2026-08-18-oracle-strength-results.md:157-165 verifies all 30 source specification records and their leakage exclusions"
+        ],
+        "assumption": "The per-row source JSON files do not contain runtime model metadata. This is an auditable repository attribution to the frozen Claude/Sonnet generation contract; the exact per-request service build and runtime trace are unavailable."
+      }
+    },
+    {
+      "row_index": 18,
+      "sha": "2f4723f64b8e034fcc9c35eb756c8b4c724e3408",
+      "spec": "When generating a JSON schema, any content nested under a schema key named `examples` must not be treated as part of the schema's reference/definition structure. Specifically, if an `examples` value (or anything nested inside it) contains a `$ref` key or any dict/list structure that would otherwise be scanned for `$ref` entries, that content must be left untouched: it should not be counted as a reference to a schema definition, must not trigger lookup of a corresponding definition, must not raise an error if the `$ref` value does not correspond to a known definition or a valid http(s) URL, and must not be included in the set of collected references used to determine which definitions are actually used/inlined in the final schema. In other words, arbitrary dict/list content (including strings that look like `$ref` pointers) placed under an `examples` key should be passed through in the output schema exactly as provided, without validation, resolution, or reference-tracking being applied to it. All other keys in the schema should continue to have their `$ref` values processed and validated as before.",
+      "unclear": false,
+      "leaked": false,
+      "symbols_leaked": [],
+      "eligible": true,
+      "eligibility_reason": "loader-eligible: nonempty spec, unclear=false, leaked=false, and symbols_leaked is empty",
+      "alternate_callable": true,
+      "alternate_eligibility_reason": "callable: loader-eligible and existing alternate gate has exactly one code path",
+      "alternate_call_count": 2,
+      "code_path_count": 1,
+      "failure": null,
+      "validation_reason": null,
+      "source_file_path": "miner/out/specs/2f4723f64b8e.json",
+      "source_file_basename": "2f4723f64b8e.json",
+      "source_file_sha256": "9ffdcec2e02c4407b86c0e0f592941b62a3d16a7c6b27c9c11a376e121687063",
+      "source_model_provenance": {
+        "provider": "claude",
+        "model": "sonnet",
+        "model_family": "claude-sonnet-5",
+        "evidence": [
+          "docs/superpowers/plans/2026-08-19-qwen-inference-pipeline.md:637 labels the 30 source specifications Claude-generated",
+          "miner/generate.py:1688-1689 routes legacy specification generation to llm.call(..., model='sonnet')",
+          "miner/llm.py:184-206 defines the Claude Code model alias and command contract",
+          "docs/superpowers/specs/2026-08-17-mutant-generation-design.md:38-48,70-74 records the disabled-tool Claude run and frozen claude-sonnet-5 round-one panel",
+          "docs/miner/2026-08-18-oracle-strength-results.md:157-165 verifies all 30 source specification records and their leakage exclusions"
+        ],
+        "assumption": "The per-row source JSON files do not contain runtime model metadata. This is an auditable repository attribution to the frozen Claude/Sonnet generation contract; the exact per-request service build and runtime trace are unavailable."
+      }
+    },
+    {
+      "row_index": 19,
+      "sha": "47ba4a5d196973e88d60bdb5f9e4cd117ee39e87",
+      "spec": "For BeforeValidator, PlainValidator, and WrapValidator, when a validator specifies a distinct 'input type' for JSON Schema purposes (via its input-type option), that input schema must now be carried as a first-class, dedicated field on the validator's schema definition rather than being stored inside a generic metadata dictionary. Any schema-walking/traversal logic that recurses into nested schemas (e.g. to resolve references or apply transformations) must also recurse into this dedicated input-schema field when present, for before-, plain-, and wrap-style function schemas (including their serializer counterparts where applicable). When generating a JSON Schema in validation mode, if this dedicated input-schema field is present and non-empty, the generator should produce the JSON Schema from that input schema instead of from the validator's main/inner schema; this lookup should read directly from the dedicated field on the schema object rather than from a metadata dictionary. The previous behavior of attempting to resolve/inline a referenced schema before storing it (catching lookup errors and falling back to omitting it) is no longer performed at the point of storing the input schema — the raw generated schema is stored directly. Overall observable output (the generated JSON Schema for validation mode) for validators using an explicit input type should remain equivalent to before, but schemas that were previously silently dropped in nested/walked contexts because the metadata field was not traversed should now be correctly included/traversed during schema walking.",
+      "unclear": false,
+      "leaked": false,
+      "symbols_leaked": [],
+      "eligible": true,
+      "eligibility_reason": "loader-eligible: nonempty spec, unclear=false, leaked=false, and symbols_leaked is empty",
+      "alternate_callable": false,
+      "alternate_eligibility_reason": "not callable: source spec is loader-eligible, but existing alternate gate rejects multi-file capsules",
+      "alternate_call_count": 0,
+      "code_path_count": 4,
+      "failure": null,
+      "validation_reason": null,
+      "source_file_path": "miner/out/specs/47ba4a5d1969.json",
+      "source_file_basename": "47ba4a5d1969.json",
+      "source_file_sha256": "5927b26390d128c3bf05dd3110f6fef595ec7da16ca9c1141fe9559b83314729",
+      "source_model_provenance": {
+        "provider": "claude",
+        "model": "sonnet",
+        "model_family": "claude-sonnet-5",
+        "evidence": [
+          "docs/superpowers/plans/2026-08-19-qwen-inference-pipeline.md:637 labels the 30 source specifications Claude-generated",
+          "miner/generate.py:1688-1689 routes legacy specification generation to llm.call(..., model='sonnet')",
+          "miner/llm.py:184-206 defines the Claude Code model alias and command contract",
+          "docs/superpowers/specs/2026-08-17-mutant-generation-design.md:38-48,70-74 records the disabled-tool Claude run and frozen claude-sonnet-5 round-one panel",
+          "docs/miner/2026-08-18-oracle-strength-results.md:157-165 verifies all 30 source specification records and their leakage exclusions"
+        ],
+        "assumption": "The per-row source JSON files do not contain runtime model metadata. This is an auditable repository attribution to the frozen Claude/Sonnet generation contract; the exact per-request service build and runtime trace are unavailable."
+      }
+    },
+    {
+      "row_index": 20,
+      "sha": "095ff12cb95ab7bcb8b0221d58ac65918d789c1d",
+      "spec": "This concerns generic models whose type parameter is a TypeVar that has a bound (e.g. `TypeVar('T', bound=SomeModel)`) but the generic is used without being parametrized with a concrete type (i.e. the field's actual value type is not pinned down).\n\nValidation behavior is unchanged: values assigned to such a field must still validate against the bound type (or a subclass of it).\n\nSerialization behavior changes: when dumping/serializing such a field (via model_dump, model_dump_json, etc.), the value must now be serialized using duck-typing/'Any' semantics rather than the bound type's schema. Concretely, if a subclass instance with extra fields is assigned to the field, those extra fields (fields not defined on the bound type) must now be included in the serialized output, instead of being stripped down to only the bound type's fields.\n\nThis new behavior applies specifically to the case where the TypeVar has a `bound` and neither `constraints` nor a `default` are set. It should not apply when the generic type is explicitly parametrized with a concrete type (e.g. `GenericModel[ConcreteType]`) — in that case serialization must continue to use the concrete parametrized type's schema (i.e. strip extra fields not defined on that concrete type), not the Any/duck-typing behavior.\n\nAdditionally, if a TypeVar has more than one of the following specified simultaneously: bound, constraints, or a default value, this must be treated as an unsupported configuration and must raise a `NotImplementedError` with a message indicating that mixing more than one of TypeVar bounds, constraints, and defaults is not supported.\n\nIf a TypeVar has a default value specified (from PEP 696 / typing_extensions), when the generic is used unparametrized, both validation and serialization should use that default type's schema (not Any/duck-typing) — this is a distinct case from the bound-only case above and its behavior should remain analogous to how bounds worked previously (schema derived directly from the default type, with normal serialization for that type, not wrapped in Any semantics).\n\nThe case of TypeVar constraints (e.g. `TypeVar('T', str, int)`) is unchanged: it continues to generate a union schema of the constraint types for both validation and serialization.\n\nThe case of a TypeVar with none of bound, constraints, or default set is unchanged: it continues to use Any schema for both validation and serialization.",
+      "unclear": false,
+      "leaked": true,
+      "symbols_leaked": [
+        "Error",
+        "bound",
+        "constraints",
+        "default",
+        "message",
+        "schema"
+      ],
+      "eligible": false,
+      "eligibility_reason": "ineligible: spec is leaked",
+      "alternate_callable": false,
+      "alternate_eligibility_reason": "ineligible: spec is leaked",
+      "alternate_call_count": 0,
+      "code_path_count": 1,
+      "failure": null,
+      "validation_reason": null,
+      "source_file_path": "miner/out/specs/095ff12cb95a.json",
+      "source_file_basename": "095ff12cb95a.json",
+      "source_file_sha256": "a438c8cf0db5da586871089c05f6a6b7e377ea6b2a90dfee9457bfdff6eef204",
+      "source_model_provenance": {
+        "provider": "claude",
+        "model": "sonnet",
+        "model_family": "claude-sonnet-5",
+        "evidence": [
+          "docs/superpowers/plans/2026-08-19-qwen-inference-pipeline.md:637 labels the 30 source specifications Claude-generated",
+          "miner/generate.py:1688-1689 routes legacy specification generation to llm.call(..., model='sonnet')",
+          "miner/llm.py:184-206 defines the Claude Code model alias and command contract",
+          "docs/superpowers/specs/2026-08-17-mutant-generation-design.md:38-48,70-74 records the disabled-tool Claude run and frozen claude-sonnet-5 round-one panel",
+          "docs/miner/2026-08-18-oracle-strength-results.md:157-165 verifies all 30 source specification records and their leakage exclusions"
+        ],
+        "assumption": "The per-row source JSON files do not contain runtime model metadata. This is an auditable repository attribution to the frozen Claude/Sonnet generation contract; the exact per-request service build and runtime trace are unavailable."
+      }
+    },
+    {
+      "row_index": 21,
+      "sha": "24272b4f856829dc10660d3f9e1f4607246afa84",
+      "spec": null,
+      "unclear": null,
+      "leaked": false,
+      "symbols_leaked": [],
+      "eligible": false,
+      "eligibility_reason": "ineligible: spec is missing or blank; preserved failed/empty source outcome",
+      "alternate_callable": false,
+      "alternate_eligibility_reason": "ineligible: spec is missing or blank; preserved failed/empty source outcome",
+      "alternate_call_count": 0,
+      "code_path_count": 2,
+      "failure": "apparatus",
+      "validation_reason": "unparseable",
+      "source_file_path": "miner/out/specs/24272b4f8568.json",
+      "source_file_basename": "24272b4f8568.json",
+      "source_file_sha256": "c327a7e3b3478a0618934f7d7cf7b8eee8be3a53743d45e252fb000941067101",
+      "source_model_provenance": {
+        "provider": "claude",
+        "model": "sonnet",
+        "model_family": "claude-sonnet-5",
+        "evidence": [
+          "docs/superpowers/plans/2026-08-19-qwen-inference-pipeline.md:637 labels the 30 source specifications Claude-generated",
+          "miner/generate.py:1688-1689 routes legacy specification generation to llm.call(..., model='sonnet')",
+          "miner/llm.py:184-206 defines the Claude Code model alias and command contract",
+          "docs/superpowers/specs/2026-08-17-mutant-generation-design.md:38-48,70-74 records the disabled-tool Claude run and frozen claude-sonnet-5 round-one panel",
+          "docs/miner/2026-08-18-oracle-strength-results.md:157-165 verifies all 30 source specification records and their leakage exclusions"
+        ],
+        "assumption": "The per-row source JSON files do not contain runtime model metadata. This is an auditable repository attribution to the frozen Claude/Sonnet generation contract; the exact per-request service build and runtime trace are unavailable."
+      }
+    },
+    {
+      "row_index": 22,
+      "sha": "332eac4beb9f620fe8b13dc1aa59ef59ac5c67ae",
+      "spec": "When generating the human-readable string representation (repr) of an object that describes a model field's metadata, the output should include a \"default=...\" entry whenever a default value has actually been configured for that field, even if that configured default value is `None`. Previously, if a field's default was explicitly set to `None`, the repr would silently omit the default entirely, making it indistinguishable from a field that has no default at all. After this change, any field with a real (non-missing) default — including a default of `None` — must show `default=None` (or the appropriate value) in its repr output. Fields that have no default configured (i.e., no default was ever set, as opposed to being set to `None`) should continue to omit the default entry, and fields that use a default_factory instead of a static default should continue to display the factory's type as before.",
+      "unclear": false,
+      "leaked": false,
+      "symbols_leaked": [],
+      "eligible": true,
+      "eligibility_reason": "loader-eligible: nonempty spec, unclear=false, leaked=false, and symbols_leaked is empty",
+      "alternate_callable": true,
+      "alternate_eligibility_reason": "callable: loader-eligible and existing alternate gate has exactly one code path",
+      "alternate_call_count": 2,
+      "code_path_count": 1,
+      "failure": null,
+      "validation_reason": null,
+      "source_file_path": "miner/out/specs/332eac4beb9f.json",
+      "source_file_basename": "332eac4beb9f.json",
+      "source_file_sha256": "5ee293a311a3b5f8a6070fb0f20a301da5b0d483f49c3009ec7643cc7604616a",
+      "source_model_provenance": {
+        "provider": "claude",
+        "model": "sonnet",
+        "model_family": "claude-sonnet-5",
+        "evidence": [
+          "docs/superpowers/plans/2026-08-19-qwen-inference-pipeline.md:637 labels the 30 source specifications Claude-generated",
+          "miner/generate.py:1688-1689 routes legacy specification generation to llm.call(..., model='sonnet')",
+          "miner/llm.py:184-206 defines the Claude Code model alias and command contract",
+          "docs/superpowers/specs/2026-08-17-mutant-generation-design.md:38-48,70-74 records the disabled-tool Claude run and frozen claude-sonnet-5 round-one panel",
+          "docs/miner/2026-08-18-oracle-strength-results.md:157-165 verifies all 30 source specification records and their leakage exclusions"
+        ],
+        "assumption": "The per-row source JSON files do not contain runtime model metadata. This is an auditable repository attribution to the frozen Claude/Sonnet generation contract; the exact per-request service build and runtime trace are unavailable."
+      }
+    },
+    {
+      "row_index": 23,
+      "sha": "00b4b4fe9548cdf9195f5909d922b1de8f59850f",
+      "spec": "When generating a JSON schema for a field typed as a Literal whose only permitted value is None (e.g. `Literal[None]`), the generated schema must include `\"type\": \"null\"` in addition to the existing `\"enum\": [null]` and `\"const\": null` entries. Previously, when the single literal value was None, the resulting schema included `enum` and `const` but omitted the `type` key entirely. This should not affect Literals containing string, int, float, bool, or list values, whose type-inference behavior remains unchanged. Literals mixing None with other value types should also remain unaffected, since the type field is only set when all values in the literal share exactly one type.",
+      "unclear": false,
+      "leaked": false,
+      "symbols_leaked": [],
+      "eligible": true,
+      "eligibility_reason": "loader-eligible: nonempty spec, unclear=false, leaked=false, and symbols_leaked is empty",
+      "alternate_callable": true,
+      "alternate_eligibility_reason": "callable: loader-eligible and existing alternate gate has exactly one code path",
+      "alternate_call_count": 2,
+      "code_path_count": 1,
+      "failure": null,
+      "validation_reason": null,
+      "source_file_path": "miner/out/specs/00b4b4fe9548.json",
+      "source_file_basename": "00b4b4fe9548.json",
+      "source_file_sha256": "1e1f1d5a64295d4032a48e51f802e2e3e99348636ef719678d772ac5213fd1ab",
+      "source_model_provenance": {
+        "provider": "claude",
+        "model": "sonnet",
+        "model_family": "claude-sonnet-5",
+        "evidence": [
+          "docs/superpowers/plans/2026-08-19-qwen-inference-pipeline.md:637 labels the 30 source specifications Claude-generated",
+          "miner/generate.py:1688-1689 routes legacy specification generation to llm.call(..., model='sonnet')",
+          "miner/llm.py:184-206 defines the Claude Code model alias and command contract",
+          "docs/superpowers/specs/2026-08-17-mutant-generation-design.md:38-48,70-74 records the disabled-tool Claude run and frozen claude-sonnet-5 round-one panel",
+          "docs/miner/2026-08-18-oracle-strength-results.md:157-165 verifies all 30 source specification records and their leakage exclusions"
+        ],
+        "assumption": "The per-row source JSON files do not contain runtime model metadata. This is an auditable repository attribution to the frozen Claude/Sonnet generation contract; the exact per-request service build and runtime trace are unavailable."
+      }
+    },
+    {
+      "row_index": 24,
+      "sha": "061e62ca0900a6d7c09d280792f6532192c06921",
+      "spec": "When generating a JSON Schema for a field whose value(s) are all of type float — this applies both to `Literal` fields containing only float values and to `Enum` classes whose members are all float values (or which inherit from `float`) — the generated schema's `type` property must be the string `\"number\"`. Previously the generated schema used the string `\"numeric\"` for this case, which is not a valid JSON Schema type keyword; consumers validating against the schema (e.g. JSON Schema validators) would fail to correctly recognize the type, since `\"numeric\"` is not one of the standard JSON Schema type values (`\"string\"`, `\"number\"`, `\"integer\"`, `\"boolean\"`, `\"array\"`, `\"null\"`, `\"object\"`). All other type mappings (string, integer, boolean, array, null) are unaffected and remain as before.",
+      "unclear": false,
+      "leaked": false,
+      "symbols_leaked": [],
+      "eligible": true,
+      "eligibility_reason": "loader-eligible: nonempty spec, unclear=false, leaked=false, and symbols_leaked is empty",
+      "alternate_callable": true,
+      "alternate_eligibility_reason": "callable: loader-eligible and existing alternate gate has exactly one code path",
+      "alternate_call_count": 2,
+      "code_path_count": 1,
+      "failure": null,
+      "validation_reason": null,
+      "source_file_path": "miner/out/specs/061e62ca0900.json",
+      "source_file_basename": "061e62ca0900.json",
+      "source_file_sha256": "61e702070709dad27d1c39bcc1ef738e76af356b640b11dc062a6e0d9af5e2f5",
+      "source_model_provenance": {
+        "provider": "claude",
+        "model": "sonnet",
+        "model_family": "claude-sonnet-5",
+        "evidence": [
+          "docs/superpowers/plans/2026-08-19-qwen-inference-pipeline.md:637 labels the 30 source specifications Claude-generated",
+          "miner/generate.py:1688-1689 routes legacy specification generation to llm.call(..., model='sonnet')",
+          "miner/llm.py:184-206 defines the Claude Code model alias and command contract",
+          "docs/superpowers/specs/2026-08-17-mutant-generation-design.md:38-48,70-74 records the disabled-tool Claude run and frozen claude-sonnet-5 round-one panel",
+          "docs/miner/2026-08-18-oracle-strength-results.md:157-165 verifies all 30 source specification records and their leakage exclusions"
+        ],
+        "assumption": "The per-row source JSON files do not contain runtime model metadata. This is an auditable repository attribution to the frozen Claude/Sonnet generation contract; the exact per-request service build and runtime trace are unavailable."
+      }
+    },
+    {
+      "row_index": 25,
+      "sha": "2e454031dd0d777d2565188555cc9140989f3343",
+      "spec": "When converting an instance of the type adapter to its string representation (e.g. via `repr()`, printing it, or displaying it in a debugger/console), the output should be a human-readable string of the form `TypeAdapter[<type>]`, where `<type>` is a readable rendering of the type the adapter was constructed with (e.g. `TypeAdapter[int]`, `TypeAdapter[list[str]]`), rather than the default generic object representation (e.g. `<TypeAdapter object at 0x...>`).",
+      "unclear": false,
+      "leaked": false,
+      "symbols_leaked": [],
+      "eligible": true,
+      "eligibility_reason": "loader-eligible: nonempty spec, unclear=false, leaked=false, and symbols_leaked is empty",
+      "alternate_callable": true,
+      "alternate_eligibility_reason": "callable: loader-eligible and existing alternate gate has exactly one code path",
+      "alternate_call_count": 2,
+      "code_path_count": 1,
+      "failure": null,
+      "validation_reason": null,
+      "source_file_path": "miner/out/specs/2e454031dd0d.json",
+      "source_file_basename": "2e454031dd0d.json",
+      "source_file_sha256": "356e1a9b16cc3d30f12f28998087401762165546060a7d5958737b3001e867e0",
+      "source_model_provenance": {
+        "provider": "claude",
+        "model": "sonnet",
+        "model_family": "claude-sonnet-5",
+        "evidence": [
+          "docs/superpowers/plans/2026-08-19-qwen-inference-pipeline.md:637 labels the 30 source specifications Claude-generated",
+          "miner/generate.py:1688-1689 routes legacy specification generation to llm.call(..., model='sonnet')",
+          "miner/llm.py:184-206 defines the Claude Code model alias and command contract",
+          "docs/superpowers/specs/2026-08-17-mutant-generation-design.md:38-48,70-74 records the disabled-tool Claude run and frozen claude-sonnet-5 round-one panel",
+          "docs/miner/2026-08-18-oracle-strength-results.md:157-165 verifies all 30 source specification records and their leakage exclusions"
+        ],
+        "assumption": "The per-row source JSON files do not contain runtime model metadata. This is an auditable repository attribution to the frozen Claude/Sonnet generation contract; the exact per-request service build and runtime trace are unavailable."
+      }
+    },
+    {
+      "row_index": 26,
+      "sha": "1dcddac2c5e1ac2361fc897f804f44338a1d8067",
+      "spec": "When resolving a chain of nested 'definition-ref' style schema references (where one reference points to another reference, and so on), the resolution process should stop following the chain and keep the current reference schema as-is whenever that reference schema itself carries additional attached data — specifically a custom serialization schema or non-empty metadata — rather than continuing to substitute it with whatever schema it ultimately points to. Only references that carry no such extra serialization/metadata information should continue to be transparently replaced by their target schema. This prevents serialization behavior or metadata attached to an intermediate reference from being silently discarded and overwritten by the final resolved schema, while unaffected chains (references without extra serialization/metadata) continue to resolve exactly as before, including the existing circular-reference detection.",
+      "unclear": false,
+      "leaked": false,
+      "symbols_leaked": [],
+      "eligible": true,
+      "eligibility_reason": "loader-eligible: nonempty spec, unclear=false, leaked=false, and symbols_leaked is empty",
+      "alternate_callable": true,
+      "alternate_eligibility_reason": "callable: loader-eligible and existing alternate gate has exactly one code path",
+      "alternate_call_count": 2,
+      "code_path_count": 1,
+      "failure": null,
+      "validation_reason": null,
+      "source_file_path": "miner/out/specs/1dcddac2c5e1.json",
+      "source_file_basename": "1dcddac2c5e1.json",
+      "source_file_sha256": "4b9bd6b35c6b9caeabb5b5ce202fe33f9f8a1db831293756da2c8cb528d8e19e",
+      "source_model_provenance": {
+        "provider": "claude",
+        "model": "sonnet",
+        "model_family": "claude-sonnet-5",
+        "evidence": [
+          "docs/superpowers/plans/2026-08-19-qwen-inference-pipeline.md:637 labels the 30 source specifications Claude-generated",
+          "miner/generate.py:1688-1689 routes legacy specification generation to llm.call(..., model='sonnet')",
+          "miner/llm.py:184-206 defines the Claude Code model alias and command contract",
+          "docs/superpowers/specs/2026-08-17-mutant-generation-design.md:38-48,70-74 records the disabled-tool Claude run and frozen claude-sonnet-5 round-one panel",
+          "docs/miner/2026-08-18-oracle-strength-results.md:157-165 verifies all 30 source specification records and their leakage exclusions"
+        ],
+        "assumption": "The per-row source JSON files do not contain runtime model metadata. This is an auditable repository attribution to the frozen Claude/Sonnet generation contract; the exact per-request service build and runtime trace are unavailable."
+      }
+    },
+    {
+      "row_index": 27,
+      "sha": "625dd4284b266c17f0b70d282f237dd3ee7ec9f2",
+      "spec": "When creating a parametrized version of a generic model (e.g. `MyModel[SomeType]`), the resulting parametrized model must always be cached (stored so that future lookups of the same generic class with the same type arguments return the same model object), regardless of whether this parametrization is happening while another generic model is also in the middle of being parametrized (i.e. during nested or recursive parametrization). Previously, when a generic model was parametrized while another parametrization was already in progress (such as when one generic model's fields reference another generic model, including recursive or mutually recursive generic models), the newly created parametrized model was not cached at all. This meant that subsequent references to that same parametrized generic type within the same recursive resolution process would not find a cached model and could end up permanently retaining unresolved recursive placeholder references (`PydanticRecursiveRef` instances) in their field annotations/type definitions, instead of being replaced with the fully resolved model class. After the fix, every newly created parametrized generic model is cached immediately upon creation, even when nested inside another in-progress parametrization, so that later lookups (including those happening during the same recursive resolution) can find and reuse it, ensuring recursive placeholders are properly resolved to the actual model class rather than being left in place.",
+      "unclear": false,
+      "leaked": false,
+      "symbols_leaked": [],
+      "eligible": true,
+      "eligibility_reason": "loader-eligible: nonempty spec, unclear=false, leaked=false, and symbols_leaked is empty",
+      "alternate_callable": true,
+      "alternate_eligibility_reason": "callable: loader-eligible and existing alternate gate has exactly one code path",
+      "alternate_call_count": 2,
+      "code_path_count": 1,
+      "failure": null,
+      "validation_reason": null,
+      "source_file_path": "miner/out/specs/625dd4284b26.json",
+      "source_file_basename": "625dd4284b26.json",
+      "source_file_sha256": "1c8112d3ccb6990a1f4e78116ed6394b7cac06a753679db52c507667e3aab329",
+      "source_model_provenance": {
+        "provider": "claude",
+        "model": "sonnet",
+        "model_family": "claude-sonnet-5",
+        "evidence": [
+          "docs/superpowers/plans/2026-08-19-qwen-inference-pipeline.md:637 labels the 30 source specifications Claude-generated",
+          "miner/generate.py:1688-1689 routes legacy specification generation to llm.call(..., model='sonnet')",
+          "miner/llm.py:184-206 defines the Claude Code model alias and command contract",
+          "docs/superpowers/specs/2026-08-17-mutant-generation-design.md:38-48,70-74 records the disabled-tool Claude run and frozen claude-sonnet-5 round-one panel",
+          "docs/miner/2026-08-18-oracle-strength-results.md:157-165 verifies all 30 source specification records and their leakage exclusions"
+        ],
+        "assumption": "The per-row source JSON files do not contain runtime model metadata. This is an auditable repository attribution to the frozen Claude/Sonnet generation contract; the exact per-request service build and runtime trace are unavailable."
+      }
+    },
+    {
+      "row_index": 28,
+      "sha": "12fde9c8b270cc5e73b0cf8bce1fb2aff718fd70",
+      "spec": "When a model class has fields whose types couldn't be resolved (undefined/forward references) and the schema was never successfully built, accessing that model's core JSON/pydantic schema (e.g. via model.__pydantic_core_schema__, or operations that read it such as generating a JSON schema) must no longer simply fail with a generic 'attribute not found' error. Instead, the system should first automatically attempt to rebuild/resolve the model's schema (as if model_rebuild() had been called). If that automatic rebuild succeeds, the schema access should proceed normally and return the resolved schema. If the rebuild still fails because the referenced types remain undefined, the caller should receive the same descriptive error that is already raised when the model's validator is used while undefined (a message naming the class, telling the developer which name is undefined, and instructing them to define it and call the appropriate rebuild method), rather than a plain missing-attribute error.\n\nAdditionally, the wording of these existing 'not fully defined' error messages (for both regular models and dataclasses) changes: the trailing clause \"before the first `<ClassName>` instance is created.\" is removed, so the message now ends immediately after instructing the developer to call `<ClassName>.model_rebuild()` (or `pydantic.dataclasses.rebuild_dataclass(<ClassName>)` for dataclasses), with a period right after the rebuild call instruction.",
+      "unclear": false,
+      "leaked": true,
+      "symbols_leaked": [
+        "validator"
+      ],
+      "eligible": false,
+      "eligibility_reason": "ineligible: spec is leaked",
+      "alternate_callable": false,
+      "alternate_eligibility_reason": "ineligible: spec is leaked",
+      "alternate_call_count": 0,
+      "code_path_count": 2,
+      "failure": null,
+      "validation_reason": null,
+      "source_file_path": "miner/out/specs/12fde9c8b270.json",
+      "source_file_basename": "12fde9c8b270.json",
+      "source_file_sha256": "f110c4d291f9f228f142b4672780a3dbf29cf78ed6d378377e5b1981b3a9b348",
+      "source_model_provenance": {
+        "provider": "claude",
+        "model": "sonnet",
+        "model_family": "claude-sonnet-5",
+        "evidence": [
+          "docs/superpowers/plans/2026-08-19-qwen-inference-pipeline.md:637 labels the 30 source specifications Claude-generated",
+          "miner/generate.py:1688-1689 routes legacy specification generation to llm.call(..., model='sonnet')",
+          "miner/llm.py:184-206 defines the Claude Code model alias and command contract",
+          "docs/superpowers/specs/2026-08-17-mutant-generation-design.md:38-48,70-74 records the disabled-tool Claude run and frozen claude-sonnet-5 round-one panel",
+          "docs/miner/2026-08-18-oracle-strength-results.md:157-165 verifies all 30 source specification records and their leakage exclusions"
+        ],
+        "assumption": "The per-row source JSON files do not contain runtime model metadata. This is an auditable repository attribution to the frozen Claude/Sonnet generation contract; the exact per-request service build and runtime trace are unavailable."
+      }
+    },
+    {
+      "row_index": 29,
+      "sha": "18d39febf00cb07954e19ebbdbd8168ef20e3df1",
+      "spec": null,
+      "unclear": null,
+      "leaked": false,
+      "symbols_leaked": [],
+      "eligible": false,
+      "eligibility_reason": "ineligible: spec is missing or blank; preserved failed/empty source outcome",
+      "alternate_callable": false,
+      "alternate_eligibility_reason": "ineligible: spec is missing or blank; preserved failed/empty source outcome",
+      "alternate_call_count": 0,
+      "code_path_count": 1,
+      "failure": "apparatus",
+      "validation_reason": "unparseable",
+      "source_file_path": "miner/out/specs/18d39febf00c.json",
+      "source_file_basename": "18d39febf00c.json",
+      "source_file_sha256": "05341039a259a593bacaa3621d6ad1f95b60166ec1dd1aee209a8927eb355add",
+      "source_model_provenance": {
+        "provider": "claude",
+        "model": "sonnet",
+        "model_family": "claude-sonnet-5",
+        "evidence": [
+          "docs/superpowers/plans/2026-08-19-qwen-inference-pipeline.md:637 labels the 30 source specifications Claude-generated",
+          "miner/generate.py:1688-1689 routes legacy specification generation to llm.call(..., model='sonnet')",
+          "miner/llm.py:184-206 defines the Claude Code model alias and command contract",
+          "docs/superpowers/specs/2026-08-17-mutant-generation-design.md:38-48,70-74 records the disabled-tool Claude run and frozen claude-sonnet-5 round-one panel",
+          "docs/miner/2026-08-18-oracle-strength-results.md:157-165 verifies all 30 source specification records and their leakage exclusions"
+        ],
+        "assumption": "The per-row source JSON files do not contain runtime model metadata. This is an auditable repository attribution to the frozen Claude/Sonnet generation contract; the exact per-request service build and runtime trace are unavailable."
+      }
+    },
+    {
+      "row_index": 30,
+      "sha": "52599452379995ce14f369ed7debe6410cc78c67",
+      "spec": null,
+      "unclear": null,
+      "leaked": false,
+      "symbols_leaked": [],
+      "eligible": false,
+      "eligibility_reason": "ineligible: spec is missing or blank; preserved failed/empty source outcome",
+      "alternate_callable": false,
+      "alternate_eligibility_reason": "ineligible: spec is missing or blank; preserved failed/empty source outcome",
+      "alternate_call_count": 0,
+      "code_path_count": 1,
+      "failure": "apparatus",
+      "validation_reason": "unparseable",
+      "source_file_path": "miner/out/specs/525994523799.json",
+      "source_file_basename": "525994523799.json",
+      "source_file_sha256": "f7edd1acecbab2e8070ccb2efa6d772624451af6acc7d975d9d657f00615899c",
+      "source_model_provenance": {
+        "provider": "claude",
+        "model": "sonnet",
+        "model_family": "claude-sonnet-5",
+        "evidence": [
+          "docs/superpowers/plans/2026-08-19-qwen-inference-pipeline.md:637 labels the 30 source specifications Claude-generated",
+          "miner/generate.py:1688-1689 routes legacy specification generation to llm.call(..., model='sonnet')",
+          "miner/llm.py:184-206 defines the Claude Code model alias and command contract",
+          "docs/superpowers/specs/2026-08-17-mutant-generation-design.md:38-48,70-74 records the disabled-tool Claude run and frozen claude-sonnet-5 round-one panel",
+          "docs/miner/2026-08-18-oracle-strength-results.md:157-165 verifies all 30 source specification records and their leakage exclusions"
+        ],
+        "assumption": "The per-row source JSON files do not contain runtime model metadata. This is an auditable repository attribution to the frozen Claude/Sonnet generation contract; the exact per-request service build and runtime trace are unavailable."
+      }
+    }
+  ]
+}

@@ -1,0 +1,281 @@
+# Qwen pilot pre-registration and predictions
+
+**Artifact version:** `2026-08-19.v1`
+**Pre-call status:** frozen documentation; commit gate remains with Codex Agent 2
+**Live status:** no Lambda deployment, endpoint call, smoke call, or paid Qwen generation is claimed by this artifact
+
+This pre-registration applies only to the committed 30-capsule pilot. The held-out
+and census selections are not calibration inputs. The paired alternate arm uses the
+same frozen source file for both Qwen modes; it does not use a Qwen-generated
+specification.
+
+## Frozen identities and hashes
+
+The repository checkout observed while freezing this artifact is:
+
+| item | frozen value |
+|---|---|
+| branch | `codex/qwen-inference-pipeline` |
+| repository commit | `43ef24dd63846b72eb7064db6064d91f2db3b135` |
+| model repository | `Qwen/Qwen3.8-27B` |
+| model revision | `1d4bf0f2ff6012fd82039f2fa52739d0dd7c60c0` |
+| precision / quantization | BF16 / `null` |
+| inference engine | vLLM `0.27.1`, source commit `6e448d0ea9bf3d88d898b65449ca6dc2aec170ac` |
+| expected image identity | `benchme/vllm-gh200:0.27.1-6e448d0` |
+| expected context window | `131072` model tokens |
+| maximum output | `65536` tokens |
+| Lambda price assumption | `2.29` USD/hour |
+
+The image digest, actual host, driver, CUDA, container runtime, load time, GPU
+memory, and endpoint model identity remain pending the live host gate. The image
+tag above is an expectation from the runbook, not evidence that the image exists or
+has been started.
+
+### Pre-registered experiment IDs
+
+```text
+qwen38-27b-bf16-nonthinking-pilot-v1
+qwen38-27b-bf16-thinking-pilot-v1
+qwen38-27b-bf16-winner-concurrency-v1
+```
+
+The first two IDs are the paired BF16 arms. The third is reserved for the winning
+mode’s fixed concurrency probe and must not be used before the winner decision.
+
+### Exact file and schema hashes
+
+Recipe hashes are the canonical hashes returned by `miner/inference.py` after strict
+recipe loading; raw hashes are the SHA-256 of the exact repository bytes.
+
+| artifact | exact hash |
+|---|---|
+| non-thinking recipe canonical | `5be63326db5a072b6c6d317e0978b24d38229318252e5367b1e031ee4adeba80` |
+| non-thinking recipe raw bytes | `e1b54669daba80c2926301f74baa5ceb33712fd55b6564776c9c4b455d0a425a` |
+| thinking recipe canonical | `c1e31e432af1567452051a644845bf50c0bb44bf8343612995134968b902afff` |
+| thinking recipe raw bytes | `8f46e1b8b03dbdd45047fe3f1acd2f2c47fe9aebe992d4e4383b239e3ce89cca` |
+| `spec` response schema canonical | `4fc70f1342165ea3dea56f1ba64a71c24237a8ae2a0a6c32d9084d85d9657864` |
+| `mutant` response schema canonical | `020c823e258aa4f879eb36405a4eb06ed9bf4118bf62189f5f43e13212dbc7af` |
+| `alternate` response schema canonical | `c817634d26a51558e00a53d80ed1a18ac1150aa814cb56b26d39a7e0063bb2c1` |
+| all three schemas canonical bundle | `5acd0f28a5df632aca1f5d04555b33f9da8e168684a06fbbb333928776bb6d8b` |
+| prompt builders, `miner/prompts.py`, raw bytes | `0d137750e6b8476c2596509b883d146d54966949eab02cd6a2ad9f2d337050b0` |
+| serving envelope, `miner/qwen.py`, raw bytes | `df5f5bbcf168bf6ced5ac501126ec5aca93ee481e39a15fd27c966d176304a37` |
+| schema adapter, `miner/validate_response.py`, raw bytes | `af62e33592ce02d49ecdfc9fed377760780aeb05467a4a20b939844ae405c569` |
+| prompt-panel source, `docs/miner/2026-08-15-pilot-capsules.json`, raw bytes | `2cae61af922b0c56aa17aac65d520e06c78f2c9f125b8e59d6389cf23989549e` |
+| frozen alternate source, exact JSON bytes | `b0e393c19133f68b8420cf9e1b27c92cc9081d0a653efb18f5edbcbb07bb7cf6` |
+
+The frozen alternate artifact is `docs/miner/2026-08-19-qwen-paired-alternate-specs.json`.
+Its source rows are in the exact order of the pilot file, with full SHA values,
+exact source `spec` values (including `null`), source-record hashes, eligibility,
+and auditable source-model provenance. The artifact contains no reference diff,
+oracle patch, test name, source code, or hidden solution data.
+
+### Prompt-panel derivation
+
+The exact prompt panel is defined as the canonical UTF-8 bytes produced by
+`qwen_probe._canonical_bytes({"schema_version": 1, "panel": records})`, where
+`records` are the 27 fixed-panel records from `build_fixed_panel`, each containing
+only family, slot, repetition, capsule SHA, prompt SHA, UTF-8 byte length,
+sample index, source label, and provenance. The observed deterministic derivation
+at this checkout is:
+
+| family | possible payloads | fixed-panel records |
+|---|---:|---:|
+| specification | 30 | 9 |
+| semantic mutant | 120 | 9 |
+| alternate | 36 | 9 |
+| total | 186 | 27 |
+
+The fixed-panel canonical SHA-256 is
+`d5601f209d5b6a08c8e7086749dec2971b290d4fe559d1cf63644b5bdd266aaa`.
+The largest visible prompt is 139,686 UTF-8 bytes. This byte length is not a
+token count; the real tokenizer-count artifact and the input-plus-output gate are
+still required before any live pilot call.
+
+The plan’s earlier starting-fact value of 171 possible payloads is retained as
+historical plan text, but is not used as a current count: the current source has
+18 loader-eligible, single-code-path alternate rows, each with two positions,
+for 36 alternate payloads. No row was removed to force agreement with the older
+count.
+
+## Sampling, thinking modes, and seeds
+
+| setting | non-thinking | thinking |
+|---|---:|---:|
+| temperature | `0.7` | `1.0` |
+| top-p | `0.80` | `0.95` |
+| top-k | `20` | `20` |
+| min-p | `0.0` | `0.0` |
+| presence penalty | `1.5` | `0.0` |
+| repetition penalty | `1.0` | `1.0` |
+| enable thinking | `false` | `true` |
+| reasoning effort | `null` | `xhigh` |
+| maximum output | `65536` | `65536` |
+| structured output | `json_schema` | `json_schema` |
+
+The request seed is identical across paired modes for the same visible prompt and
+sample index:
+
+```text
+seed_material = "benchme-qwen-pilot-v1\0" + prompt_sha256 + "\0" + decimal_sample_index
+seed = big_endian_uint32(SHA256(UTF8(seed_material))[0:4]) & 0x7fffffff
+```
+
+Sample indices are specification `1`, semantic angle positions `1..4`, and
+alternate positions `1..2`. A retry keeps the logical request and seed but gets a
+new attempt row; it is not a new sample.
+
+## Hard gates before the first pilot call
+
+Both BF16 recipes must pass synthetic and longest-payload smoke checks before any
+pilot quality call. For every longest visible prompt, the measured tokenizer count
+plus `65536` must be less than or equal to `131072`. A missing tokenizer count is a
+failure, not permission to estimate.
+
+Stop before the pilot if either arm corrupts long strings, mixes reasoning into the
+JSON body, lacks a normal `stop` finish reason, exceeds the context budget, OOMs,
+fails schema enforcement, or omits the identity/attempt ledger. Do not lower
+`max_tokens` or rewrite prompts after a failure; create a new reviewed recipe and
+prediction version.
+
+Smoke calls produce apparatus evidence only. They cannot support a quality claim.
+
+## Falsifiable pre-call predictions
+
+These predictions are written before live Qwen output. Each has a named unit and
+denominator; a failed smoke gate prevents the corresponding quality prediction from
+being scored rather than converting the gate failure into a model result.
+
+1. **Structured content invalidity:** after excluding transport `error` and harness
+   `apparatus`, each arm will have fewer than 15% `invalid` model-content outcomes
+   in each family: `invalid / (invalid + schema-valid completed responses) < 15%`.
+   A family’s exact numerator and denominator are reported even when the prediction
+   is false.
+2. **Specification leakage:** at least one of the 60 paired specification outputs
+   will be rejected by the existing leakage lint: `leaked specifications / 60 >=
+   1/60`. A leak is never treated as an eligible alternate input.
+3. **Alternate round-trip:** at least 30 of the 36 callable alternate requests in
+   each arm will reach a schema-valid, syntactically valid full-file response:
+   `schema-valid-and-syntax-valid / 36 >= 30/36`. Apparatus and transport errors
+   remain outside that content numerator but are retained in reliability counts.
+4. **Thinking overhead:** among requests with non-null measured reasoning tokens,
+   the thinking arm will have a higher median reasoning-token count than the
+   non-thinking arm; its paired median client latency will also be higher. Missing
+   telemetry remains `null` and is not imputed.
+5. **Paired quality resolution:** no substantive family will show a stable,
+   clearly resolvable quality advantage for thinking at this 30-capsule scale. If
+   false, the exact family and measure that falsify it are named; no composite score
+   is constructed.
+6. **Concurrency:** after the quality decision, concurrency 2 will remain stable
+   under the fixed-panel probe. Levels 4 and 8 are exploratory pre-registered
+   levels and may stop earlier under the rule below; this prediction is not a
+   commitment to use 2 in production.
+
+## Family measures and denominators
+
+Transport attempts and logical requests are reported separately. Retries are
+attempt evidence, not extra logical requests. `error`, `apparatus`, and model
+content `invalid` are excluded from usable-content rates but remain in reliability,
+latency, and cost tables.
+
+### Specification: 30 logical requests per arm
+
+- normal transport completion: `responses with finish_reason=stop / 30`;
+- schema-valid format: `schema-valid / (schema-valid + invalid)` after excluding
+  `error` and `apparatus`;
+- usable specification: `nonempty AND unclear=false AND leaked=false / 30`;
+- unclear rate: `unclear=true / schema-valid specification responses`;
+- leakage rate: `leaked=true / nonempty, schema-valid, non-unclear specifications`.
+
+The source freeze’s five null/failed rows and five leak-flagged rows remain visible
+in the paired alternate source; they are not silently replaced by Qwen outputs.
+
+### Semantic mutant: 120 logical requests per arm
+
+There are four fixed angles for each of 30 pilot capsules. Report:
+
+- schema-valid mutant: `schema-valid / (schema-valid + invalid)`;
+- splice success: `splice-success / schema-valid`;
+- syntax success: `syntax-valid / splice-success`;
+- drift success: `drift-pass / syntax-valid`;
+- execution outcomes: each exact patch-run status with its own numerator over
+  `patches handed to the patch runner`; do not pool `killed` with
+  `killed:regression`;
+- no patch is an execution denominator when it is `error`, `apparatus`, or
+  `not_minable`.
+
+### Alternate: 36 callable logical requests per arm
+
+Only the 18 frozen rows that are loader-eligible and have exactly one code path are
+callable, with two alternate positions each. Thus the pre-call logical denominator
+is `18 * 2 = 36`; all other rows schedule zero alternate calls. Report:
+
+- schema-valid alternate: `schema-valid / (schema-valid + invalid)`;
+- syntax-valid full file: `syntax-valid / schema-valid`;
+- divergence and correctness: exact existing downstream gate outcomes over the
+  patches that reached that gate;
+- execution outcomes: exact status numerator over executed alternate patches,
+  keeping `error`, `apparatus`, and missing outcomes separate.
+
+The alternate callable denominator is not 30, not 20, and not the number of
+successful Qwen outputs. It is fixed by the frozen input eligibility and the
+two-position call contract.
+
+## Indistinguishability wording
+
+“Indistinguishable” means that the paired result does not support a stable quality
+ordering at the resolution of this panel: fewer than 3 capsule-level differences out
+of 30 for specification or semantic measures, or fewer than 2 eligible capsule
+differences out of 18 for alternate measures, and no hard-gate or information-boundary
+violation separates the arms. For latency, cost, and throughput, the report must
+show the paired distributions and label an ordering indistinguishable when the
+observed uncertainty overlaps and no pre-registered stop or reliability rule gives
+one arm a clear operational advantage. Indistinguishable is a result, not a tie to
+be padded with synthetic observations.
+
+## Deterministic quality-first winner rule
+
+1. Reject an arm for information-boundary violation, code round-trip corruption,
+   unstable serving, unexplained failure, failed schema/context smoke, or missing
+   mandatory identity/attempt evidence.
+2. Compare specification, semantic, and alternate measures separately, with every
+   numerator and denominator shown. Do not pool families and do not create a
+   weighted composite.
+3. Prefer a mode only when it is meaningfully better on downstream quality and does
+   not have a meaningfully worse quality failure in another family. A consistent
+   family-specific quality advantage beats speed.
+4. If quality is indistinguishable under the wording above, select non-thinking for
+   the concurrency phase because it is the lower-cost, lower-latency baseline.
+5. Use cost per usable generation, aggregate usable outputs/hour, then p95 tail
+   latency only as tie-breakers after quality. Cost is calculated from measured run
+   wall time, never by summing overlapping request durations.
+
+The chosen result is a measured recipe case study, not a general ranking of Qwen or
+Claude.
+
+## Concurrency stop rule
+
+Run only the selected mode at levels `1, 2, 4, 8` on the immutable 27-record panel
+(three repetitions of shortest, lower-median, and longest payloads for each family).
+Stop at the first level with OOM, server restart/instability, schema corruption,
+unexplained error, or p95 latency above `3 *` the level-1 p95. Also stop when a
+higher level fails to improve aggregate usable outputs/hour without an acceptable
+tail; the highest stable improving level is the only candidate for later production
+`--jobs`. The probe itself writes no patches or production manifests.
+
+## Conditional follow-up triggers
+
+- **FP8:** test only if BF16 cannot meet the 131,072-token context/KV requirement or
+  the throughput requirement. Use a new recipe, experiment ID, prediction addendum,
+  and smoke gate.
+- **SGLang:** test only if pinned vLLM cannot reliably serve the Qwen3.8 structured
+  thinking/non-thinking recipe or its measured performance is inadequate. Use a new
+  engine recipe and the same evidence contract.
+- **MTP/speculative decoding:** test only after the BF16 baseline is selected, with
+  acceptance counters and correctness measurements. Loading a draft head is not
+  evidence of use.
+- **Prompt change:** require repeated measured interpretation failures attributable
+  to wording. Any prompt change creates a new panel version and new prompt hashes.
+- **Unconstrained output:** do not run unless structured decoding itself misbehaves;
+  formatting comparisons must remain labelled as recipe comparisons.
+- **Holdout/census:** remains a separate founder gate after a deployable recipe is
+  frozen and cannot repair or tune this pilot.
