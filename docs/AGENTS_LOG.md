@@ -41,6 +41,62 @@ model-independent.
 
 ## Session register
 
+### codex agent 2 - 2026-08-20 (Qwen semantic buffered-stage resilience checkpoint)
+
+- **Checkpoint**: `2026-08-20T15:52:30Z`.
+- **Model / surface**: GPT-5 Codex via Codex desktop; append-only audit checkpoint.
+- **Scope**: Record the active semantic-stage checkpoint, the confirmed buffered-stage
+  persistence limitation, and the binding recovery/engineering gates for the Qwen pilot.
+- **Inputs read**: the existing Qwen development ledger, SDD progress record, and prior
+  session register; the active-run checkpoint and code-level dispatch/persistence finding
+  supplied for this logging task. No network, endpoint, model, Lambda, SSH, Docker, or
+  generation call was made by this logging task.
+- **Artifacts produced**: this newest-first session entry, an EOF checkpoint in
+  `docs/miner/qwen-development-ledger.md`, and an append-only SDD progress update;
+  no code, runbook, generated artifact, push, PR, merge, stage, or commit.
+- **Decisions made**:
+  - The authorized semantic stage began under the exact committed `jobs=1` command,
+    run `f6579f43-3d9b-4ff5-9a17-b00f58abb8e0`, and remains active. No semantic result
+    is claimed. At the first filesystem checkpoint at or beyond five minutes the
+    process was alive, semantic `calls.jsonl` had 0 rows, and the manifest still had
+    254 operator rows.
+  - Root cause is confirmed from the implementation: dispatch in
+    `miner/generation_jobs.py` is lazy and order-preserving, but `generate.py`'s
+    `run_stage` at approximately line 1062 drains every `DispatchOutcome` into an
+    in-memory dictionary; semantic persistence begins only after all 120 dispatches
+    return. The same buffering applies to alternate. Therefore the row-cadence/
+    30-minute no-row tripwire cannot monitor these stages, and a crash can lose
+    completed in-memory attempt evidence.
+  - The issue was escalated to Fable as an extremely complex active-experiment issue.
+    Binding directive: “FABLE_RULING: CONTINUE_CURRENT_STAGE — monitor process liveness
+    only at >=5m with the 30-minute row tripwire suspended for buffered stages; on any
+    pre-completion process exit, halt everything and return for a recovery ruling with
+    no resume; if the stage completes normally its results stand under the current
+    experiment ID with a transparent ledger entry; land the reviewed per-outcome
+    persistence repair before the alternate stage (or any later Qwen stage) begins.”
+  - This is a prospective resilience limitation, not invalidating apparatus if the
+    stage completes normally: it can cause absent evidence on crash but cannot corrupt
+    successfully persisted evidence. The current experiment ID stands on normal
+    completion with no version bump. If the process crashes, there is no blind resume;
+    obtain a fresh recovery ruling and version first.
+  - Killing the active run now was rejected because it guarantees unknown consumed-call
+    evidence loss; continuing carries only the risk of loss on crash.
+  - After normal semantic completion, the next engineering gate is TDD, Luna
+    implementation, Gemini review, and controller tests/commit for per-outcome
+    persistence as dispatch yields, before alternate or any later Qwen generation.
+    No outcome-driven prompt, recipe, schema, model, or sampling change is authorized.
+  - The monitoring amendment is explicit and supersedes only the inapplicable
+    row-cadence tripwire for buffered semantic/alternate stages; no endpoint polling.
+    No push, PR, or merge. No additional model call was made by this logging task.
+- **Conclusions overturned**: none; the prior normal-completion and crash-recovery
+  classification is clarified by the buffered-stage finding.
+- **Open questions left**: Monitor only process liveness at or beyond five-minute
+  filesystem checkpoints while the semantic stage remains active; if it exits before
+  completion, halt and return for a recovery ruling with no resume. If it completes,
+  record the result and land/review the required per-outcome persistence repair before
+  the alternate stage.
+- **Cost / effort**: Documentation-only; no provider call or external-state change.
+
 ### codex agent 2 - 2026-08-20 (Qwen nonthinking pilot spec/operator checkpoint)
 
 - **Checkpoint**: `2026-08-20T15:33:29Z`.
