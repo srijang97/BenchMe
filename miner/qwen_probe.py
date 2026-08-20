@@ -1174,7 +1174,7 @@ def _runtime_provider(recipe_path: str) -> Any:
         import qwen
     except ImportError:  # pragma: no cover
         from . import qwen  # type: ignore
-    return qwen.QwenClient(recipe, endpoint=endpoint)
+    return qwen.QwenClient(recipe, base_url=endpoint)
 
 
 def main(argv: Sequence[str] | None = None) -> int:

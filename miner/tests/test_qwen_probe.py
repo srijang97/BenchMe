@@ -10,6 +10,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import inference
+import qwen
 import qwen_probe
 import qwen_tokenizer_counts
 
@@ -606,6 +607,28 @@ def test_main_longest_exit_code_reflects_structured_stop(
 
     assert exit_code == expected_exit
     assert json.loads(capsys.readouterr().out)["stop"] == stop
+
+
+def test_runtime_provider_passes_environment_value_as_base_url(monkeypatch):
+    recipe = _recipe("qwen3.8-27b-bf16-nonthinking.json")
+    captured = {}
+
+    class CapturingClient:
+        def __init__(self, received_recipe, **kwargs):
+            captured["recipe"] = received_recipe
+            captured["kwargs"] = kwargs
+
+    monkeypatch.setattr(qwen_probe.inference, "load_recipe", lambda _path: recipe)
+    monkeypatch.setenv("BENCHME_QWEN_BASE_URL", "http://qwen.test/v1")
+    monkeypatch.setattr(qwen, "QwenClient", CapturingClient)
+
+    client = qwen_probe._runtime_provider("recipe.json")
+
+    assert isinstance(client, CapturingClient)
+    assert captured == {
+        "recipe": recipe,
+        "kwargs": {"base_url": "http://qwen.test/v1"},
+    }
 
 
 def test_concurrency_accepts_only_approved_levels_and_runs_27_logical_requests(tmp_path):

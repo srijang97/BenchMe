@@ -783,6 +783,40 @@ def _qwen_recipe_path(thinking=False):
     return Path(generate.ROOT) / "recipes" / name
 
 
+def test_start_qwen_run_passes_environment_value_as_base_url(monkeypatch):
+    captured = {}
+
+    class FakeStore:
+        run_id = "run-1"
+
+    class CapturingClient:
+        def __init__(self, recipe, **kwargs):
+            captured["recipe"] = recipe
+            captured["kwargs"] = kwargs
+
+    monkeypatch.setenv("BENCHME_QWEN_BASE_URL", "http://qwen.test/v1")
+    monkeypatch.setattr(generate.qwen, "QwenClient", CapturingClient)
+    monkeypatch.setattr(generate.experiment, "start_run", lambda *_args: FakeStore())
+    monkeypatch.setattr(
+        generate,
+        "_git_run_metadata",
+        lambda: {"commit": "commit", "dirty": False},
+    )
+    monkeypatch.setattr(
+        generate,
+        "_source_file_metadata",
+        lambda _path: {"path": "capsules.json", "hash": "a" * 64},
+    )
+
+    run = generate._start_qwen_run(
+        str(_qwen_recipe_path()),
+        "qwen-transport-contract",
+    )
+
+    assert run.client.__class__ is CapturingClient
+    assert captured["kwargs"] == {"base_url": "http://qwen.test/v1"}
+
+
 def test_qwen_rows_are_observable_and_do_not_use_sonnet(tmp_path, monkeypatch):
     caps_file, sha = _prepare_qwen_capsule(tmp_path, monkeypatch)
     monkeypatch.setattr(generate.qwen, "QwenClient", _FakeQwenClient)

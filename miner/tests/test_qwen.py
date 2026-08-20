@@ -206,6 +206,50 @@ def _client(events, *, thinking=False, clock=None, opener=None, sleeper=None, ht
     )
 
 
+@pytest.mark.parametrize(
+    ("base_url", "expected_endpoint"),
+    [
+        (
+            "https://qwen.test/v1",
+            "https://qwen.test/v1/chat/completions",
+        ),
+        (
+            "https://qwen.test/v1/",
+            "https://qwen.test/v1/chat/completions",
+        ),
+    ],
+)
+def test_base_url_derives_chat_completions_endpoint(base_url, expected_endpoint):
+    client = qwen.QwenClient(recipe=_recipe(), base_url=base_url)
+
+    assert client.endpoint == expected_endpoint
+
+
+def test_base_url_rejects_a_complete_chat_completions_endpoint():
+    with pytest.raises(ValueError, match="base_url must not include /chat/completions"):
+        qwen.QwenClient(
+            recipe=_recipe(),
+            base_url="https://qwen.test/v1/chat/completions",
+        )
+
+
+def test_explicit_endpoint_remains_verbatim():
+    endpoint = "https://qwen.test/custom/chat/completions?stream=true"
+
+    client = qwen.QwenClient(recipe=_recipe(), endpoint=endpoint)
+
+    assert client.endpoint == endpoint
+
+
+def test_endpoint_and_base_url_cannot_be_passed_together():
+    with pytest.raises(ValueError, match="endpoint and base_url are mutually exclusive"):
+        qwen.QwenClient(
+            recipe=_recipe(),
+            endpoint="https://qwen.test/v1/chat/completions",
+            base_url="https://qwen.test/v1",
+        )
+
+
 def _complete(client, **overrides):
     arguments = {
         "prompt": PROMPT,

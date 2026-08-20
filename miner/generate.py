@@ -766,7 +766,7 @@ def _start_qwen_run(recipe_path, experiment_id, capsules_path=None, frozen_sourc
         }
     metadata["requested_jobs"] = jobs
     store = experiment.start_run(experiment_id, metadata)
-    client = qwen.QwenClient(recipe, endpoint=endpoint)
+    client = qwen.QwenClient(recipe, base_url=endpoint)
     return _QwenRun(experiment_id, recipe, store, client)
 
 

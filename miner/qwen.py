@@ -280,8 +280,15 @@ class QwenClient:
         sleeper: Optional[Callable[[float], None]] = None,
         http_request_id_factory: Optional[Callable[[], str]] = None,
     ):
+        if endpoint is not None and base_url is not None:
+            raise ValueError("endpoint and base_url are mutually exclusive")
         if endpoint is None:
-            endpoint = base_url
+            if not isinstance(base_url, str) or not base_url:
+                raise ValueError("endpoint or base_url is required")
+            normalized_base_url = base_url.rstrip("/")
+            if normalized_base_url.endswith("/chat/completions"):
+                raise ValueError("base_url must not include /chat/completions")
+            endpoint = f"{normalized_base_url}/chat/completions"
         if not isinstance(endpoint, str) or not endpoint:
             raise ValueError("endpoint is required")
         self.recipe = recipe
