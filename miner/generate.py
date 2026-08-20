@@ -31,7 +31,9 @@ import difflib
 import hashlib
 import json
 import os
+from dataclasses import dataclass
 from pathlib import Path
+import re
 import subprocess
 import sys
 
@@ -47,6 +49,9 @@ import regions
 import splice
 import validate
 import validate_response
+import experiment
+import inference
+import qwen
 
 PILOT_CAPSULES_PATH = ROOT.parent / "docs" / "miner" / "2026-08-15-pilot-capsules.json"
 PATCHES_DIR = ROOT / "out" / "patches"
@@ -54,7 +59,12 @@ SPECS_DIR = ROOT / "out" / "specs"
 MANIFEST_PATH = PATCHES_DIR / "manifest.jsonl"
 
 
-def patches_root_for(capsules_path):
+def prompt_sha256(prompt_text):
+    """Hash the exact visible prompt UTF-8 bytes sent to a provider."""
+    return hashlib.sha256(prompt_text.encode("utf-8")).hexdigest()
+
+
+def patches_root_for(capsules_path, experiment_id=None):
     """The patches directory for a capsule source.
 
     The pilot (no --capsules) writes to miner/out/patches exactly as before.
@@ -63,24 +73,28 @@ def patches_root_for(capsules_path):
     run can never pool its patch files into the fitted sample's directory.
     Mirrors patchrun.patchruns_path_for so the two drivers route identically.
     """
+    if experiment_id is not None:
+        return experiment.experiment_root(experiment_id) / "patches"
     if capsules_path is None or Path(capsules_path) == PILOT_CAPSULES_PATH:
         return PATCHES_DIR
     return record.OUT / ("patches-" + Path(capsules_path).stem)
 
 
-def specs_root_for(capsules_path):
+def specs_root_for(capsules_path, experiment_id=None):
     """The specs directory for a capsule source, routed exactly like
     patches_root_for: the pilot keeps miner/out/specs, a custom capsule set
     uses miner/out/specs-<stem> so spec files can never be shared (or
     cross-read) between the fitted and held-out runs."""
+    if experiment_id is not None:
+        return experiment.experiment_root(experiment_id) / "specs"
     if capsules_path is None or Path(capsules_path) == PILOT_CAPSULES_PATH:
         return SPECS_DIR
     return record.OUT / ("specs-" + Path(capsules_path).stem)
 
 
-def manifest_path_for(capsules_path):
+def manifest_path_for(capsules_path, experiment_id=None):
     """The manifest for a capsule source, inside the routed patches root."""
-    return patches_root_for(capsules_path) / "manifest.jsonl"
+    return patches_root_for(capsules_path, experiment_id) / "manifest.jsonl"
 
 
 def get_file_content(repo, commit_sha, path):
@@ -144,6 +158,21 @@ def check_drift(old_source: str, new_source: str, regs: list) -> bool:
 
 def failure_kind_for(res):
     """Map an LLMResult to a failure kind, per status discipline."""
+    provenance = getattr(res, "provenance", None)
+    provider = getattr(provenance, "provider", None)
+    if provider == "qwen":
+        # Qwen owns transport retry classification. A retry-exhausted provider
+        # error remains a non-terminal error even if a fake/transport adapter
+        # exposes a non-zero return code. Explicit apparatus remains apparatus.
+        if not res.ok:
+            if res.failure in {"error", "apparatus", "invalid"}:
+                return res.failure
+            if res.tool_events != 0 or res.rc != 0:
+                return "apparatus"
+            return "invalid"
+        if res.tool_events != 0 or res.rc != 0:
+            return "apparatus"
+        return None
     if res.tool_events != 0 or res.rc != 0:
         return "apparatus"
     if not res.ok:
@@ -273,6 +302,451 @@ def clean_families(manifest_path):
     return {sha: fams - dirty.get(sha, set()) for sha, fams in seen.items()}
 
 
+@dataclass
+class _QwenRun:
+    experiment_id: str
+    recipe: object
+    store: object
+    client: object
+
+    @property
+    def run_id(self):
+        return self.store.run_id
+
+
+@dataclass(frozen=True)
+class FrozenAlternateSource:
+    path: Path
+    file_sha256: str
+    declared_sha256: str | None
+    provenance: object
+    entries: dict
+    exclusions: dict
+    error: str | None = None
+
+
+def _load_frozen_alternate_source(path):
+    """Read a frozen alternate source without modifying it.
+
+    The source is deliberately narrower than the generated Qwen outputs: only
+    full capsule SHA keys and explicit, non-unclear/non-leaked specifications
+    are eligible. Anything ambiguous is returned as a visible exclusion.
+    """
+    source_path = Path(path)
+    try:
+        raw = source_path.read_bytes()
+        payload = json.loads(raw.decode("utf-8"))
+    except (OSError, UnicodeError, ValueError) as exc:
+        return FrozenAlternateSource(
+            source_path,
+            hashlib.sha256(b"").hexdigest(),
+            None,
+            None,
+            {},
+            {},
+            f"unreadable frozen alternate source: {exc}",
+        )
+
+    file_sha256 = hashlib.sha256(raw).hexdigest()
+    if not isinstance(payload, dict):
+        return FrozenAlternateSource(
+            source_path, file_sha256, None, None, {}, {}, "source must be a JSON object"
+        )
+    entries_payload = payload.get("specs")
+    if entries_payload is None:
+        entries_payload = payload.get("entries")
+    if entries_payload is None:
+        entries_payload = payload.get("capsules")
+    if entries_payload is None:
+        entries_payload = {
+            key: value
+            for key, value in payload.items()
+            if isinstance(key, str) and _FULL_CAPSULE_SHA.fullmatch(key)
+        }
+    if isinstance(entries_payload, list):
+        keyed_entries = {}
+        for entry in entries_payload:
+            if isinstance(entry, dict):
+                key = entry.get("sha") or entry.get("capsule_sha")
+                if key is not None:
+                    keyed_entries[key] = entry
+        entries_payload = keyed_entries
+
+    source_meta = payload.get("source")
+    declared_sha256 = payload.get("source_sha256") or payload.get("file_sha256")
+    provenance = payload.get("provenance")
+    if isinstance(source_meta, dict):
+        declared_sha256 = declared_sha256 or source_meta.get("sha256")
+        provenance = provenance or source_meta.get("provenance")
+    entry_metadata_required = declared_sha256 is None or provenance is None or provenance == ""
+    if declared_sha256 is not None and not _is_sha256(declared_sha256):
+        return FrozenAlternateSource(
+            source_path,
+            file_sha256,
+            declared_sha256,
+            provenance,
+            {},
+            {},
+            "source_sha256 must be a lowercase SHA-256 digest",
+        )
+    if entry_metadata_required and not isinstance(entries_payload, dict):
+        return FrozenAlternateSource(
+            source_path,
+            file_sha256,
+            declared_sha256,
+            provenance,
+            {},
+            {},
+            "source is missing provenance and keyed entries",
+        )
+    if entry_metadata_required:
+        entry_provenance = {}
+        for capsule_sha, entry in entries_payload.items():
+            source_sha = entry.get("source_file_sha256") if isinstance(entry, dict) else None
+            source_prov = entry.get("source_model_provenance") if isinstance(entry, dict) else None
+            if not _is_sha256(source_sha) or source_prov in (None, ""):
+                return FrozenAlternateSource(
+                    source_path,
+                    file_sha256,
+                    declared_sha256,
+                    provenance,
+                    {},
+                    {},
+                    "source entries must include source_file_sha256 and source_model_provenance",
+                )
+            entry_provenance[str(capsule_sha)] = source_prov
+        provenance = {"entries": entry_provenance}
+
+    entries, exclusions = {}, {}
+    if not isinstance(entries_payload, dict):
+        return FrozenAlternateSource(
+            source_path,
+            file_sha256,
+            declared_sha256,
+            provenance,
+            {},
+            {},
+            "source specs must be an object or list",
+        )
+    for capsule_sha, entry in entries_payload.items():
+        reason = None
+        if not isinstance(capsule_sha, str) or not _FULL_CAPSULE_SHA.fullmatch(capsule_sha):
+            reason = "key is not a full capsule SHA"
+        elif not isinstance(entry, dict):
+            reason = "entry is not an object"
+        elif not isinstance(entry.get("spec"), str) or not entry["spec"].strip():
+            reason = "spec is missing or blank"
+        elif entry.get("unclear") is not False:
+            reason = "spec is unclear"
+        elif entry.get("leaked") is not False:
+            reason = "spec is leaked"
+        elif entry.get("symbols_leaked") not in (None, []):
+            reason = "spec has leaked symbols"
+        elif any(
+            key in entry
+            for key in ("reference_diff", "test_patch", "oracle", "oracle_node_ids", "node_ids")
+        ):
+            reason = "entry contains forbidden hidden context"
+        if reason is None:
+            entries[capsule_sha] = entry["spec"]
+        else:
+            exclusions[str(capsule_sha)] = reason
+    return FrozenAlternateSource(
+        source_path,
+        file_sha256,
+        declared_sha256,
+        provenance,
+        entries,
+        exclusions,
+        None,
+    )
+
+
+def _is_sha256(value):
+    return isinstance(value, str) and bool(_SHA256_RE.fullmatch(value))
+
+
+_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+_FULL_CAPSULE_SHA = re.compile(r"^[0-9a-f]{40}$")
+
+
+def load_frozen_alternate_specs(path):
+    """Public read-only view of eligible frozen alternate specifications."""
+    return _load_frozen_alternate_source(path).entries.copy()
+
+
+def _qwen_schema_kind(family):
+    return {"spec": "spec", "semantic": "mutant", "alternate": "alternate"}[family]
+
+
+def _qwen_result_fields(run, result, request_id):
+    provenance = getattr(result, "provenance", None)
+    identity = run.recipe.identity
+    usage = getattr(result, "usage", None)
+    timing = getattr(result, "timing", None)
+    served_model_alias = getattr(provenance, "served_model_alias", None) or identity["served_model_alias"]
+    model_repository = getattr(provenance, "model_repository", None) or identity["model_repository"]
+    model_revision = getattr(provenance, "model_revision", None) or identity["model_revision"]
+    telemetry_ref = getattr(provenance, "telemetry_ref", None)
+    return {
+        "experiment_id": run.experiment_id,
+        "run_id": run.run_id,
+        "request_id": request_id,
+        "provider": "qwen",
+        "model": served_model_alias,
+        "served_model_alias": served_model_alias,
+        "model_repository": model_repository,
+        "model_revision": model_revision,
+        "recipe_hash": run.recipe.recipe_hash,
+        "telemetry_ref": telemetry_ref,
+        "finish_reason": getattr(result, "finish_reason", None),
+        "failure": getattr(result, "failure", None),
+        "inference_reason": getattr(result, "reason", None),
+        "prompt_tokens": getattr(usage, "prompt_tokens", None),
+        "reasoning_tokens": getattr(usage, "reasoning_tokens", None),
+        "completion_tokens": getattr(usage, "completion_tokens", None),
+        "total_tokens": getattr(usage, "total_tokens", None),
+        "queue_ms": getattr(timing, "queue_ms", None),
+        "client_ttft_ms": getattr(timing, "client_ttft_ms", None),
+        "server_ttft_ms": getattr(timing, "server_ttft_ms", None),
+    }
+
+
+def _qwen_config_fields(run):
+    identity = run.recipe.identity
+    return {
+        "experiment_id": run.experiment_id,
+        "run_id": run.run_id,
+        "request_id": None,
+        "provider": "qwen",
+        "model": identity["served_model_alias"],
+        "served_model_alias": identity["served_model_alias"],
+        "model_repository": identity["model_repository"],
+        "model_revision": identity["model_revision"],
+        "recipe_hash": run.recipe.recipe_hash,
+        "telemetry_ref": None,
+        "finish_reason": None,
+        "inference_reason": None,
+        "prompt_tokens": None,
+        "reasoning_tokens": None,
+        "completion_tokens": None,
+        "total_tokens": None,
+        "queue_ms": None,
+        "client_ttft_ms": None,
+        "server_ttft_ms": None,
+    }
+
+
+def _qwen_call(run, prompt_text, family, sample_index, capsule_sha, angle=None):
+    schema_kind = _qwen_schema_kind(family)
+    schema = validate_response.json_schema_for(family)
+    prompt_hash = prompt_sha256(prompt_text)
+    schema_hash = inference.canonical_sha256(schema)
+    request_id = run.store.new_request_id()
+    seed = experiment.pilot_seed(prompt_hash, sample_index)
+    provider_angle = angle
+    if family == "alternate":
+        provider_angle = f"alternate:{sample_index}"
+    result = run.client.complete(
+        prompt_text,
+        schema,
+        seed,
+        family=schema_kind,
+        experiment_id=run.experiment_id,
+        run_id=run.run_id,
+        request_id=request_id,
+        prompt_sha256=prompt_hash,
+        schema_sha256=schema_hash,
+        capsule_sha=capsule_sha,
+        angle=provider_angle,
+        requested_concurrency=1,
+    )
+    return {
+        "result": result,
+        "request_id": request_id,
+        "prompt_sha256": prompt_hash,
+        "schema_sha256": schema_hash,
+        "seed": seed,
+        "family": family,
+        "schema_kind": schema_kind,
+        "sample_index": sample_index,
+        "angle": angle,
+    }
+
+
+def _qwen_manifest_link(run, sha, family, sample_index, manifest_path):
+    key = f"{sha}:{family}:{sample_index}"
+    return {
+        "manifest_key": key,
+        "downstream_manifest_path": (
+            f"miner/out/inference/{run.experiment_id}/patches/manifest.jsonl"
+        ),
+        "downstream_manifest_key": key,
+    }
+
+
+def _qwen_record_attempts(run, call, downstream=None):
+    result = call["result"]
+    attempts = list(getattr(result, "attempts", ()) or ())
+    if not attempts:
+        attempts = [{}]
+    rows = []
+    failure = failure_kind_for(result)
+    outcome = "completed" if failure is None else failure
+    for index, original in enumerate(attempts, 1):
+        row = dict(original)
+        raw_text = row.get("raw_response_text")
+        if raw_text is None:
+            raw_text = result.text if index == len(attempts) else ""
+        if not isinstance(raw_text, str):
+            raw_text = str(raw_text)
+        raw_path = run.store.store_raw(raw_text)
+        row.update(
+            {
+                "schema_version": row.get("schema_version", 1),
+                "experiment_id": run.experiment_id,
+                "run_id": run.run_id,
+                "request_id": call["request_id"],
+                "attempt": index,
+                "retry_count": index - 1,
+                "timestamp": row.get("timestamp") or datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                "prompt_sha256": call["prompt_sha256"],
+                "schema_sha256": call["schema_sha256"],
+                "recipe_hash": run.recipe.recipe_hash,
+                "seed": call["seed"],
+                "sample_index": call["sample_index"],
+                "schema_kind": call["schema_kind"],
+                "family": call["family"],
+                "angle": call["angle"],
+                "frozen_alternate_source_sha256": call.get("frozen_alternate_source_sha256"),
+                "frozen_alternate_source_provenance": call.get("frozen_alternate_source_provenance"),
+                "failure": row.get("failure") or failure,
+                "inference_reason": row.get("inference_reason") or getattr(result, "reason", None),
+                "outcome": row.get("outcome") if row.get("outcome") not in (None, "in_progress") else outcome,
+                "raw_response_text": raw_text,
+                "raw_response_sha256": hashlib.sha256(raw_text.encode("utf-8")).hexdigest(),
+                "raw_path": raw_path,
+                "downstream_manifest_path": downstream["downstream_manifest_path"] if downstream else None,
+                "downstream_manifest_key": downstream["downstream_manifest_key"] if downstream else None,
+            }
+        )
+        rows.append(row)
+    run.store.append_attempts(rows)
+    return rows
+
+
+def _qwen_clean_logical_records(run, specs_root, manifest_path):
+    clean = set()
+    for spec_file in Path(specs_root).glob("*.json"):
+        try:
+            data = json.loads(spec_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if (
+            data.get("provider") == "qwen"
+            and data.get("experiment_id") == run.experiment_id
+            and data.get("failure") is None
+            and data.get("unclear") is False
+            and isinstance(data.get("spec"), str)
+            and data["spec"].strip()
+        ):
+            clean.add((data.get("sha"), "spec", 1))
+    path = Path(manifest_path)
+    latest = {}
+    if path.exists():
+        with open(path, encoding="utf-8") as handle:
+            for line in handle:
+                if not line.strip():
+                    continue
+                try:
+                    data = json.loads(line)
+                except ValueError:
+                    continue
+                if (
+                    data.get("provider") == "qwen"
+                    and data.get("experiment_id") == run.experiment_id
+                ):
+                    key = (data.get("sha"), data.get("family"), data.get("sample_index", 1))
+                    latest[key] = data
+    for key, data in latest.items():
+        if data.get("validation_reason") is None and data.get("patch_path"):
+            clean.add(key)
+    return clean
+
+
+def _git_run_metadata():
+    try:
+        commit = subprocess.run(
+            ["git", "-C", str(ROOT.parent), "rev-parse", "HEAD"],
+            capture_output=True,
+            text=True,
+            check=False,
+        ).stdout.strip() or None
+        dirty = bool(
+            subprocess.run(
+                ["git", "-C", str(ROOT.parent), "status", "--porcelain", "--untracked-files=no"],
+                capture_output=True,
+                text=True,
+                check=False,
+            ).stdout.strip()
+        )
+        return {"commit": commit, "dirty": dirty}
+    except OSError:
+        return {"commit": None, "dirty": None}
+
+
+def _source_file_metadata(path):
+    if path is None:
+        path = PILOT_CAPSULES_PATH
+    source_path = Path(path)
+    try:
+        digest = hashlib.sha256(source_path.read_bytes()).hexdigest()
+    except OSError:
+        digest = None
+    return {"path": str(source_path), "hash": digest}
+
+
+def _start_qwen_run(recipe_path, experiment_id, capsules_path=None, frozen_source=None, jobs=1):
+    if not recipe_path:
+        raise ValueError("Qwen live runs require an explicit recipe")
+    if not experiment_id:
+        raise ValueError("Qwen live runs require an explicit experiment ID")
+    recipe = inference.load_recipe(recipe_path)
+    if recipe.identity["provider"] != "qwen":
+        raise ValueError("Qwen live runs require a recipe whose provider is qwen")
+    endpoint_env = recipe.server["base_url_env"]
+    endpoint = os.environ.get(endpoint_env)
+    if not endpoint:
+        raise ValueError(f"Qwen live runs require ${endpoint_env}")
+    metadata = {
+        "git": _git_run_metadata(),
+        "recipe": {"path": str(Path(recipe_path)), "hash": recipe.recipe_hash},
+        "model": dict(recipe.identity),
+        "server": {
+            "api": recipe.server["api"],
+            "base_url": endpoint,
+            "engine": dict(recipe.engine),
+        },
+        "requested_jobs": 1,
+        "instance_type": "gh200",
+        "instance_price_usd_per_hour": recipe.cost["lambda_usd_per_hour"],
+        "capsule_source": _source_file_metadata(capsules_path),
+        "command_args": list(sys.argv),
+        "runtime_versions": {"python": sys.version.split()[0]},
+    }
+    if frozen_source is not None:
+        metadata["frozen_alternate_source"] = {
+            "path": str(frozen_source.path),
+            "sha256": frozen_source.file_sha256,
+            "declared_sha256": frozen_source.declared_sha256,
+            "provenance": frozen_source.provenance,
+        }
+    metadata["requested_jobs"] = jobs
+    store = experiment.start_run(experiment_id, metadata)
+    client = qwen.QwenClient(recipe, endpoint=endpoint)
+    return _QwenRun(experiment_id, recipe, store, client)
+
+
 def _readable_parent_paths_impl(repo, parent, paths):
     """The subset of `paths` that actually exists at `parent`, plus what was skipped.
 
@@ -342,25 +816,65 @@ def load_pilot_capsules(path=None):
 
 
 def run_generation(pilot=True, family=None, limit=None, dry_run=False,
-                   capsules_path=None, resume=False):
+                   capsules_path=None, resume=False, provider="claude",
+                   recipe=None, experiment_id=None, alternate_specs=None,
+                   jobs=1):
     """Run generation driver or plan dry-run."""
+    if provider not in ("claude", "qwen"):
+        raise ValueError("provider must be claude or qwen")
+    if isinstance(jobs, bool) or not isinstance(jobs, int) or jobs < 1:
+        raise ValueError("jobs must be at least 1")
+    if jobs > 1:
+        raise ValueError("jobs > 1 is deferred to Task 5")
+    if provider == "qwen" and not dry_run and not recipe:
+        raise ValueError("Qwen live runs require an explicit recipe")
+    if provider == "qwen" and not dry_run and not experiment_id:
+        raise ValueError("Qwen live runs require an explicit experiment ID")
+
     capsules = load_pilot_capsules(capsules_path)
     validated_records = record.read_all(record.VALIDATED)
+
+    qwen_run = None
+    qwen_recipe = None
+    frozen_source = None
+    if provider == "qwen":
+        if recipe:
+            qwen_recipe = inference.load_recipe(recipe)
+        if alternate_specs:
+            frozen_source = _load_frozen_alternate_source(alternate_specs)
+        if not dry_run:
+            qwen_run = _start_qwen_run(
+                recipe,
+                experiment_id,
+                capsules_path=capsules_path,
+                frozen_source=frozen_source,
+                jobs=jobs,
+            )
 
     # Every artifact under out/ routes with the capsule source: the pilot
     # keeps miner/out/patches and miner/out/specs exactly as today; a
     # custom --capsules run writes to out/patches-<stem> and
     # out/specs-<stem> so the held-out run can never pool into (or read
     # from) the fitted set.
-    patches_root = patches_root_for(capsules_path)
-    specs_root = specs_root_for(capsules_path)
-    manifest_path = manifest_path_for(capsules_path)
+    routed_experiment_id = experiment_id if provider == "qwen" else None
+    patches_root = patches_root_for(capsules_path, routed_experiment_id)
+    specs_root = specs_root_for(capsules_path, routed_experiment_id)
+    manifest_path = manifest_path_for(capsules_path, routed_experiment_id)
     # The patch_path strings in the manifest are relative to the BenchMe
     # repo root (patchrun resolves them against record.BENCH). The repo
     # layout is fixed: <repo>/<ROOT.name>/<out>/... -- record.OUT is
     # ROOT/out in production, and tests route it under tmp_path, so build
     # the prefix from the layout names rather than filesystem relative_to.
-    patches_rel = (Path(ROOT.name) / record.OUT.name / patches_root.name).as_posix()
+    if routed_experiment_id is None:
+        patches_rel = (Path(ROOT.name) / record.OUT.name / patches_root.name).as_posix()
+    else:
+        patches_rel = (
+            Path(ROOT.name)
+            / record.OUT.name
+            / "inference"
+            / routed_experiment_id
+            / "patches"
+        ).as_posix()
 
     if limit is not None:
         capsules = capsules[:limit]
@@ -370,7 +884,7 @@ def run_generation(pilot=True, family=None, limit=None, dry_run=False,
     # panel, and an unevenly-probed capsule is exactly what made the pilot's
     # headline a floor rather than a measurement -- so it is regenerated, not
     # kept. Skipping is by capsule, so no capsule is ever half-written twice.
-    if resume:
+    if resume and provider == "claude":
         done, interrupted = completed_capsules(manifest_path)
         before = len(capsules)
         capsules = [c for c in capsules if c["sha"] not in done]
@@ -378,7 +892,12 @@ def run_generation(pilot=True, family=None, limit=None, dry_run=False,
               "%d of %d capsules to run"
               % (len(done), len(interrupted & {c["sha"] for c in capsules}),
                  len(capsules), before))
-    clean_fams = clean_families(manifest_path) if resume else {}
+    clean_fams = clean_families(manifest_path) if resume and provider == "claude" else {}
+    qwen_clean = (
+        _qwen_clean_logical_records(qwen_run, specs_root, manifest_path)
+        if resume and provider == "qwen"
+        else set()
+    )
 
     # A selected capsule that is not in the validated corpus means the
     # selection and the corpus have diverged: generating against stale
@@ -398,6 +917,10 @@ def run_generation(pilot=True, family=None, limit=None, dry_run=False,
     }
 
     if dry_run:
+        provider_label = (
+            qwen_recipe.identity["served_model_alias"] if provider == "qwen" and qwen_recipe else "Qwen"
+            if provider == "qwen" else "Sonnet"
+        )
         print("=== Mutant and Alternate Generation Plan (DRY RUN) ===")
         print(f"Capsules selected: {len(capsules)}")
         print(f"Target family filter: {family or 'all'}")
@@ -424,10 +947,15 @@ def run_generation(pilot=True, family=None, limit=None, dry_run=False,
         # ---------------------------------------------------------------------
         # 1. SPEC
         # ---------------------------------------------------------------------
-        run_spec = family in (None, "spec", "alternate")
+        run_spec = family in (None, "spec", "alternate") and not (
+            provider == "qwen" and family == "alternate"
+        )
         spec_file = specs_root / f"{sha12}.json"
 
-        if spec_file.exists():
+        load_existing_spec = provider == "claude" or (
+            provider == "qwen" and (sha, "spec", 1) in qwen_clean
+        )
+        if spec_file.exists() and load_existing_spec:
             try:
                 with open(spec_file, "r", encoding="utf-8") as sf:
                     sdata = json.load(sf)
@@ -437,10 +965,10 @@ def run_generation(pilot=True, family=None, limit=None, dry_run=False,
             except Exception:
                 pass
 
-        if run_spec and not spec_file.exists():
+        if run_spec and (not spec_file.exists() or not load_existing_spec):
             planned["spec_calls"] += 1
             if dry_run:
-                print("  [spec] Planned: 1 LLM call (Sonnet, region context)")
+                print(f"  [spec] Planned: 1 LLM call ({provider_label}, region context)")
             else:
                 ref_diff = validate.make_patch(record.REPO, parent, sha, code_paths)
                 reg_chunks = []
@@ -461,13 +989,25 @@ def run_generation(pilot=True, family=None, limit=None, dry_run=False,
                 regions_text = "\n".join(reg_chunks)
 
                 prompt_text = prompts.build_spec_prompt(subject, ref_diff, regions_text)
-                prompt_sha = hashlib.sha256(prompt_text.encode("utf-8")).hexdigest()
+                prompt_sha = prompt_sha256(prompt_text)
 
-                res = llm.call(prompt_text, model="sonnet")
+                if provider == "qwen":
+                    call_info = _qwen_call(
+                        qwen_run, prompt_text, "spec", 1, sha
+                    )
+                    res = call_info["result"]
+                else:
+                    res = llm.call(prompt_text, model="sonnet")
                 raise_if_session_limited(res)
                 val = validate_response.validate(res.text, "spec")
 
-                if res.tool_events != 0 or not res.ok or not val.ok:
+                qwen_failure = failure_kind_for(res) if provider == "qwen" else None
+                if (
+                    (provider == "qwen" and qwen_failure is not None)
+                    or res.tool_events != 0
+                    or not res.ok
+                    or not val.ok
+                ):
                     # OUR failure (tool event, harness error) and the
                     # GENERATOR's failure (malformed JSON) are different facts
                     # and must not both be recorded as `unclear`. `unclear` is
@@ -477,7 +1017,7 @@ def run_generation(pilot=True, family=None, limit=None, dry_run=False,
                     # to the commit, which is the one thing this project forbids
                     # outright.
                     spec_unclear = True
-                    failure_kind = failure_kind_for(res) or "invalid"
+                    failure_kind = qwen_failure or failure_kind_for(res) or "invalid"
                     sdata = {
                         "sha": sha,
                         "spec": None,
@@ -489,7 +1029,10 @@ def run_generation(pilot=True, family=None, limit=None, dry_run=False,
                         "cost_usd": res.cost_usd,
                         "elapsed_ms": res.elapsed_ms,
                         "tool_events": res.tool_events,
-                        "validation_reason": val.reason if val else "apparatus",
+                        "validation_reason": (
+                            res.reason if provider == "qwen" and qwen_failure
+                            else val.reason if val else "apparatus"
+                        ),
                         "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
                     }
                 else:
@@ -511,6 +1054,10 @@ def run_generation(pilot=True, family=None, limit=None, dry_run=False,
                         "validation_reason": None,
                         "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
                     }
+
+                if provider == "qwen":
+                    sdata.update(_qwen_result_fields(qwen_run, res, call_info["request_id"]))
+                    _qwen_record_attempts(qwen_run, call_info)
 
                 specs_root.mkdir(parents=True, exist_ok=True)
                 with open(spec_file, "w", encoding="utf-8") as sf:
@@ -575,19 +1122,26 @@ def run_generation(pilot=True, family=None, limit=None, dry_run=False,
                         "validation_reason": None,
                         "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
                     }
+                    if provider == "qwen":
+                        manifest_rec.update(_qwen_config_fields(qwen_run))
                     append_manifest(manifest_rec, manifest_path)
 
         # ---------------------------------------------------------------------
         # 3. SEMANTIC
         # ---------------------------------------------------------------------
+        qwen_semantic_complete = provider == "qwen" and all(
+            (sha, "semantic", index) in qwen_clean
+            for index in range(1, len(prompts.ANGLES) + 1)
+        )
         run_sem = (family in (None, "semantic")
-                   and "semantic" not in done_fams)
+                   and "semantic" not in done_fams
+                   and not qwen_semantic_complete)
         if family in (None, "semantic") and not run_sem:
             print("  [semantic] already generated cleanly, skipping (resume)")
         if run_sem:
             planned["semantic_calls"] += len(prompts.ANGLES)
             if dry_run:
-                print(f"  [semantic] Planned: {len(prompts.ANGLES)} LLM calls (Sonnet, 4 angles)")
+                print(f"  [semantic] Planned: {len(prompts.ANGLES)} LLM calls ({provider_label}, 4 angles)")
             else:
                 sources_parent = {}
                 regions_by_path = {}
@@ -618,7 +1172,7 @@ def run_generation(pilot=True, family=None, limit=None, dry_run=False,
                             "provenance": f"semantic:{angle}",
                             "patch_path": None,
                             "patch_sha256": None,
-                            "model": "sonnet",
+                            "model": "sonnet" if provider == "claude" else None,
                             "angle": angle,
                             "prompt_sha256": None,
                             "context_kind": "region",
@@ -634,6 +1188,8 @@ def run_generation(pilot=True, family=None, limit=None, dry_run=False,
                             "raw_text": None,
                             "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
                         }
+                        if provider == "qwen":
+                            manifest_rec.update(_qwen_config_fields(qwen_run))
                         append_manifest(manifest_rec, manifest_path)
                 else:
                     ref_diff = validate.make_patch(record.REPO, parent, sha, mutable_paths)
@@ -649,18 +1205,37 @@ def run_generation(pilot=True, family=None, limit=None, dry_run=False,
                 out_dir.mkdir(parents=True, exist_ok=True)
 
                 for sem_idx, angle in enumerate(prompts.ANGLES, 1):
+                    if provider == "qwen" and (sha, "semantic", sem_idx) in qwen_clean:
+                        print(f"  [semantic] angle {sem_idx} already generated cleanly, skipping (resume)")
+                        continue
                     prompt_text = prompts.build_mutant_prompt(
                         subject, regions_text, ref_diff, angle, ", ".join(mutable_paths)
                     )
-                    prompt_sha = hashlib.sha256(prompt_text.encode("utf-8")).hexdigest()
+                    prompt_sha = prompt_sha256(prompt_text)
 
-                    res = llm.call(prompt_text, model="sonnet")
+                    if provider == "qwen":
+                        call_info = _qwen_call(
+                            qwen_run,
+                            prompt_text,
+                            "semantic",
+                            sem_idx,
+                            sha,
+                            angle=angle,
+                        )
+                        res = call_info["result"]
+                    else:
+                        res = llm.call(prompt_text, model="sonnet")
                     raise_if_session_limited(res)
                     val_reason = None
                     data = {}
 
-                    if res.tool_events != 0 or not res.ok:
-                        val_reason = failure_kind_for(res)
+                    qwen_failure = failure_kind_for(res) if provider == "qwen" else None
+                    if (
+                        (provider == "qwen" and qwen_failure is not None)
+                        or res.tool_events != 0
+                        or not res.ok
+                    ):
+                        val_reason = qwen_failure or failure_kind_for(res)
                     else:
                         val = validate_response.validate(res.text, "mutant")
                         if not val.ok:
@@ -704,7 +1279,7 @@ def run_generation(pilot=True, family=None, limit=None, dry_run=False,
                         "provenance": f"semantic:{angle}",
                         "patch_path": patch_path_str,
                         "patch_sha256": p_sha256,
-                        "model": "sonnet",
+                        "model": "sonnet" if provider == "claude" else None,
                         "angle": angle,
                         "prompt_sha256": prompt_sha,
                         "context_kind": "region",
@@ -720,13 +1295,35 @@ def run_generation(pilot=True, family=None, limit=None, dry_run=False,
                         "raw_text": res.text if val_reason is not None else None,
                         "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
                     }
+                    if provider == "qwen":
+                        manifest_rec.update(
+                            _qwen_result_fields(qwen_run, res, call_info["request_id"])
+                        )
+                        manifest_rec["sample_index"] = sem_idx
+                        manifest_rec.update(
+                            _qwen_manifest_link(
+                                qwen_run, sha, "semantic", sem_idx, manifest_path
+                            )
+                        )
+                        downstream_link = (
+                            manifest_rec if manifest_rec.get("patch_path") else None
+                        )
+                        _qwen_record_attempts(
+                            qwen_run,
+                            call_info,
+                            downstream_link,
+                        )
                     append_manifest(manifest_rec, manifest_path)
 
         # ---------------------------------------------------------------------
         # 4. ALTERNATE
         # ---------------------------------------------------------------------
+        qwen_alternate_complete = provider == "qwen" and all(
+            (sha, "alternate", index) in qwen_clean for index in (1, 2)
+        )
         run_alt = (family in (None, "alternate")
-                   and "alternate" not in done_fams)
+                   and "alternate" not in done_fams
+                   and not qwen_alternate_complete)
         if family in (None, "alternate") and not run_alt:
             print("  [alternate] already generated cleanly, skipping (resume)")
         # In a dry run no spec call was made, so `spec_text` is None for every
@@ -734,8 +1331,29 @@ def run_generation(pilot=True, family=None, limit=None, dry_run=False,
         # planned -- silently hiding the entire too-strict control from the
         # plan. The dry run must predict what a real run WILL do, so it gates
         # only on what is knowable without calling the model.
-        if dry_run:
+        frozen_spec_text = None
+        frozen_exclusion = None
+        if provider == "qwen":
+            if frozen_source is None:
+                frozen_exclusion = "frozen alternate source was not supplied"
+            elif frozen_source.error:
+                frozen_exclusion = frozen_source.error
+            elif sha not in frozen_source.entries:
+                frozen_exclusion = frozen_source.exclusions.get(
+                    sha, "capsule SHA is missing from the frozen source"
+                )
+            else:
+                frozen_spec_text = frozen_source.entries[sha]
+            spec_text = frozen_spec_text
+            spec_unclear = frozen_spec_text is None
+            spec_leaked = False
+
+        if dry_run and provider != "qwen":
             qualifies_alt = (len(code_paths) == 1)
+        elif dry_run and provider == "qwen":
+            qualifies_alt = len(code_paths) == 1 and frozen_spec_text is not None
+        elif provider == "qwen":
+            qualifies_alt = len(code_paths) == 1 and frozen_spec_text is not None
         else:
             qualifies_alt = ((len(code_paths) == 1) and (spec_text is not None)
                              and (not spec_unclear) and (not spec_leaked))
@@ -744,7 +1362,7 @@ def run_generation(pilot=True, family=None, limit=None, dry_run=False,
             if qualifies_alt:
                 planned["alternate_calls"] += 2
                 if dry_run:
-                    print("  [alternate] Planned: 2 LLM calls (Sonnet, whole-file context)")
+                    print(f"  [alternate] Planned: 2 LLM calls ({provider_label}, whole-file context)")
                 else:
                     path = code_paths[0]
                     alt_src, alt_skipped = readable_parent_paths(
@@ -755,19 +1373,40 @@ def run_generation(pilot=True, family=None, limit=None, dry_run=False,
                     src_parent = alt_src[path]
                     # NOTE: build_alternate_prompt takes NO reference diff
                     prompt_text = prompts.build_alternate_prompt(subject, spec_text, src_parent, path)
-                    prompt_sha = hashlib.sha256(prompt_text.encode("utf-8")).hexdigest()
+                    prompt_sha = prompt_sha256(prompt_text)
 
                     out_dir = patches_root / sha12
                     out_dir.mkdir(parents=True, exist_ok=True)
 
                     for alt_idx in range(1, 3):
-                        res = llm.call(prompt_text, model="sonnet")
+                        if provider == "qwen" and (sha, "alternate", alt_idx) in qwen_clean:
+                            print(f"  [alternate] position {alt_idx} already generated cleanly, skipping (resume)")
+                            continue
+                        if provider == "qwen":
+                            call_info = _qwen_call(
+                                qwen_run,
+                                prompt_text,
+                                "alternate",
+                                alt_idx,
+                                sha,
+                            )
+                            call_info["frozen_alternate_source_sha256"] = frozen_source.file_sha256
+                            call_info["frozen_alternate_source_provenance"] = frozen_source.provenance
+                            res = call_info["result"]
+                        else:
+                            call_info = None
+                            res = llm.call(prompt_text, model="sonnet")
                         raise_if_session_limited(res)
                         val_reason = None
                         data = {}
 
-                        if res.tool_events != 0 or not res.ok:
-                            val_reason = failure_kind_for(res)
+                        qwen_failure = failure_kind_for(res) if provider == "qwen" else None
+                        if (
+                            (provider == "qwen" and qwen_failure is not None)
+                            or res.tool_events != 0
+                            or not res.ok
+                        ):
+                            val_reason = qwen_failure or failure_kind_for(res)
                         else:
                             val = validate_response.validate(res.text, "alternate")
                             if not val.ok:
@@ -794,10 +1433,10 @@ def run_generation(pilot=True, family=None, limit=None, dry_run=False,
                         manifest_rec = {
                             "sha": sha,
                             "family": "alternate",
-                            "provenance": "alternate",
+                            "provenance": "alternate" if provider == "claude" else f"alternate:{alt_idx}",
                             "patch_path": patch_path_str,
                             "patch_sha256": p_sha256,
-                            "model": "sonnet",
+                            "model": "sonnet" if provider == "claude" else None,
                             "angle": None,
                             "prompt_sha256": prompt_sha,
                             "context_kind": "whole_file",
@@ -813,11 +1452,37 @@ def run_generation(pilot=True, family=None, limit=None, dry_run=False,
                             "raw_text": res.text if val_reason is not None else None,
                             "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
                         }
+                        if provider == "qwen":
+                            manifest_rec.update(
+                                _qwen_result_fields(qwen_run, res, call_info["request_id"])
+                            )
+                            manifest_rec["frozen_alternate_source_sha256"] = (
+                                frozen_source.file_sha256
+                            )
+                            manifest_rec["frozen_alternate_source_provenance"] = (
+                                frozen_source.provenance
+                            )
+                            manifest_rec["sample_index"] = alt_idx
+                            manifest_rec.update(
+                                _qwen_manifest_link(
+                                    qwen_run, sha, "alternate", alt_idx, manifest_path
+                                )
+                            )
+                            downstream_link = (
+                                manifest_rec if manifest_rec.get("patch_path") else None
+                            )
+                            _qwen_record_attempts(
+                                qwen_run,
+                                call_info,
+                                downstream_link,
+                            )
                         append_manifest(manifest_rec, manifest_path)
             else:
-                if dry_run:
+                if provider == "qwen" and frozen_exclusion:
+                    reason = frozen_exclusion
+                else:
                     reason = "multi-file capsule" if len(code_paths) != 1 else "spec unclear/leaked/missing"
-                    print(f"  [alternate] Excluded ({reason})")
+                print(f"  [alternate] Excluded ({reason})")
 
     if dry_run:
         print("\nSummary of planned work:")
@@ -850,12 +1515,32 @@ def main():
     parser.add_argument("--dry-run", action="store_true", help="Plan and print without making LLM calls or writing files.")
     parser.add_argument("--resume", action="store_true",
                         help="Skip capsules already generated cleanly; retry any the session limit interrupted.")
+    parser.add_argument("--provider", choices=["claude", "qwen"], default="claude",
+                        help="Generation provider (default: claude).")
+    parser.add_argument("--recipe", default=None,
+                        help="Pinned Qwen recipe; required for Qwen live calls.")
+    parser.add_argument("--experiment-id", default=None,
+                        help="Stable Qwen experiment ID; required for Qwen live calls.")
+    parser.add_argument("--alternate-specs", default=None,
+                        help="Read-only frozen SHA-to-spec source for Qwen alternates.")
+    parser.add_argument("--jobs", type=int, default=1,
+                        help="Provider concurrency; values above 1 are deferred to Task 5.")
     args = parser.parse_args()
+
+    if args.jobs != 1:
+        parser.error("--jobs values above 1 are deferred to Task 5")
+    if args.provider == "qwen" and not args.dry_run:
+        if not args.recipe:
+            parser.error("--recipe is required for Qwen live calls")
+        if not args.experiment_id:
+            parser.error("--experiment-id is required for Qwen live calls")
 
     try:
         run_generation(pilot=args.pilot, family=args.family, limit=args.limit,
                        dry_run=args.dry_run, capsules_path=args.capsules,
-                       resume=args.resume)
+                       resume=args.resume, provider=args.provider,
+                       recipe=args.recipe, experiment_id=args.experiment_id,
+                       alternate_specs=args.alternate_specs, jobs=args.jobs)
     except SessionLimitReached as exc:
         # Quota exhausted. Exit cleanly instead of letting every remaining
         # call refuse: measured at ~0.4 refusals/second, 69 then 70 of them on

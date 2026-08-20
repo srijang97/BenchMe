@@ -10,6 +10,8 @@ import sys
 import unittest.mock as mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import generate
+import experiment
+import inference
 import mutate_operator
 import prompts
 import llm
@@ -481,3 +483,610 @@ def test_generate_alternate_patch_honours_routing(tmp_path, monkeypatch):
     patches_root, _ = _run_all_families(generate, out, caps_file, monkeypatch)
     alternate_patches = list((patches_root / ("a" * 12)).glob("alternate-*.patch"))
     assert alternate_patches, "alternate patches must be written under the routed root"
+
+
+# --------------------------------------------------------------------------
+# Task 4 provider/experiment contract. These tests are deliberately below
+# the legacy tests so the unchanged Claude path remains an executable oracle.
+# --------------------------------------------------------------------------
+def test_default_generation_keeps_explicit_sonnet_call(tmp_path, monkeypatch):
+    caps_file = _capsules_file(tmp_path)
+    _monkeypatch_out(tmp_path, monkeypatch)
+    sha = "a" * 40
+    calls = []
+
+    monkeypatch.setattr(
+        generate.record,
+        "read_all",
+        lambda kind: {sha: {"sha": sha, "files": ["foo.py", "tests/test_foo.py"]}},
+    )
+    monkeypatch.setattr(generate, "get_file_content", lambda repo, commit, path: _SRC)
+    monkeypatch.setattr(generate.validate, "make_patch", lambda *args: _REF_DIFF)
+    monkeypatch.setattr(generate.regions, "changed_lines", lambda *args, **kwargs: [2])
+    monkeypatch.setattr(
+        generate.regions,
+        "enclosing_regions",
+        lambda src, lines: [generate.regions.Region(1, 3, "function", "target")],
+    )
+
+    def legacy_call(prompt, model="sonnet", timeout=300):
+        calls.append((prompt, model, timeout))
+        return _fake_llm_call(prompt, model=model, timeout=timeout)
+
+    monkeypatch.setattr(generate.llm, "call", legacy_call)
+    generate.run_generation(
+        pilot=False,
+        family="spec",
+        limit=1,
+        capsules_path=str(caps_file),
+    )
+
+    assert calls
+    assert [(model, timeout) for _prompt, model, timeout in calls] == [("sonnet", 300)]
+
+
+def test_experiment_path_helpers_are_additive_and_do_not_create_directories(tmp_path, monkeypatch):
+    output_root = tmp_path / "inference"
+    monkeypatch.setattr(experiment, "DEFAULT_OUTPUT_ROOT", output_root)
+
+    patches = generate.patches_root_for(None, "qwen-arm")
+    specs = generate.specs_root_for(None, "qwen-arm")
+    manifest = generate.manifest_path_for(None, "qwen-arm")
+
+    assert patches == output_root / "qwen-arm" / "patches"
+    assert specs == output_root / "qwen-arm" / "specs"
+    assert manifest == patches / "manifest.jsonl"
+    assert not output_root.exists()
+
+
+@pytest.mark.parametrize("unsafe_id", ["../escape", "a/b", "\\absolute", "CON", "qwen/arm"])
+def test_experiment_path_helpers_reject_unsafe_ids_without_writing(tmp_path, monkeypatch, unsafe_id):
+    monkeypatch.setattr(experiment, "DEFAULT_OUTPUT_ROOT", tmp_path / "inference")
+    with pytest.raises(ValueError):
+        generate.patches_root_for(None, unsafe_id)
+    assert not (tmp_path / "inference").exists()
+
+
+@pytest.mark.parametrize(
+    "kwargs, message",
+    [
+        ({"provider": "qwen", "experiment_id": "qwen-live"}, "recipe"),
+        ({"provider": "qwen", "recipe": "missing.json"}, "experiment"),
+    ],
+)
+def test_qwen_live_requires_recipe_and_experiment_id(kwargs, message):
+    with pytest.raises(ValueError, match=message):
+        generate.run_generation(pilot=True, limit=0, dry_run=False, **kwargs)
+
+
+def test_jobs_above_one_is_explicitly_deferred_to_task_5():
+    with pytest.raises(ValueError, match="Task 5|jobs"):
+        generate.run_generation(pilot=True, limit=0, dry_run=True, jobs=2)
+
+
+def test_qwen_provider_error_is_not_reclassified_as_apparatus():
+    result = _result(ok=False, failure="error", rc=7)
+    result.provenance = inference.InferenceProvenance(provider="qwen")
+    assert generate.failure_kind_for(result) == "error"
+
+
+@pytest.mark.parametrize(
+    "failure, reason, expected",
+    [("apparatus", "output_limit", "apparatus"), ("invalid", "unparseable", "invalid")],
+)
+def test_qwen_failure_kinds_remain_distinct(failure, reason, expected):
+    result = _result(ok=False, failure=failure, rc=7)
+    result.reason = reason
+    result.provenance = inference.InferenceProvenance(provider="qwen")
+    assert generate.failure_kind_for(result) == expected
+
+
+def test_dry_run_both_providers_makes_no_provider_calls_or_files(tmp_path, monkeypatch, capsys):
+    caps_file = _capsules_file(tmp_path)
+    output_root = tmp_path / "inference"
+    monkeypatch.setattr(experiment, "DEFAULT_OUTPUT_ROOT", output_root)
+    monkeypatch.setattr(
+        generate,
+        "load_pilot_capsules",
+        lambda path=None: [_capsule("a" * 40)],
+    )
+    monkeypatch.setattr(
+        generate.record,
+        "read_all",
+        lambda kind: {"a" * 40: {"sha": "a" * 40, "files": ["foo.py"]}},
+    )
+    calls = []
+    monkeypatch.setattr(generate.llm, "call", lambda *args, **kwargs: calls.append(args))
+    monkeypatch.setattr(generate, "get_file_content", lambda *args: _SRC)
+    before = sorted(str(path.relative_to(tmp_path)) for path in tmp_path.rglob("*"))
+
+    generate.run_generation(
+        pilot=False,
+        family="spec",
+        dry_run=True,
+        capsules_path=str(caps_file),
+    )
+    generate.run_generation(
+        pilot=False,
+        family="spec",
+        dry_run=True,
+        capsules_path=str(caps_file),
+        provider="qwen",
+        recipe=str(Path(generate.ROOT) / "recipes" / "qwen3.8-27b-bf16-nonthinking.json"),
+        experiment_id="qwen-dry-run",
+    )
+
+    after = sorted(str(path.relative_to(tmp_path)) for path in tmp_path.rglob("*"))
+    assert calls == []
+    assert before == after
+    assert not output_root.exists()
+    assert "0 calls executed during dry-run" in capsys.readouterr().out
+
+
+class _FakeQwenClient:
+    instances = []
+    calls = []
+    responses = []
+
+    def __init__(self, recipe, endpoint=None, **kwargs):
+        self.recipe = recipe
+        self.endpoint = endpoint
+        type(self).instances.append(self)
+
+    def complete(self, prompt, schema, seed, **kwargs):
+        family = kwargs.get("family")
+        type(self).calls.append(
+            {
+                "prompt": prompt,
+                "schema": schema,
+                "seed": seed,
+                "family": family,
+                **kwargs,
+            }
+        )
+        response = type(self).responses.pop(0) if type(self).responses else None
+        if response is None:
+            if family == "spec":
+                response = {"spec": "The behavior should handle positive inputs.", "unclear": False}
+            elif family in ("semantic", "mutant"):
+                from regions import Region, render_region
+
+                region = render_region(
+                    _SRC,
+                    [Region(start=1, end=3, kind="function", name="target")],
+                    changed=[2],
+                )
+                response = {
+                    "region": region,
+                    "why_wrong": "changes the boundary",
+                    "distinguishing_input": "x == 1",
+                    "confidence": "medium",
+                }
+            else:
+                response = {
+                    "full_file": _SRC.replace("x + 1", "x + 2"),
+                    "approach": "change the return expression",
+                    "confidence": "high",
+                }
+        provenance = inference.InferenceProvenance(
+            provider="qwen",
+            served_model_alias="benchme-qwen3.8-27b-bf16",
+            model_repository="Qwen/Qwen3.8-27B",
+            model_revision="1d4bf0f2ff6012fd82039f2fa52739d0dd7c60c0",
+            experiment_id=kwargs.get("experiment_id"),
+            run_id=kwargs.get("run_id"),
+            request_id=kwargs.get("request_id"),
+            recipe_hash=self.recipe.recipe_hash,
+            telemetry_ref="telemetry://fake",
+        )
+        return inference.LLMResult(
+            text=json.dumps(response),
+            tool_events=0,
+            cost_usd=0.0,
+            elapsed_ms=12.0,
+            num_turns=1,
+            rc=0,
+            ok=True,
+            failure=None,
+            parsed_json=response,
+            finish_reason="stop",
+            provenance=provenance,
+        )
+
+
+class _FailingQwenClient(_FakeQwenClient):
+    failure_kind = "error"
+    failure_reason = "connection_reset"
+
+    def complete(self, prompt, schema, seed, **kwargs):
+        result = super().complete(prompt, schema, seed, **kwargs)
+        result.text = "" if self.failure_kind == "error" else "not json"
+        result.ok = False
+        result.failure = self.failure_kind
+        result.reason = self.failure_reason
+        result.parsed_json = None
+        return result
+
+
+def _prepare_qwen_capsule(tmp_path, monkeypatch):
+    caps_file = _capsules_file(tmp_path)
+    sha = "a" * 40
+    monkeypatch.setattr(
+        generate.record,
+        "read_all",
+        lambda kind: {sha: {"sha": sha, "files": ["foo.py", "tests/test_foo.py"]}},
+    )
+    monkeypatch.setattr(generate, "get_file_content", lambda repo, commit, path: _SRC)
+    monkeypatch.setattr(generate.validate, "make_patch", lambda *args: _REF_DIFF)
+    monkeypatch.setattr(generate.regions, "changed_lines", lambda *args, **kwargs: [2])
+    monkeypatch.setattr(
+        generate.regions,
+        "enclosing_regions",
+        lambda src, lines: [generate.regions.Region(1, 3, "function", "target")],
+    )
+    monkeypatch.setenv("BENCHME_QWEN_BASE_URL", "http://qwen.test/v1")
+    monkeypatch.setattr(experiment, "DEFAULT_OUTPUT_ROOT", tmp_path / "inference")
+    _FakeQwenClient.calls = []
+    _FakeQwenClient.instances = []
+    _FakeQwenClient.responses = []
+    return caps_file, sha
+
+
+def _qwen_recipe_path(thinking=False):
+    name = "qwen3.8-27b-bf16-thinking.json" if thinking else "qwen3.8-27b-bf16-nonthinking.json"
+    return Path(generate.ROOT) / "recipes" / name
+
+
+def test_qwen_rows_are_observable_and_do_not_use_sonnet(tmp_path, monkeypatch):
+    caps_file, sha = _prepare_qwen_capsule(tmp_path, monkeypatch)
+    monkeypatch.setattr(generate.qwen, "QwenClient", _FakeQwenClient)
+
+    generate.run_generation(
+        pilot=False,
+        family="semantic",
+        limit=1,
+        capsules_path=str(caps_file),
+        provider="qwen",
+        recipe=str(_qwen_recipe_path()),
+        experiment_id="qwen-observable",
+    )
+
+    manifest = tmp_path / "inference" / "qwen-observable" / "patches" / "manifest.jsonl"
+    rows = [json.loads(line) for line in manifest.read_text(encoding="utf-8").splitlines()]
+    assert rows
+    row = next(row for row in rows if row["family"] == "semantic")
+    assert row["sha"] == sha
+    assert row["provider"] == "qwen"
+    assert row["model"] == "benchme-qwen3.8-27b-bf16"
+    assert row["model"] != "sonnet"
+    for field in (
+        "experiment_id",
+        "run_id",
+        "request_id",
+        "served_model_alias",
+        "model_repository",
+        "model_revision",
+        "recipe_hash",
+        "telemetry_ref",
+        "finish_reason",
+        "inference_reason",
+        "prompt_tokens",
+        "reasoning_tokens",
+        "completion_tokens",
+        "total_tokens",
+        "queue_ms",
+        "client_ttft_ms",
+        "server_ttft_ms",
+    ):
+        assert field in row
+
+    calls_path = next((tmp_path / "inference" / "qwen-observable" / "runs").glob("*/calls.jsonl"))
+    attempts = [json.loads(line) for line in calls_path.read_text(encoding="utf-8").splitlines()]
+    assert attempts and attempts[0]["raw_path"]
+    assert attempts[0]["downstream_manifest_path"] == "miner/out/inference/qwen-observable/patches/manifest.jsonl"
+    assert attempts[0]["downstream_manifest_key"] == row["manifest_key"]
+    raw_dir = calls_path.parent / "raw"
+    assert list(raw_dir.glob("*.txt"))
+
+
+def test_qwen_request_ids_and_seeds_are_one_per_logical_call(tmp_path, monkeypatch):
+    caps_file, _sha = _prepare_qwen_capsule(tmp_path, monkeypatch)
+    monkeypatch.setattr(generate.qwen, "QwenClient", _FakeQwenClient)
+    frozen = tmp_path / "frozen.json"
+    source_payload = {
+        "source_sha256": "f" * 64,
+        "provenance": {"provider": "claude", "model": "sonnet", "run": "frozen-v1"},
+        "specs": {
+            "a" * 40: {
+                "spec": "The behavior should handle positive inputs.",
+                "unclear": False,
+                "leaked": False,
+            }
+        },
+    }
+    frozen.write_text(json.dumps(source_payload), encoding="utf-8")
+
+    generate.run_generation(
+        pilot=False,
+        family=None,
+        limit=1,
+        capsules_path=str(caps_file),
+        provider="qwen",
+        recipe=str(_qwen_recipe_path()),
+        experiment_id="qwen-seeds",
+        alternate_specs=str(frozen),
+    )
+
+    assert len(_FakeQwenClient.calls) == 7
+    request_ids = [call["request_id"] for call in _FakeQwenClient.calls]
+    assert len(request_ids) == len(set(request_ids))
+    for call in _FakeQwenClient.calls:
+        prompt_sha = hashlib.sha256(call["prompt"].encode("utf-8")).hexdigest()
+        if call["family"] == "spec":
+            sample_index = 1
+        elif call["family"] == "mutant":
+            sample_index = prompts.ANGLES.index(call["angle"]) + 1
+        else:
+            sample_index = int(call["angle"].split(":", 1)[1])
+        assert call["seed"] == experiment.pilot_seed(prompt_sha, sample_index)
+
+
+def test_frozen_alternate_source_is_read_only_and_pairs_prompt_hashes(tmp_path, monkeypatch):
+    caps_file, _sha = _prepare_qwen_capsule(tmp_path, monkeypatch)
+    monkeypatch.setattr(generate.qwen, "QwenClient", _FakeQwenClient)
+    frozen = tmp_path / "frozen.json"
+    source_payload = {
+        "source_sha256": "f" * 64,
+        "provenance": {"provider": "claude", "model": "sonnet", "run": "frozen-v1"},
+        "specs": {
+            "a" * 40: {
+                "spec": "The behavior should handle positive inputs.",
+                "unclear": False,
+                "leaked": False,
+            }
+        },
+    }
+    frozen.write_text(json.dumps(source_payload, sort_keys=True), encoding="utf-8")
+    original = frozen.read_bytes()
+    hashes = []
+    for experiment_id, thinking in (
+        ("qwen-paired-nonthinking", False),
+        ("qwen-paired-thinking", True),
+    ):
+        _FakeQwenClient.calls = []
+        generate.run_generation(
+            pilot=False,
+            family="alternate",
+            limit=1,
+            capsules_path=str(caps_file),
+            provider="qwen",
+            recipe=str(_qwen_recipe_path(thinking)),
+            experiment_id=experiment_id,
+            alternate_specs=str(frozen),
+        )
+        hashes.append(
+            [hashlib.sha256(call["prompt"].encode("utf-8")).hexdigest() for call in _FakeQwenClient.calls]
+        )
+
+    assert hashes[0] == hashes[1]
+    assert frozen.read_bytes() == original
+
+
+def test_qwen_resume_skips_only_clean_same_experiment_records_and_gets_new_run(tmp_path, monkeypatch):
+    caps_file, _sha = _prepare_qwen_capsule(tmp_path, monkeypatch)
+    monkeypatch.setattr(generate.qwen, "QwenClient", _FakeQwenClient)
+
+    generate.run_generation(
+        pilot=False,
+        family="semantic",
+        limit=1,
+        capsules_path=str(caps_file),
+        provider="qwen",
+        recipe=str(_qwen_recipe_path()),
+        experiment_id="qwen-resume",
+    )
+    first_call_count = len(_FakeQwenClient.calls)
+    generate.run_generation(
+        pilot=False,
+        family="semantic",
+        limit=1,
+        capsules_path=str(caps_file),
+        provider="qwen",
+        recipe=str(_qwen_recipe_path()),
+        experiment_id="qwen-resume",
+        resume=True,
+    )
+
+    assert len(_FakeQwenClient.calls) == first_call_count
+    run_dirs = sorted((tmp_path / "inference" / "qwen-resume" / "runs").iterdir())
+    assert len(run_dirs) == 2
+    assert run_dirs[0].name != run_dirs[1].name
+
+
+@pytest.mark.parametrize(
+    "failure_kind, failure_reason",
+    [("error", "connection_reset"), ("apparatus", "output_limit"), ("invalid", "unparseable")],
+)
+def test_qwen_resume_does_not_treat_error_apparatus_or_invalid_as_done(
+    tmp_path, monkeypatch, failure_kind, failure_reason
+):
+    caps_file, _sha = _prepare_qwen_capsule(tmp_path, monkeypatch)
+    _FailingQwenClient.failure_kind = failure_kind
+    _FailingQwenClient.failure_reason = failure_reason
+    _FailingQwenClient.calls = []
+    monkeypatch.setattr(generate.qwen, "QwenClient", _FailingQwenClient)
+
+    kwargs = {
+        "pilot": False,
+        "family": "semantic",
+        "limit": 1,
+        "capsules_path": str(caps_file),
+        "provider": "qwen",
+        "recipe": str(_qwen_recipe_path()),
+        "experiment_id": "qwen-failure-resume",
+    }
+    generate.run_generation(**kwargs)
+    first_run_calls = len(_FailingQwenClient.calls)
+    generate.run_generation(resume=True, **kwargs)
+
+    assert first_run_calls == 4
+    assert len(_FailingQwenClient.calls) == 8
+    calls_path = next(
+        (tmp_path / "inference" / "qwen-failure-resume" / "runs").glob("*/calls.jsonl")
+    )
+    attempts = [json.loads(line) for line in calls_path.read_text(encoding="utf-8").splitlines()]
+    assert attempts
+    assert attempts[-1]["downstream_manifest_path"] is None
+    assert attempts[-1]["downstream_manifest_key"] is None
+    manifest = tmp_path / "inference" / "qwen-failure-resume" / "patches" / "manifest.jsonl"
+    manifest_rows = [json.loads(line) for line in manifest.read_text(encoding="utf-8").splitlines()]
+    assert manifest_rows[-1]["failure"] == failure_kind
+    assert manifest_rows[-1]["inference_reason"] == failure_reason
+
+
+def test_missing_or_unclear_frozen_alternate_is_visibly_excluded(tmp_path, monkeypatch, capsys):
+    caps_file, _sha = _prepare_qwen_capsule(tmp_path, monkeypatch)
+    monkeypatch.setattr(generate.qwen, "QwenClient", _FakeQwenClient)
+    frozen = tmp_path / "frozen.json"
+    frozen.write_text(
+        json.dumps(
+            {
+                "source_sha256": "f" * 64,
+                "provenance": "frozen-v1",
+                "specs": {
+                    "a" * 40: {
+                        "spec": "ambiguous",
+                        "unclear": True,
+                        "leaked": False,
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    generate.run_generation(
+        pilot=False,
+        family="alternate",
+        limit=1,
+        capsules_path=str(caps_file),
+        provider="qwen",
+        recipe=str(_qwen_recipe_path()),
+        experiment_id="qwen-frozen-exclude",
+        alternate_specs=str(frozen),
+    )
+
+    assert _FakeQwenClient.calls == []
+    assert "Excluded" in capsys.readouterr().out
+
+
+def test_qwen_resume_uses_latest_logical_record_not_any_historical_success(tmp_path):
+    run = mock.Mock(experiment_id="qwen-latest")
+    specs_root = tmp_path / "specs"
+    specs_root.mkdir()
+    manifest = tmp_path / "manifest.jsonl"
+    rows = [
+        {
+            "sha": "a" * 40,
+            "family": "semantic",
+            "sample_index": 1,
+            "provider": "qwen",
+            "experiment_id": "qwen-latest",
+            "patch_path": "miner/out/inference/qwen-latest/patches/a/semantic.patch",
+            "validation_reason": None,
+        },
+        {
+            "sha": "a" * 40,
+            "family": "semantic",
+            "sample_index": 1,
+            "provider": "qwen",
+            "experiment_id": "qwen-latest",
+            "patch_path": None,
+            "validation_reason": "error",
+        },
+    ]
+    manifest.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+
+    assert generate._qwen_clean_logical_records(run, specs_root, manifest) == set()
+
+
+def test_qwen_run_records_frozen_source_hash_and_provenance(tmp_path, monkeypatch):
+    caps_file, _sha = _prepare_qwen_capsule(tmp_path, monkeypatch)
+    monkeypatch.setattr(generate.qwen, "QwenClient", _FakeQwenClient)
+    frozen = tmp_path / "frozen.json"
+    frozen.write_text(
+        json.dumps(
+            {
+                "source_sha256": "f" * 64,
+                "provenance": {"provider": "claude", "run": "frozen-v1"},
+                "specs": {
+                    "a" * 40: {
+                        "spec": "The behavior should handle positive inputs.",
+                        "unclear": False,
+                        "leaked": False,
+                    }
+                },
+            },
+            sort_keys=True,
+        ),
+        encoding="utf-8",
+    )
+    generate.run_generation(
+        pilot=False,
+        family="alternate",
+        limit=1,
+        capsules_path=str(caps_file),
+        provider="qwen",
+        recipe=str(_qwen_recipe_path()),
+        experiment_id="qwen-frozen-metadata",
+        alternate_specs=str(frozen),
+    )
+    row = json.loads(
+        (tmp_path / "inference" / "qwen-frozen-metadata" / "patches" / "manifest.jsonl")
+        .read_text(encoding="utf-8")
+        .splitlines()[0]
+    )
+    assert row["frozen_alternate_source_sha256"] == hashlib.sha256(frozen.read_bytes()).hexdigest()
+    assert row["frozen_alternate_source_provenance"] == {"provider": "claude", "run": "frozen-v1"}
+
+
+def test_frozen_source_accepts_per_capsule_hash_and_model_provenance(tmp_path):
+    source = tmp_path / "per-capsule-frozen.json"
+    source.write_text(
+        json.dumps(
+            {
+                "capsules": [
+                    {
+                        "sha": "a" * 40,
+                        "spec": "stable behavior",
+                        "unclear": False,
+                        "leaked": False,
+                        "source_file_sha256": "f" * 64,
+                        "source_model_provenance": {"provider": "claude", "model": "sonnet"},
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    loaded = generate._load_frozen_alternate_source(source)
+    assert loaded.error is None
+    assert loaded.entries == {"a" * 40: "stable behavior"}
+
+
+def test_prompt_hashes_use_exact_utf8_builder_bytes():
+    subject = "Commit subject"
+    ref_diff = "--- a/foo.py\n+++ b/foo.py\n"
+    regions_text = "# region\nprint('x')\n"
+    prompts_to_hash = [
+        prompts.build_spec_prompt(subject, ref_diff, regions_text),
+        prompts.build_mutant_prompt(subject, regions_text, ref_diff, prompts.ANGLES[0], "foo.py"),
+        prompts.build_alternate_prompt(subject, "behavior", "print('x')\n", "foo.py"),
+    ]
+    hashes = [hashlib.sha256(value.encode("utf-8")).hexdigest() for value in prompts_to_hash]
+    assert hashes == [
+        "e2b641890ec08e066c6b5cffbe8f0711f997e22525baa129479ca02df922f9c7",
+        "2d20ebe0a34e0d8fed1a6558c2ce2325533698b2cdf1fc92a907e418893c6935",
+        "77624f383d0c6f6dfc8b3be8999e7b936c50dbdc1c84d4cdecd446bc12a3be58",
+    ]
+    assert hashes == [generate.prompt_sha256(value) for value in prompts_to_hash]
