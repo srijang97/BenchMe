@@ -1295,3 +1295,46 @@ surface exposes no subagent/reviewer dispatch capability; the controller
 performed the scoped diff/spec review and records that limitation rather than
 claiming approval. Exact commit SHA is pending the final exact-message
 commit/amend; final hash is recorded in the Task 4 report and controller handoff.
+
+## Checkpoint 2026-08-20 — Task 5 corrected pinned vLLM serving envelope
+
+Task 5 was implemented by Codex Agent 2 in the isolated
+`codex/qwen-thinking-optimization` checkout from BASE
+`5f5ba2e8faaca1ac21a7be23274357a5c04c369a`. The unsafe launch flag was removed
+without changing the pinned `benchme/vllm-gh200:0.27.1-6e448d0` image, model,
+revision, BF16 dtype, `qwen3` parser, max model length, max sequences, GPU
+utilization, private loopback bind, prefix caching, or per-request metrics.
+
+Strict TDD evidence:
+
+- The exact brief RED command failed `2 failed in 0.10s` because the old launch
+  still contained `--structured-outputs-config.enable_in_reasoning=True` and
+  both parser probes explicitly set the child field to true.
+- The same exact focused command GREEN passed `2 passed in 0.06s` after the
+  tests and minimal production change.
+- The final Qwen operations suite passed `32 passed in 1.17s`.
+- Relevant regressions passed `148 passed in 5.84s` across
+  `miner/tests/test_qwen.py`, `miner/tests/test_inference.py`, and
+  `miner/tests/test_generate.py`.
+- Git Bash syntax checks for
+  `ops/qwen/run_vllm_gh200.sh`, `ops/qwen/preflight_vllm_gh200.sh`, and
+  `ops/qwen/collect_evidence_vllm_gh200.sh` exited `0`; `git diff --check`
+  exited `0` with only existing CRLF normalization warnings.
+
+The run/preflight probes now call `parser.parse_args([])`, require a real
+`StructuredOutputsConfig`, and fail closed unless
+`config.enable_in_reasoning is False`. Startup, preflight, and evidence output
+each record `structured_outputs_enable_in_reasoning=false`. The runbook records
+the issue `https://github.com/vllm-project/vllm/issues/50948`, proposed PR
+`https://github.com/vllm-project/vllm/pull/50955`, the grammar-at-token-one
+root cause, the expected False attestation, exact named-container recovery
+commands, and the prohibition on patching/upgrading vLLM during this
+experiment.
+
+No SSH, container stop/start, Lambda contact, model call, historical-artifact
+mutation, pilot, push, PR, or merge occurred. Scoped manual review found no
+remaining implementation concern. Independent delegated review was
+unavailable because the current Codex tool surface exposes no subagent/reviewer
+dispatch capability; no delegated approval is claimed. The exact-message
+commit and complete report are recorded at
+`.superpowers/sdd/2026-08-20-qwen-thinking-optimization/task-5-report.md`.

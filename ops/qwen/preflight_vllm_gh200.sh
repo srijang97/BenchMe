@@ -98,17 +98,18 @@ from vllm.entrypoints.openai.cli_args import make_arg_parser
 from vllm.utils.argparse_utils import FlexibleArgumentParser
 
 parser = make_arg_parser(FlexibleArgumentParser())
-args = parser.parse_args(["--structured-outputs-config.enable_in_reasoning=True"])
+args = parser.parse_args([])
 config = args.structured_outputs_config
 if not isinstance(config, StructuredOutputsConfig):
     raise SystemExit(f"unexpected structured outputs config type: {type(config)!r}")
-if config.enable_in_reasoning is not True:
-    raise SystemExit(f"enable_in_reasoning did not resolve true: {config!r}")
+if config.enable_in_reasoning is not False:
+    raise SystemExit(f"enable_in_reasoning did not resolve false: {config!r}")
 print(config)
 print(config.enable_in_reasoning)
 '
 )"
 record structured_outputs_parser "$STRUCTURED_OUTPUTS_PROBE"
+record structured_outputs_enable_in_reasoning "false"
 
 if sudo docker container inspect "$CONTAINER_NAME" >/dev/null 2>&1; then
   record container_state "$(sudo docker container inspect --format '{{.State.Status}}' "$CONTAINER_NAME")"

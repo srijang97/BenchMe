@@ -159,26 +159,42 @@ Pinned help does not render the dotted child option
 `enable-in-reasoning` reports no matching argument. Parent help instead
 advertises `--structured-outputs-config STRUCTURED_OUTPUTS_CONFIG`, states
 that JSON keys may be passed individually, and shows
-`enable_in_reasoning=False` in its default. A grep for the parent alone would
-not prove the child is accepted, so both gates additionally run the pinned
-image's OpenAI serve parser with the exact hidden dotted form used by the
-launch command:
+`enable_in_reasoning=False` in its default. The active serving defect is the
+behavior documented by [vLLM issue #50948](https://github.com/vllm-project/vllm/issues/50948):
+when `enable_in_reasoning=True`, JSON grammar starts at token one, prevents
+Qwen's normal reasoning transition, and can classify the constrained answer as
+reasoning with `content=null`. The proposed repair remains open in
+[vLLM PR #50955](https://github.com/vllm-project/vllm/pull/50955); this
+experiment does not patch or upgrade vLLM.
+
+A grep for the parent alone would not prove the effective child default, so
+both gates run the pinned image's OpenAI serve parser without setting the child
+field:
 
 ```python
 parser = make_arg_parser(FlexibleArgumentParser())
-args = parser.parse_args(
-    ["--structured-outputs-config.enable_in_reasoning=True"]
-)
+args = parser.parse_args([])
 config = args.structured_outputs_config
 ```
 
-The gate requires `config` to be a `StructuredOutputsConfig` and
-`config.enable_in_reasoning is True`. Pinned `FlexibleArgumentParser` rewrites
-the dotted child into the parent JSON object before argparse validation
+The gate requires `config` to be a `StructuredOutputsConfig` and fails if
+`config.enable_in_reasoning is not False`. Pinned
+`FlexibleArgumentParser` still rewrites dotted children into the parent JSON
+object when explicitly supplied, so neither the launch command nor an
+environment/default path may reintroduce the unsafe true value. The probe
+prints and records the resolved config object, the exact boolean `False`, and
+`structured_outputs_enable_in_reasoning=false`.
+
+The launch command intentionally omits
+`--structured-outputs-config.enable_in_reasoning=True`; only the documented
+default is used. Do not set a structured-output override through a shell or
+container environment. If the parser probe does not attest `False`, stop and
+do not start the server.
+
+Pinned `FlexibleArgumentParser` rewrites the dotted child into the parent JSON
+object before argparse validation
 (`vllm/utils/argparse_utils.py:298-429`), and `make_arg_parser` is the parser
 builder used by the OpenAI server (`vllm/entrypoints/openai/cli_args.py:358-380`).
-The probe prints and records the resolved config object followed by the exact
-boolean `True`.
 
 This parser probe runs in an ephemeral container with `--pull=never`,
 `--network none`, no cache volume, and no model argument. GPU visibility is
@@ -202,9 +218,21 @@ ssh -i $env:LAMBDA_SSH_KEY "ubuntu@$env:LAMBDA_HOST" "sudo -n bash /opt/benchme/
 ```
 
 The start script refuses to replace an existing `benchme-qwen38` container.
-The safe recovery is to inspect logs, run the stop script, explicitly remove
-that one stopped container, and then retry. It never replaces a container or
-reuses a stale evidence file implicitly.
+The safe recovery is explicitly scoped to that named container:
+
+```powershell
+ssh -i $env:LAMBDA_SSH_KEY "ubuntu@$env:LAMBDA_HOST" "sudo docker logs --tail 200 benchme-qwen38"
+ssh -i $env:LAMBDA_SSH_KEY "ubuntu@$env:LAMBDA_HOST" "sudo docker stop --time 30 benchme-qwen38"
+ssh -i $env:LAMBDA_SSH_KEY "ubuntu@$env:LAMBDA_HOST" "sudo docker rm benchme-qwen38"
+ssh -i $env:LAMBDA_SSH_KEY "ubuntu@$env:LAMBDA_HOST" "sudo -n bash /opt/benchme/ops/qwen/preflight_vllm_gh200.sh"
+ssh -i $env:LAMBDA_SSH_KEY "ubuntu@$env:LAMBDA_HOST" "sudo -n bash /opt/benchme/ops/qwen/run_vllm_gh200.sh"
+```
+
+The preflight must again attest `enable_in_reasoning=False` and
+`structured_outputs_enable_in_reasoning=false` before the start command is
+allowed. Do not patch or upgrade vLLM during this experiment; retain the
+pinned image, model, revision, and engine. Never replace a container or reuse
+a stale evidence file implicitly.
 
 ## Readiness, version, model identity, and metrics
 

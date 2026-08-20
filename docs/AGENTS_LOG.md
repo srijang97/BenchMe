@@ -41,6 +41,50 @@ model-independent.
 
 ## Session register
 
+### codex agent 2 - 2026-08-20 (Task 5 corrected Qwen serving envelope)
+
+- **Scope**: Implement Task 5 from the approved Qwen thinking optimization plan:
+  remove the unsafe structured-output reasoning flag, prove the pinned parser
+  default resolves to `False`, attest the value in startup/preflight/evidence,
+  and document named-container recovery.
+- **Inputs read**: the complete Task 5 brief, approved design and plan, the
+  existing three Qwen operations scripts, `miner/tests/test_qwen_ops.py`, the
+  Qwen Lambda runbook, this log, the Qwen development ledger, and the
+  documented vLLM issue `#50948` and proposed PR `#50955`. Work started from
+  BASE `5f5ba2e8faaca1ac21a7be23274357a5c04c369a` in the isolated
+  `codex/qwen-thinking-optimization` checkout.
+- **Artifacts produced**: the launch script no longer passes
+  `--structured-outputs-config.enable_in_reasoning=True`; run and preflight
+  parse the default `StructuredOutputsConfig` and fail unless
+  `enable_in_reasoning is False`; all three startup/preflight/evidence paths
+  record `structured_outputs_enable_in_reasoning=false`; static tests cover the
+  false envelope, environment/default guard, and recovery documentation; the
+  runbook now contains the issue/PR root cause and exact named-container
+  stop/remove/preflight/start commands.
+- **TDD evidence**: the exact brief RED command failed `2 failed in 0.10s` on
+  the old launch true flag and explicit true parser probe. The same exact
+  focused command GREEN passed `2 passed in 0.06s`. Final Qwen operations GREEN
+  was `32 passed in 1.17s`; relevant Qwen/inference/generator regressions were
+  `148 passed in 5.84s`; Git Bash `-n` checks for all three owned scripts
+  exited `0`; and `git diff --check` exited `0` with only existing CRLF
+  normalization warnings.
+- **Decisions made**: use `parser.parse_args([])` as the default-path guard;
+  retain the parent structured-output help gate and all pinned model, revision,
+  BF16, parser, length, sequence, utilization, private-bind, prefix-cache,
+  and metrics settings; record the explicit false attestation as an immutable
+  evidence key; and fail closed on any future environment/default override.
+- **Conclusions overturned**: the prior active runbook/parser contract that
+  intentionally asserted `enable_in_reasoning=True` is superseded because it
+  recreates the exact issue #50948 serving failure.
+- **Review / concerns**: scoped manual diff/spec review found no remaining
+  implementation concern. Independent delegated review was unavailable because
+  this Codex session exposes no subagent/reviewer dispatch capability; no
+  delegated approval is claimed. No SSH, container stop/start, Lambda contact,
+  model call, historical-artifact mutation, pilot, push, PR, or merge occurred.
+- **Commit**: exact-message commit
+  `fix(ops): disable structured grammar during Qwen reasoning`; final SHA is
+  recorded in `.superpowers/sdd/2026-08-20-qwen-thinking-optimization/task-5-report.md`.
+
 ### codex agent 2 - 2026-08-20 (Task 4 exact Qwen reasoning/content telemetry)
 
 - **Scope**: Implement Task 4 from the approved Qwen thinking optimization

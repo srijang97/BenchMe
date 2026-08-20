@@ -80,7 +80,7 @@ def test_runbook_uses_noninteractive_privileged_script_invocations():
     ]
 
     assert {name for name in SCRIPT_NAMES if any(name in line for line in script_lines)} == set(SCRIPT_NAMES)
-    assert len(script_lines) == 7
+    assert len(script_lines) == 9
     for line in script_lines:
         match = re.search(r"/opt/benchme/ops/qwen/([a-z0-9_]+\.sh)", line)
         assert match, line
@@ -310,20 +310,23 @@ def test_run_script_has_exact_private_bf16_qwen_recipe_and_cli_gate():
         "--gpu-memory-utilization 0.92",
         "--enable-prefix-caching",
         "--reasoning-parser qwen3",
-        "--structured-outputs-config.enable_in_reasoning=True",
         "--enable-per-request-metrics",
         "serve --help=all",
         "--entrypoint vllm",
         "--language-model-only",
         "--reasoning-parser",
         "--enable-per-request-metrics",
-        "--structured-outputs-config.enable_in_reasoning",
         "container inspect",
         "already exists",
         "docker stop",
         "docker rm",
     ):
         assert fragment in source, fragment
+
+    launch_start = source.index("CONTAINER_ID=")
+    launch_end = source.index('record container_id "$CONTAINER_ID"', launch_start)
+    launch = source[launch_start:launch_end]
+    assert "--structured-outputs-config.enable_in_reasoning=True" not in launch
 
     for forbidden in (
         "--quantization",
@@ -393,13 +396,15 @@ def test_structured_outputs_parser_probe_validates_exact_dotted_launch_form_with
             "from vllm.config.structured_outputs import StructuredOutputsConfig",
             "from vllm.entrypoints.openai.cli_args import make_arg_parser",
             "make_arg_parser(FlexibleArgumentParser())",
-            'parser.parse_args(["--structured-outputs-config.enable_in_reasoning=True"])',
+            "parser.parse_args([])",
             "isinstance(config, StructuredOutputsConfig)",
-            "config.enable_in_reasoning is not True",
+            "config.enable_in_reasoning is not False",
             "print(config)",
             "print(config.enable_in_reasoning)",
         ):
             assert fragment in probe, (name, fragment)
+
+        assert "--structured-outputs-config.enable_in_reasoning=True" not in probe
 
         for forbidden in (
             '"$MODEL"',
@@ -412,6 +417,40 @@ def test_structured_outputs_parser_probe_validates_exact_dotted_launch_form_with
 
         if name == "run_vllm_gh200.sh":
             assert probe_start < source.index("sudo install -d -m 700 /opt/benchme/hf-cache")
+
+
+def test_startup_preflight_and_evidence_attest_false_structured_outputs_reasoning():
+    for name in (
+        "run_vllm_gh200.sh",
+        "preflight_vllm_gh200.sh",
+        "collect_evidence_vllm_gh200.sh",
+    ):
+        evidence_source = _script(name)
+
+        assert "structured_outputs_enable_in_reasoning" in evidence_source
+        assert "false" in evidence_source.lower()
+        assert 'record structured_outputs_enable_in_reasoning "false"' in evidence_source
+        assert "VLLM_STRUCTURED_OUTPUTS_CONFIG" not in evidence_source
+        assert "STRUCTURED_OUTPUTS_CONFIG=" not in evidence_source
+
+
+def test_runbook_documents_false_structured_outputs_recovery_contract():
+    text = RUNBOOK.read_text(encoding="utf-8")
+
+    for fragment in (
+        "https://github.com/vllm-project/vllm/issues/50948",
+        "https://github.com/vllm-project/vllm/pull/50955",
+        "grammar starts at token one",
+        "content=null",
+        "structured_outputs_enable_in_reasoning=false",
+        "enable_in_reasoning=False",
+        "sudo docker stop --time 30 benchme-qwen38",
+        "sudo docker rm benchme-qwen38",
+        "sudo -n bash /opt/benchme/ops/qwen/preflight_vllm_gh200.sh",
+        "sudo -n bash /opt/benchme/ops/qwen/run_vllm_gh200.sh",
+        "Do not patch or upgrade vLLM during this experiment",
+    ):
+        assert fragment in text, fragment
 
 
 def test_preflight_and_evidence_scripts_are_read_only_and_redaction_safe():
