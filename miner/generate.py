@@ -738,16 +738,18 @@ def _start_qwen_run(recipe_path, experiment_id, capsules_path=None, frozen_sourc
     if recipe.identity["provider"] != "qwen":
         raise ValueError("Qwen live runs require a recipe whose provider is qwen")
     endpoint_env = recipe.server["base_url_env"]
-    endpoint = os.environ.get(endpoint_env)
-    if not endpoint:
+    base_url = os.environ.get(endpoint_env)
+    if not base_url:
         raise ValueError(f"Qwen live runs require ${endpoint_env}")
+    client = qwen.QwenClient(recipe, base_url=base_url)
     metadata = {
         "git": _git_run_metadata(),
         "recipe": {"path": str(Path(recipe_path)), "hash": recipe.recipe_hash},
         "model": dict(recipe.identity),
         "server": {
             "api": recipe.server["api"],
-            "base_url": endpoint,
+            "base_url": base_url,
+            "endpoint": getattr(client, "endpoint", None),
             "engine": dict(recipe.engine),
         },
         "requested_jobs": 1,
@@ -766,7 +768,6 @@ def _start_qwen_run(recipe_path, experiment_id, capsules_path=None, frozen_sourc
         }
     metadata["requested_jobs"] = jobs
     store = experiment.start_run(experiment_id, metadata)
-    client = qwen.QwenClient(recipe, base_url=endpoint)
     return _QwenRun(experiment_id, recipe, store, client)
 
 

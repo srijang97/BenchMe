@@ -631,6 +631,64 @@ def test_runtime_provider_passes_environment_value_as_base_url(monkeypatch):
     }
 
 
+def test_longest_run_records_provider_endpoint_and_redacts_raw_base_url(tmp_path):
+    provider = _Provider(tmp_path)
+    provider.endpoint = "https://user:secret@qwen.test/v1/chat/completions"
+
+    result = qwen_probe.run_longest(
+        _all_payloads(),
+        provider=provider,
+        tokenizer=lambda prompt: 1,
+        max_model_length=100,
+        max_output_tokens=10,
+        experiment_id="qwen-probe-endpoint",
+        output_root=tmp_path / "inference",
+        base_url="https://user:secret@qwen.test/v1/",
+    )
+
+    run_json = (
+        tmp_path
+        / "inference"
+        / "qwen-probe-endpoint"
+        / "runs"
+        / result["run_id"]
+        / "run.json"
+    )
+    serialized = run_json.read_bytes()
+    assert b"user:secret" not in serialized
+    assert b"secret" not in serialized
+    record = json.loads(serialized)
+    assert record["schema_version"] == 1
+    assert record["server"]["endpoint"] == "https://qwen.test/v1/chat/completions"
+    assert record["server"]["base_url"] == "https://qwen.test/v1/"
+
+
+def test_probe_run_records_unknown_provider_endpoint_as_null_without_guessing(tmp_path):
+    provider = _Provider(tmp_path)
+
+    result = qwen_probe.run_longest(
+        _all_payloads(),
+        provider=provider,
+        tokenizer=lambda prompt: 1,
+        max_model_length=100,
+        max_output_tokens=10,
+        experiment_id="qwen-probe-unknown-endpoint",
+        output_root=tmp_path / "inference",
+    )
+
+    run_json = (
+        tmp_path
+        / "inference"
+        / "qwen-probe-unknown-endpoint"
+        / "runs"
+        / result["run_id"]
+        / "run.json"
+    )
+    record = json.loads(run_json.read_bytes())
+    assert record["server"]["endpoint"] is None
+    assert "base_url" not in record["server"]
+
+
 def test_concurrency_accepts_only_approved_levels_and_runs_27_logical_requests(tmp_path):
     provider = _Provider(tmp_path)
     result = qwen_probe.run_concurrency(

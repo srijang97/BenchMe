@@ -674,9 +674,10 @@ class _FakeQwenClient:
     calls = []
     responses = []
 
-    def __init__(self, recipe, endpoint=None, **kwargs):
+    def __init__(self, recipe, *, base_url):
         self.recipe = recipe
-        self.endpoint = endpoint
+        self.base_url = base_url
+        self.endpoint = f"{base_url.rstrip('/')}/chat/completions"
         type(self).instances.append(self)
 
     def complete(self, prompt, schema, seed, **kwargs):
@@ -790,9 +791,10 @@ def test_start_qwen_run_passes_environment_value_as_base_url(monkeypatch):
         run_id = "run-1"
 
     class CapturingClient:
-        def __init__(self, recipe, **kwargs):
+        def __init__(self, recipe, *, base_url):
             captured["recipe"] = recipe
-            captured["kwargs"] = kwargs
+            captured["base_url"] = base_url
+            self.endpoint = f"{base_url.rstrip('/')}/chat/completions"
 
     monkeypatch.setenv("BENCHME_QWEN_BASE_URL", "http://qwen.test/v1")
     monkeypatch.setattr(generate.qwen, "QwenClient", CapturingClient)
@@ -814,7 +816,70 @@ def test_start_qwen_run_passes_environment_value_as_base_url(monkeypatch):
     )
 
     assert run.client.__class__ is CapturingClient
-    assert captured["kwargs"] == {"base_url": "http://qwen.test/v1"}
+    assert captured["base_url"] == "http://qwen.test/v1"
+
+
+def test_start_qwen_run_records_client_endpoint_before_start_and_preserves_raw_base_url(
+    tmp_path, monkeypatch
+):
+    events = []
+    captured = {}
+    raw_base_url = "https://qwen.test/v1/"
+
+    class OrderedClient:
+        def __init__(self, recipe, *, base_url):
+            events.append("client")
+            self.recipe = recipe
+            self.endpoint = f"{base_url.rstrip('/')}/chat/completions"
+
+    real_start_run = generate.experiment.start_run
+
+    def recording_start_run(experiment_id, metadata):
+        events.append("start_run")
+        captured["metadata"] = metadata
+        return real_start_run(experiment_id, metadata)
+
+    monkeypatch.setenv("BENCHME_QWEN_BASE_URL", raw_base_url)
+    monkeypatch.setattr(generate.qwen, "QwenClient", OrderedClient)
+    monkeypatch.setattr(generate.experiment, "DEFAULT_OUTPUT_ROOT", tmp_path / "inference")
+    monkeypatch.setattr(generate.experiment, "start_run", recording_start_run)
+    monkeypatch.setattr(generate, "_git_run_metadata", lambda: {"commit": "commit", "dirty": False})
+    monkeypatch.setattr(
+        generate,
+        "_source_file_metadata",
+        lambda _path: {"path": "capsules.json", "hash": "a" * 64},
+    )
+
+    run = generate._start_qwen_run(str(_qwen_recipe_path()), "qwen-observability-order")
+
+    assert events == ["client", "start_run"]
+    assert captured["metadata"]["server"]["base_url"] == raw_base_url
+    assert captured["metadata"]["server"]["endpoint"] == run.client.endpoint
+    record = json.loads(run.store.run_json_path.read_bytes())
+    assert record["schema_version"] == 1
+    assert record["server"]["base_url"] == raw_base_url
+    assert record["server"]["endpoint"] == run.client.endpoint
+
+
+def test_start_qwen_run_redacts_credentials_in_both_server_urls(tmp_path, monkeypatch):
+    monkeypatch.setenv("BENCHME_QWEN_BASE_URL", "https://user:secret@qwen.test/v1")
+    monkeypatch.setattr(generate.qwen, "QwenClient", _FakeQwenClient)
+    monkeypatch.setattr(generate.experiment, "DEFAULT_OUTPUT_ROOT", tmp_path / "inference")
+    monkeypatch.setattr(generate, "_git_run_metadata", lambda: {"commit": "commit", "dirty": False})
+    monkeypatch.setattr(
+        generate,
+        "_source_file_metadata",
+        lambda _path: {"path": "capsules.json", "hash": "a" * 64},
+    )
+
+    run = generate._start_qwen_run(str(_qwen_recipe_path()), "qwen-observability-redaction")
+
+    serialized = run.store.run_json_path.read_bytes()
+    assert b"user:secret" not in serialized
+    assert b"secret" not in serialized
+    record = json.loads(serialized)
+    assert record["server"]["base_url"] == "https://qwen.test/v1"
+    assert record["server"]["endpoint"] == "https://qwen.test/v1/chat/completions"
 
 
 def test_qwen_rows_are_observable_and_do_not_use_sonnet(tmp_path, monkeypatch):

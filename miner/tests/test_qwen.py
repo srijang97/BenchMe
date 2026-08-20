@@ -225,6 +225,29 @@ def test_base_url_derives_chat_completions_endpoint(base_url, expected_endpoint)
     assert client.endpoint == expected_endpoint
 
 
+def test_base_url_wire_request_uses_derived_chat_completions_endpoint():
+    payload = '{"spec":"ok","unclear":false}'
+    opener = FakeOpener([_response([
+        _sse_event(_chunk(content=payload)),
+        _sse_event(_terminal()),
+        _sse_event("[DONE]"),
+    ])])
+    client = qwen.QwenClient(
+        recipe=_recipe(),
+        base_url="https://qwen.test/v1",
+        opener=opener,
+        monotonic=FakeClock(10.0, 10.25, 11.5),
+        utc_now=lambda: "2026-08-20T12:00:01+00:00",
+        sleeper=lambda _seconds: None,
+        http_request_id_factory=lambda: "http-request-1",
+    )
+
+    result = _complete(client)
+
+    assert result.ok is True
+    assert opener.calls[0][0].full_url == "https://qwen.test/v1/chat/completions"
+
+
 def test_base_url_rejects_a_complete_chat_completions_endpoint():
     with pytest.raises(ValueError, match="base_url must not include /chat/completions"):
         qwen.QwenClient(

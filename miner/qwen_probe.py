@@ -653,6 +653,8 @@ def _make_probe_store(
     experiment_id: str,
     output_root: Path | str | None,
     *,
+    provider: Any = None,
+    base_url: str | None = None,
     clock: Callable[[], Any] | None = None,
 ) -> ProbeStore:
     experiment.validate_experiment_id(experiment_id)
@@ -665,6 +667,9 @@ def _make_probe_store(
     for directory in (run_dir, raw_dir, probe_dir):
         directory.mkdir(parents=True, exist_ok=False)
     run_json = run_dir / "run.json"
+    server = {"endpoint": getattr(provider, "endpoint", None)}
+    if base_url is not None:
+        server["base_url"] = base_url
     record = {
         "schema_version": 1,
         "experiment_id": experiment_id,
@@ -675,7 +680,9 @@ def _make_probe_store(
         "requested_jobs": None,
         "instance_price_usd_per_hour": None,
         "command_args": [],
+        "server": server,
     }
+    record = experiment._redact_value(record)
     with open(run_json, "x", encoding="utf-8", newline="\n") as handle:
         handle.write(json.dumps(record, sort_keys=True, separators=(",", ":")) + "\n")
         handle.flush()
@@ -883,6 +890,7 @@ def run_concurrency(
     experiment_id: str = "qwen-probe",
     output_root: Path | str | None = None,
     clock: Callable[[], Any] | None = None,
+    base_url: str | None = None,
 ) -> dict[str, Any]:
     levels = validate_levels(levels)
     panel = build_fixed_panel(payloads)
@@ -892,7 +900,13 @@ def run_concurrency(
         max_output_tokens=max_output_tokens,
         server_max_model_length=max_model_length,
     )
-    store = _make_probe_store(experiment_id, output_root, clock=clock)
+    store = _make_probe_store(
+        experiment_id,
+        output_root,
+        provider=provider,
+        base_url=base_url,
+        clock=clock,
+    )
     selected_path = persist_panel(store.probe_dir / "selected.json", panel)
     recipe_hash = getattr(getattr(provider, "recipe", None), "recipe_hash", "0" * 64)
     all_level_records = []
@@ -1009,6 +1023,7 @@ def run_longest(
     experiment_id: str = "qwen-longest",
     output_root: Path | str | None = None,
     clock: Callable[[], Any] | None = None,
+    base_url: str | None = None,
 ) -> dict[str, Any]:
     normalized = ensure_pilot_payloads(payloads)
     counts = enforce_all_context_budgets(
@@ -1018,7 +1033,13 @@ def run_longest(
         server_max_model_length=max_model_length,
     )
     payloads_by_family = longest_payloads_by_family(normalized)
-    store = _make_probe_store(experiment_id, output_root, clock=clock)
+    store = _make_probe_store(
+        experiment_id,
+        output_root,
+        provider=provider,
+        base_url=base_url,
+        clock=clock,
+    )
     items = tuple(PanelItem(payload, "longest", 1) for payload in payloads_by_family)
     selected_path = persist_panel(store.probe_dir / "selected.json", items)
     recipe_hash = getattr(getattr(provider, "recipe", None), "recipe_hash", "0" * 64)
@@ -1174,7 +1195,9 @@ def _runtime_provider(recipe_path: str) -> Any:
         import qwen
     except ImportError:  # pragma: no cover
         from . import qwen  # type: ignore
-    return qwen.QwenClient(recipe, base_url=endpoint)
+    client = qwen.QwenClient(recipe, base_url=endpoint)
+    client._benchme_raw_base_url = endpoint
+    return client
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -1196,6 +1219,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         server_max_model_length=DEFAULT_MAX_MODEL_LENGTH,
     )
     provider = _runtime_provider(args.recipe)
+    base_url = getattr(provider, "_benchme_raw_base_url", None)
     if args.command == "longest":
         result = run_longest(
             payloads,
@@ -1205,6 +1229,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             max_output_tokens=DEFAULT_MAX_OUTPUT_TOKENS,
             experiment_id=args.experiment_id,
             output_root=args.output_root,
+            base_url=base_url,
         )
     else:
         result = run_concurrency(
@@ -1216,6 +1241,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             max_output_tokens=DEFAULT_MAX_OUTPUT_TOKENS,
             experiment_id=args.experiment_id,
             output_root=args.output_root,
+            base_url=base_url,
         )
     _print_utf8(json.dumps(result, ensure_ascii=False, sort_keys=True) + "\n")
     if args.command == "longest" and _value(result, "stop") is not None:
