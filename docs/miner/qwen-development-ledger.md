@@ -523,3 +523,123 @@ The embedded eleven-field tokenizer identity digest is
 `7452d434d3e17ffb653c385435c8378f20122174c5fbb001f87d5f15678ff62d`.
 No Qwen generation request has occurred; the artifact commit therefore precedes every
 future smoke `calls.jsonl` row.
+
+## Checkpoint 2026-08-20T09:41:57Z — first longest invocation stopped before provider construction
+
+The exact nonthinking longest command exited `1` during local artifact loading, before
+`_runtime_provider`, experiment creation, or any endpoint call:
+
+```text
+ProbeError: payload must be a PromptPayload or mapping
+nonthinking_exit=1
+```
+
+The thinking invocation was therefore not started. Both preregistered experiment
+directories remain absent and no smoke `calls.jsonl` exists. Bounded server logs contain
+only the prior successful `/tokenize` requests and no chat-completion request.
+
+Diagnosis is an apparatus-only script import-identity defect introduced by the reviewed
+shared-derivation correction: running `miner/qwen_probe.py` as `__main__` and then importing
+`qwen_tokenizer_counts` caused the latter's absolute fallback to import a second
+`qwen_probe` module. The canonical builder returned that second module's `PromptPayload`
+class, which the script module correctly but incompatibly rejected. No prompt, recipe,
+eligibility rule, token budget, prediction, artifact byte, or model outcome is changed or
+interpreted. The artifact and its commit remain valid. A RED subprocess regression and
+minimal module-alias repair are required before the same frozen command may be retried.
+
+## Checkpoint 2026-08-20T09:57:12Z — nonthinking v2 persisted transport apparatus and stopped
+
+The reviewed script-identity repair was committed as
+`3b6568e6687faabde1d7773c15bc36aa0641b037`; its real subprocess regression passed,
+the full miner suite passed `653` tests with one skip and the consumed standalone
+synthetic CLI test deliberately deselected, and both Gemini and Fable returned
+`APPROVE_FOR_RETRY`.
+
+The exact nonthinking v2 command then reached the provider and persisted one `spec`
+attempt before the hard stop. No semantic or alternate request was sent, and the thinking
+arm was not started. The immutable attempt identity is:
+
+```text
+experiment_id=qwen38-longest-nonthinking-v2
+run_id=d53b2226-a239-4ccf-b5e8-de402f700f7b
+request_id=f219a0a7-d29e-4e4b-bca4-8fba10cee9c4
+http_request_id=87cfcb8c-68b3-42a3-b129-755317f208f5
+timestamp=2026-08-20T09:55:36.504650+00:00
+family=spec
+prompt_sha256=c980a4f72a07fa926777dddb4cf5d543ae7cba96e80e1af119ad6049599f540c
+http_status=404
+error_type=HTTPError
+error_text={"detail":"Not Found"}
+failure=apparatus
+outcome=apparatus
+inference_reason=http_404
+finish_reason=null
+prompt_tokens=null
+completion_tokens=null
+total_tokens=null
+raw_response_sha256=e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+```
+
+The server access log independently records exactly `POST /v1 HTTP/1.1` with `404 Not
+Found`; it records no `/v1/chat/completions` request. This is a transport apparatus result,
+not a model-quality or format result: `BENCHME_QWEN_BASE_URL` and the runbook correctly
+name a base URL ending in `/v1`, while both probe and production generation passed that
+value into the Qwen client's explicit full-endpoint parameter. The client therefore posted
+to `/v1` instead of appending `/chat/completions`. The v2 nonthinking ID is now consumed
+and must not be overwritten or reused. No fix, new ID, prediction version, artifact change,
+or retry is authorized until Fable issues the requested binding recovery decision.
+
+## Checkpoint 2026-08-20T11:05:35Z — v2 transport apparatus recorded; v3 retry pre-smoke
+
+The persisted v2 evidence is the exact single-row calls ledger at:
+
+`miner/out/inference/qwen38-longest-nonthinking-v2/runs/d53b2226-a239-4ccf-b5e8-de402f700f7b/calls.jsonl`
+
+It is `2213` bytes with SHA-256
+`04081c9b99e78c7d88351342b50de12276f24cc0dd1654dbe53ce48b10fced3f`. The exact row
+is:
+
+```
+{"angle":null,"attempt":1,"capsule_sha":"0ca1cf2649fc2f0d7fa795a65d9c84aef62ef462","client_request_started_at":"2026-08-20T09:55:36.504650+00:00","client_ttft_ms":null,"completion_tokens":null,"cuda_version":null,"decode_ms":null,"downstream_manifest_key":null,"downstream_manifest_path":null,"driver_version":null,"elapsed_ms":231.07390000950545,"engine":"vLLM","engine_version":"0.27.1","error_text":"{\"detail\":\"Not Found\"}","error_type":"HTTPError","experiment_id":"qwen38-longest-nonthinking-v2","failure":"apparatus","family":"spec","finish_reason":null,"http_request_id":"87cfcb8c-68b3-42a3-b129-755317f208f5","http_status":404,"inference_reason":"http_404","max_tokens":65536,"mean_itl_ms":null,"min_p":0.0,"model_repository":"Qwen/Qwen3.8-27B","model_revision":"1d4bf0f2ff6012fd82039f2fa52739d0dd7c60c0","outcome":"apparatus","precision":"BF16","presence_penalty":1.5,"prompt_sha256":"c980a4f72a07fa926777dddb4cf5d543ae7cba96e80e1af119ad6049599f540c","prompt_tokens":null,"quantization":null,"queue_ms":null,"raw_path":"miner/out/inference/qwen38-longest-nonthinking-v2/runs/d53b2226-a239-4ccf-b5e8-de402f700f7b/raw/e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855.txt","raw_response_sha256":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855","raw_response_text":"","reasoning_content":null,"reasoning_content_compatibility":false,"reasoning_effort":null,"reasoning_text":"","reasoning_tokens":null,"recipe_hash":"5be63326db5a072b6c6d317e0978b24d38229318252e5367b1e031ee4adeba80","repetition_penalty":1.0,"request_id":"f219a0a7-d29e-4e4b-bca4-8fba10cee9c4","requested_concurrency":1,"retry_count":0,"run_id":"d53b2226-a239-4ccf-b5e8-de402f700f7b","schema_sha256":"4fc70f1342165ea3dea56f1ba64a71c24237a8ae2a0a6c32d9084d85d9657864","schema_version":1,"seed":0,"served_model_alias":"benchme-qwen3.8-27b-bf16","server_batch_size":null,"server_request_id":null,"server_ttft_ms":null,"server_version":null,"structured_output_mode":"json_schema","temperature":0.7,"tensor_parallel_size":null,"thinking_mode":false,"timestamp":"2026-08-20T09:55:36.504650+00:00","tokens_per_second":null,"top_k":20,"top_p":0.8,"total_tokens":null,"validation_ok":null,"validation_reason":null}
+```
+
+The referenced raw response is:
+
+`miner/out/inference/qwen38-longest-nonthinking-v2/runs/d53b2226-a239-4ccf-b5e8-de402f700f7b/raw/e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855.txt`
+
+It exists with `0` bytes and SHA-256
+`e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855`.
+Independent remote-log evidence is exact: `POST /v1 HTTP/1.1` returned `404 Not Found`;
+there was no `/v1/chat/completions` request for v2. The configured base URL ending in
+`/v1` was passed as an explicit full endpoint, so the local transport returned
+apparatus evidence only. This is not a prompt, model, quality, format, or schema
+outcome; no model output or prompt/model outcome was obtained.
+
+The v2-to-v3 mapping is:
+
+- `qwen38-longest-nonthinking-v2` (consumed one apparatus row) ->
+  `qwen38-longest-nonthinking-v3`
+- `qwen38-longest-thinking-v2` (never started; retired unused) ->
+  `qwen38-longest-thinking-v3`
+
+Both v3 directories were absent at this checkpoint, and no v3 request has occurred.
+The repair/review commits are `40d2098bf06f1567ea25f34dda5f02b6e93247b9` (URL
+derivation), `4006ce70c9590550b89f6a8856938d200e5a34e9` (endpoint evidence), and
+`0f2c7bd155d2b6c02cb6750ff86a91362c5a2df8` (v3 preregistration).
+
+The observability patch evidence is RED `4 fail / 1 pass / 123 deselected`, GREEN
+`5 pass / 123 deselected`, owned `127 pass / 1 deliberate deselection`, full
+`665 pass / 1 skip / 1 deliberate deselection`, and controller `5 pass / 123
+deselected`. Gemini approved. Opus required stale-hash/checkpoint repair and then
+approved the preregistration. Fable remains the only binding recovery source; Opus is
+the medium crucial gate and Gemini is the routine review.
+
+No recipes, prompts, eligibility, token budget, tokenizer artifact or counts, schema,
+sampling, seed, model identity, or prediction changed. The prediction section is
+`7914` bytes with SHA-256
+`c5412c14756bbc92ec31c57fbaa8ce91c869be522ca0f1b50e8faab5e286207b`.
+
+Next gate: run the v3 nonthinking exact three-family longest smoke; only if it is clean
+run the v3 thinking exact three-family longest smoke. Any v3 failure, nonzero exit,
+non-stop result, schema issue, OOM, or evidence issue halts the sequence and returns
+to Fable before any third ID scheme. No pilot or concurrency run is authorized.

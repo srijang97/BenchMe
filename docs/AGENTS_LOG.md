@@ -41,6 +41,59 @@ model-independent.
 
 ## Session register
 
+### codex agent 2 - 2026-08-20 (Qwen v3 live-smoke checkpoint)
+
+- **Checkpoint**: `2026-08-20T11:05:35Z`.
+- **Model / surface**: `GPT-5 Codex` via Codex desktop; documentation checkpoint only.
+- **Scope**: Record the persisted v2 transport-apparatus evidence and the reviewed v3
+  retry boundary before the v3 live smoke.
+- **Inputs read**: the full `docs/miner/qwen-development-ledger.md`; the full
+  `docs/AGENTS_LOG.md`; commits `40d2098bf06f1567ea25f34dda5f02b6e93247b9`,
+  `4006ce70c9590550b89f6a8856938d200e5a34e9`, and
+  `0f2c7bd155d2b6c02cb6750ff86a91362c5a2df8`; and the existing local v2 calls/raw
+  evidence.
+- **Artifacts produced**: append-only checkpoint in
+  `docs/miner/qwen-development-ledger.md` and this newest-first session entry;
+  no commit.
+- **Decisions made**:
+  - The exact v2 calls path is
+    `miner/out/inference/qwen38-longest-nonthinking-v2/runs/d53b2226-a239-4ccf-b5e8-de402f700f7b/calls.jsonl`,
+    with `2213` bytes and SHA-256
+    `04081c9b99e78c7d88351342b50de12276f24cc0dd1654dbe53ce48b10fced3f`.
+  - Its raw path is
+    `miner/out/inference/qwen38-longest-nonthinking-v2/runs/d53b2226-a239-4ccf-b5e8-de402f700f7b/raw/e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855.txt`,
+    with `0` bytes and SHA-256
+    `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855`.
+  - The independent log evidence is `POST /v1 HTTP/1.1 -> 404`; there was no
+    `/v1/chat/completions` request for v2. The configured `/v1` base URL was passed as
+    an explicit full endpoint, so this is local transport apparatus only and provides
+    no prompt/model outcome.
+  - Map `qwen38-longest-nonthinking-v2` (one consumed apparatus row) to
+    `qwen38-longest-nonthinking-v3`; map `qwen38-longest-thinking-v2` (never started,
+    retired unused) to `qwen38-longest-thinking-v3`. Both v3 directories were absent
+    at the checkpoint; no v3 call yet.
+- **Repair / review evidence**: `40d2098bf06f1567ea25f34dda5f02b6e93247b9` URL
+  derivation; `4006ce70c9590550b89f6a8856938d200e5a34e9` endpoint evidence; and
+  `0f2c7bd155d2b6c02cb6750ff86a91362c5a2df8` v3 preregistration.
+- **Conclusions overturned**: none; the v2 404 remains a transport-apparatus result,
+  not a model or prompt outcome.
+- **Test / review evidence**: observability RED `4 fail / 1 pass / 123 deselected`;
+  GREEN `5 pass / 123 deselected`; owned `127 pass / 1 deliberate deselection`; full
+  `665 pass / 1 skip / 1 deliberate deselection`; controller `5 pass / 123 deselected`.
+  Gemini approved. Opus required stale-hash/checkpoint repair, then approved the
+  preregistration. Fable remains the only binding recovery source; Opus is the medium
+  crucial gate and Gemini the routine review.
+- **Scope invariants**: no recipes, prompts, eligibility, token budget, tokenizer
+  artifact/counts, schema, sampling, seed, model identity, or prediction changed.
+  The prediction section remains `7914` bytes with SHA-256
+  `c5412c14756bbc92ec31c57fbaa8ce91c869be522ca0f1b50e8faab5e286207b`.
+- **Open questions left**: no v3 call yet. Next gate is the v3 nonthinking exact
+  three-family longest smoke, followed by v3 thinking only if clean. Any v3 failure,
+  nonzero exit, non-stop result, schema issue, OOM, or evidence issue halts and returns
+  to Fable before any third ID scheme. No pilot or concurrency is authorized.
+- **Cost / effort**: GH200 rate remains `$2.29/hour`; this checkpoint did not access
+  Lambda/network/model or generate live output.
+
 ### codex agent 2 - 2026-08-20 (Qwen tokenizer artifact checkpoint)
 
 - **Model / surface**: `GPT-5 Codex` via Codex desktop, orchestrating GPT-5.6 Luna
