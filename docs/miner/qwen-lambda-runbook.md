@@ -21,6 +21,7 @@ The baseline is one exact serving recipe:
 | vLLM commit | `6e448d0ea9bf3d88d898b65449ca6dc2aec170ac` |
 | vLLM image | `benchme/vllm-gh200:0.27.1-6e448d0` |
 | Build OS | `manylinux` |
+| Upstream wheel-size gate | `RUN_WHEEL_CHECK=false` |
 | Model | `Qwen/Qwen3.8-27B` |
 | Model revision | `1d4bf0f2ff6012fd82039f2fa52739d0dd7c60c0` |
 | Precision | BF16 (`bfloat16`) |
@@ -34,6 +35,23 @@ The build uses the `manylinux` build OS paired with the official ARM64/GH200
 builder `pytorch/manylinuxaarch64-builder:cuda13.0`. The build uses
 `max_jobs=66`, `nvcc_threads=2`, and CUDA architectures `9.0 10.0+PTX`.
 There is no alternate builder in this recipe.
+
+The pinned upstream vLLM Dockerfile has a packaging-only wheel-size gate at
+`docker/Dockerfile:588-599`: it declares `ARG RUN_WHEEL_CHECK=true` and runs
+`.buildkite/check-wheel-size.py` only when that argument is `true` for CUDA 13.
+The pinned build observed a completed 579.70 MiB ARM64 wheel against the
+upstream 500 MiB limit, so this private image sets the upstream-supported
+`RUN_WHEEL_CHECK=false` build argument. The image is not uploaded to PyPI, so
+the PyPI packaging limit is not an applicable deployment constraint; we do not
+raise the limit or alter the wheel contents. The build evidence records this
+setting as `run_wheel_check=false`.
+
+Disabling this one packaging gate does not skip compilation, wheel checksums,
+the exact source tag/commit attestation, the ARM64/CUDA 13/driver gate, image
+ID and digest recording, or the later image-architecture and serving-flag
+preflight. The `579.70 MiB` observation and the upstream `500 MiB` limit remain
+part of the deployment evidence; a future public PyPI release would require a
+separate reviewed wheel-size decision.
 
 The pinned CUDA 13.0 builder must execute with NVIDIA driver `580.105.08`.
 The host's CUDA 12.8 toolkit alone does not force a fallback to a 12.x
@@ -106,8 +124,9 @@ The build script:
 3. Checks out the exact commit and verifies that `v0.27.1^{commit}` resolves
    to the same commit before building.
 4. Runs the GPU-visible CUDA 13.0 compatibility gate before `docker build`.
-5. Builds the exact ARM64 image and records image ID and repository digest when
-   Docker provides one.
+5. Builds the exact ARM64 image with the upstream `RUN_WHEEL_CHECK=false`
+   private-image setting and records image ID and repository digest when Docker
+   provides one.
 
 The build evidence is append-only under `/opt/benchme/qwen-evidence/` and is
 created with restrictive permissions. Existing evidence is never overwritten.

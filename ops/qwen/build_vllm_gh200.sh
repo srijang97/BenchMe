@@ -14,6 +14,7 @@ readonly VLLM_REPOSITORY="https://github.com/vllm-project/vllm.git"
 readonly VLLM_TAG="v0.27.1"
 readonly VLLM_COMMIT="6e448d0ea9bf3d88d898b65449ca6dc2aec170ac"
 readonly BUILD_OS="manylinux"
+readonly RUN_WHEEL_CHECK="false"
 readonly CUDA_BUILDER_IMAGE="pytorch/manylinuxaarch64-builder:cuda13.0"
 readonly IMAGE_TAG="benchme/vllm-gh200:0.27.1-6e448d0"
 readonly VLLM_SOURCE_DIR="/opt/benchme/vllm-0.27.1-6e448d0"
@@ -70,6 +71,7 @@ record recipe_sha256 "$RECIPE_SHA256"
 record source_tag "$VLLM_TAG"
 record source_commit "$VLLM_COMMIT"
 record build_os "$BUILD_OS"
+record run_wheel_check "$RUN_WHEEL_CHECK"
 record builder_image "$CUDA_BUILDER_IMAGE"
 record image_tag "$IMAGE_TAG"
 record arch "$(uname -m)"
@@ -119,6 +121,7 @@ sudo env DOCKER_BUILDKIT=1 docker build . \
   --build-arg max_jobs=66 \
   --build-arg nvcc_threads=2 \
   --build-arg BUILD_OS="$BUILD_OS" \
+  --build-arg RUN_WHEEL_CHECK="$RUN_WHEEL_CHECK" \
   --build-arg BUILD_BASE_IMAGE=pytorch/manylinuxaarch64-builder:cuda13.0 \
   --build-arg 'torch_cuda_arch_list=9.0 10.0+PTX' 2>&1 | tee "$BUILD_LOG"
 PIPE_STATUS=("${PIPESTATUS[@]}")
