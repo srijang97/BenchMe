@@ -41,6 +41,32 @@ model-independent.
 
 ## Session register
 
+### codex agent 2 - 2026-08-20 (Task 5 third review fix: Docker GPU inspect compatibility)
+
+- **Scope**: Address the third Important Task 5 review finding: accept the
+  exact empty `DeviceRequests[0].Driver` shape produced by bare `--gpus all`
+  without broadening GPU/runtime validation.
+- **Inputs read**: the complete review finding, current collector and hermetic
+  Qwen ops tests, launch script, runbook, Task 5 report, Agent Log, and Qwen
+  development ledger.
+- **TDD evidence**: after changing the positive fixture and adding nonempty
+  driver/malformed-capability negatives, RED was `2 failed, 20 passed, 41
+  deselected in 1.01s`; after the minimal collector change, GREEN was `22
+  passed, 41 deselected in 0.93s`. The runbook contract extension was RED at
+  `1 failed in 0.10s` and GREEN at `1 passed in 0.03s`.
+- **Decision made**: require exactly `Driver=""`, `Count=-1`,
+  `DeviceIDs=null`, `Capabilities=[["gpu"]]`, `Options={}`, and one request;
+  continue rejecting every nonempty driver, malformed capability shape, and
+  all other pinned-field drift.
+- **Artifacts produced**: `ops/qwen/collect_evidence_vllm_gh200.sh`,
+  `miner/tests/test_qwen_ops.py`, `docs/miner/qwen-lambda-runbook.md`, and
+  the Task 5 report; this log and the Qwen development ledger were updated.
+- **Review / concerns**: no SSH, Lambda/container action, model call,
+  historical mutation, push, PR, merge, or Task 6 work occurred. Delegated
+  re-review is unavailable in this Codex tool surface; no delegated approval
+  is claimed. Separate commit hash is recorded in the Task 5 report after
+  final verification.
+
 ### codex agent 2 - 2026-08-20 (Task 5 second review fix: full runtime identity and command)
 
 - **Scope**: Address the second Important Task 5 review finding: prove exact

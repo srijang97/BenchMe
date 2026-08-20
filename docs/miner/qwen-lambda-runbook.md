@@ -602,6 +602,13 @@ Qwen/Qwen3.8-27B --revision 1d4bf0f2ff6012fd82039f2fa52739d0dd7c60c0 --served-mo
 --gpus all --ipc=host --publish 127.0.0.1:8000:8000
 ```
 
+Because the launch uses bare `--gpus all`, Docker inspect is expected to
+report the exact GPU request shape
+`DeviceRequests[0].Driver=""`, `Count=-1`, `DeviceIDs=null`,
+`Capabilities=[["gpu"]]`, and `Options={}`. The collector requires one such
+request; any nonempty driver, malformed capability shape, or other field drift
+is a `Docker option mismatch`.
+
 Any mismatch is classified as `command mismatch`, `Docker option mismatch`, or
 `unexpected runtime argument`; the collector never echoes rejected command
 arguments. The collector never echoes rejected command arguments. Only the

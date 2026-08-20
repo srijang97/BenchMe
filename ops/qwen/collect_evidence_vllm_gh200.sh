@@ -246,7 +246,7 @@ if host_config.get("PortBindings") != {
     fail("Docker option mismatch")
 if host_config.get("DeviceRequests") != [
     {
-        "Driver": "nvidia",
+        "Driver": "",
         "Count": -1,
         "DeviceIDs": None,
         "Capabilities": [["gpu"]],

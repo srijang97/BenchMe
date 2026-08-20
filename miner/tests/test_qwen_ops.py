@@ -110,7 +110,7 @@ def _safe_runtime_inspect() -> dict[str, object]:
                 },
                 "DeviceRequests": [
                     {
-                        "Driver": "nvidia",
+                        "Driver": "",
                         "Count": -1,
                         "DeviceIDs": None,
                         "Capabilities": [["gpu"]],
@@ -612,6 +612,27 @@ def test_collector_records_false_only_after_runtime_attestation():
             ),
             "Docker option mismatch",
         ),
+        (
+            "GPU driver nvidia",
+            lambda payload: payload["container"]["HostConfig"]["DeviceRequests"][0].__setitem__(
+                "Driver", "nvidia"
+            ),
+            "Docker option mismatch",
+        ),
+        (
+            "GPU driver arbitrary",
+            lambda payload: payload["container"]["HostConfig"]["DeviceRequests"][0].__setitem__(
+                "Driver", "custom-driver"
+            ),
+            "Docker option mismatch",
+        ),
+        (
+            "GPU capabilities",
+            lambda payload: payload["container"]["HostConfig"]["DeviceRequests"][0].__setitem__(
+                "Capabilities", ["gpu"]
+            ),
+            "Docker option mismatch",
+        ),
     ],
 )
 def test_collector_runtime_attestation_rejects_pinned_drift(label: str, mutator, expected_error: str):
@@ -709,6 +730,7 @@ def test_runbook_documents_runtime_identity_and_sanitized_command_evidence():
         "--publish 127.0.0.1:8000:8000",
         "--ipc=host",
         "--gpus all",
+        'DeviceRequests[0].Driver=""',
         "--enable-per-request-metrics",
         "unexpected runtime argument",
         "never echoes rejected command arguments",

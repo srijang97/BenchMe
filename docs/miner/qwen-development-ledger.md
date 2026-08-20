@@ -1339,6 +1339,36 @@ dispatch capability; no delegated approval is claimed. The exact-message
 commit and complete report are recorded at
 `.superpowers/sdd/2026-08-20-qwen-thinking-optimization/task-5-report.md`.
 
+## Checkpoint 2026-08-20 — Task 5 third review fix: Docker GPU inspect compatibility
+
+The third Task 5 re-review returned REQUEST CHANGES with one Important
+finding: the launch script uses bare `--gpus all`, whose Docker inspect
+`DeviceRequests[0].Driver` is the empty string rather than necessarily
+`nvidia`. The collector's prior strict expectation therefore rejected the
+valid pinned launch. This fix is based on `2fe086b0475f206a89b27b810d2fec803c3a10d2`
+and is a separate commit.
+
+Strict fix-loop TDD evidence:
+
+- The positive fixture was changed first and nonempty-driver plus malformed-
+  capability negatives were retained/added. RED was `2 failed, 20 passed, 41
+  deselected in 1.01s`.
+- The minimal validator change produced GREEN at `22 passed, 41 deselected
+  in 0.93s`.
+- The runbook contract extension was RED at `1 failed in 0.10s` and GREEN at
+  `1 passed in 0.03s`.
+
+The collector now accepts only the exact empty-driver GPU request shape:
+one request, `Driver=""`, `Count=-1`, `DeviceIDs=null`,
+`Capabilities=[["gpu"]]`, and `Options={}`. Arbitrary nonempty drivers,
+malformed capabilities, request-count drift, and all other pinned command or
+runtime drift remain unavailable failures. The runbook documents the Docker
+inspect reason for the empty driver.
+
+No SSH, Lambda/container action, model call, historical mutation, push, PR,
+merge, or Task 6 work occurred. Complete evidence and the separate commit hash
+are recorded in the Task 5 report.
+
 ## Checkpoint 2026-08-20 — Task 5 second review fix: full runtime identity and command
 
 The second Task 5 re-review returned REQUEST CHANGES with one Important
