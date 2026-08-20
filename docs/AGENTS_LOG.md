@@ -41,6 +41,75 @@ model-independent.
 
 ## Session register
 
+### codex agent 2 - 2026-08-20 (Qwen v4 smoke closure audit)
+
+- **Checkpoint**: 2026-08-20T12:56:34Z.
+- **Model / surface**: GPT-5 Codex via Codex desktop; documentation-only audit.
+- **Scope**: Record the nonthinking v4 smoke pass, thinking v4 recipe-level reject, and
+  Fable's binding nonthinking-only pilot selection.
+- **Inputs read**: the current docs/miner/qwen-development-ledger.md and
+  docs/AGENTS_LOG.md; supplied v4 smoke evidence, file sizes, hashes, metrics, and
+  Fable decision facts. Runtime and raw contents were not inspected.
+- **Artifacts produced**: one append-only checkpoint in
+  docs/miner/qwen-development-ledger.md and this newest-first entry; no commit.
+- **Decisions made**:
+  - qwen38-longest-nonthinking-v4 passed with run
+    d793d0d9-eb09-4645-a5e4-01127937ceb8. Its exact calls path is
+    miner/out/inference/qwen38-longest-nonthinking-v4/runs/d793d0d9-eb09-4645-a5e4-01127937ceb8/calls.jsonl,
+    275372 bytes, SHA-256
+    724633a5710d01d6dc6e5b6b1e48b14ffaa5aad8c03c058f3e8a1786815bf6b2.
+  - Its run.json is 380 bytes with SHA-256
+    1edb1c71b3c144fc45c25c3e0412a95c721c4cf9b39b58aeb95bde4403cab2f7;
+    probe.json is 12807 bytes with SHA-256
+    9c51f3eca35d6ae7b794d00c4d789699a79eb9424737306d453cf7b7b3164c57; and
+    selected.json is 1220 bytes with SHA-256
+    433c22599f70142e9a1e0b29c0f10caea50cb6f1ffbe218c8e44c06bfa6804a4.
+  - Its raw family evidence is spec 622 bytes with SHA-256
+    a9874692d55fcbd0984e82657522b6be3d47f66de78e11752d82218e8977c16f, semantic
+    126304 bytes with SHA-256
+    edcc247850b7ec4e044dcb7fe89f836248997848340a963309acf0174bf3a7fb, and
+    alternate 135159 bytes with SHA-256
+    37886146983b10d32ade6ff98b2b3cdbbb937e702cde3c80a0a08cefac516fac. These
+    exactly match v3 by family and support fixed-seed determinism; raw content is not
+    quoted.
+  - The nonthinking controller made three calls, exited 0 with stop=null, and all
+    rows were completed with failure=null, HTTP 200, finish stop, validation true,
+    attempt 1, retry 0, and no reasoning.
+  - qwen38-longest-thinking-v4 consumed exactly one spec call under run
+    9840a66c-2ee6-4ba7-b7a8-a6c4affad790, exited 1, and sent no semantic or alternate
+    call. Its calls path is
+    miner/out/inference/qwen38-longest-thinking-v4/runs/9840a66c-2ee6-4ba7-b7a8-a6c4affad790/calls.jsonl,
+    4433 bytes, SHA-256
+    88f7373e1727c7ac70adf68aefcbc43ec5041c09939465183631720cc4e59979.
+  - The thinking run.json is 377 bytes with SHA-256
+    cba48dfe4721e8dc7694352c1f41223a3f94505d543520401618fd11185403c3;
+    probe.json is 12940 bytes with SHA-256
+    33a787be2172729ff5d4888eca7c387bae096d6e6247a93e3ae2683fa0919851; selected.json
+    is 1220 bytes with SHA-256
+    433c22599f70142e9a1e0b29c0f10caea50cb6f1ffbe218c8e44c06bfa6804a4; and raw is
+    0 bytes with SHA-256
+    e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855.
+  - The thinking spec row used full prompt SHA
+    c980a4f72a07fa926777dddb4cf5d543ae7cba96e80e1af119ad6049599f540c and was
+    HTTP 200 with finish stop but outcome and failure invalid, validation false, and
+    inference_reason unparseable. Its 2165-character reasoning text accompanied zero
+    content and raw output. This is a recipe-level structured-thinking serving/format
+    failure, not apparatus or a Qwen-model-wide verdict, and it is excluded from
+    quality and usable denominators.
+  - Fable selected SELECT_NONTHINKING_AND_CLOSE_SMOKE. Only the nonthinking pilot
+    remains authorized; thinking pilot-v1 is retired unused; no thinking v5 is planned.
+- **Conclusions overturned**: none; the thinking result is retained as a recipe-level
+  reliability failure and not generalized to the model.
+- **Open questions left**: immediate order is ledger and log, v5 predictions amendment,
+  reviewed pilot runbook, then the nonthinking pilot. Future thinking requires a new
+  serving-envelope recipe, version, hash, tokenizer map, addendum, and smoke after the
+  nonthinking pilot. No pilot or concurrency call has occurred.
+- **Cost / effort**: combined smoke request elapsed time was approximately 1228724 ms,
+  about 20.48 minutes and approximately $0.78 at $2.29/hour. Keep Lambda live; if the
+  first pilot call has not occurred by 2026-08-23T12:56:34Z, stop and record. No
+  prompt, recipe, schema, tokenizer, sampling, seed, model identity, or prediction
+  changed.
+
 ### codex agent 2 - 2026-08-20 (Qwen v3 halt and v4 pre-call audit)
 
 - **Checkpoint**: 2026-08-20T12:17:56Z.

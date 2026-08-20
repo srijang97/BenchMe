@@ -743,3 +743,95 @@ seed, model identity, or prediction changed.
 Next exact gate: run v4 nonthinking with exactly three calls; only if it is clean run
 v4 thinking with exactly three calls. Any non-clean result, timeout, or evidence issue
 returns to Fable before v5. No pilot or concurrency run is authorized.
+
+## Checkpoint 2026-08-20T12:56:34Z — v4 smoke closure audit
+
+### NONTHINKING v4 PASS
+
+Experiment qwen38-longest-nonthinking-v4 consumed run
+d793d0d9-eb09-4645-a5e4-01127937ceb8. The exact persisted evidence is:
+
+| artifact | exact path | bytes | SHA-256 |
+|---|---|---:|---|
+| calls | miner/out/inference/qwen38-longest-nonthinking-v4/runs/d793d0d9-eb09-4645-a5e4-01127937ceb8/calls.jsonl | 275372 | 724633a5710d01d6dc6e5b6b1e48b14ffaa5aad8c03c058f3e8a1786815bf6b2 |
+| run metadata | miner/out/inference/qwen38-longest-nonthinking-v4/runs/d793d0d9-eb09-4645-a5e4-01127937ceb8/run.json | 380 | 1edb1c71b3c144fc45c25c3e0412a95c721c4cf9b39b58aeb95bde4403cab2f7 |
+| probe | miner/out/inference/qwen38-longest-nonthinking-v4/probes/longest-d793d0d9-eb09-4645-a5e4-01127937ceb8/probe.json | 12807 | 9c51f3eca35d6ae7b794d00c4d789699a79eb9424737306d453cf7b7b3164c57 |
+| selected panel | miner/out/inference/qwen38-longest-nonthinking-v4/probes/longest-d793d0d9-eb09-4645-a5e4-01127937ceb8/selected.json | 1220 | 433c22599f70142e9a1e0b29c0f10caea50cb6f1ffbe218c8e44c06bfa6804a4 |
+
+The nonthinking raw files are not quoted. Their exact smoke-only evidence is:
+
+| family | bytes | SHA-256 |
+|---|---:|---|
+| spec | 622 | a9874692d55fcbd0984e82657522b6be3d47f66de78e11752d82218e8977c16f |
+| semantic | 126304 | edcc247850b7ec4e044dcb7fe89f836248997848340a963309acf0174bf3a7fb |
+| alternate | 135159 | 37886146983b10d32ade6ff98b2b3cdbbb937e702cde3c80a0a08cefac516fac |
+
+These raw sizes and hashes exactly match v3 by family and are fixed-seed determinism
+evidence. The controller made exactly three calls, exited 0 with stop=null, and
+reported outcomes completed with failures [null, null, null]. Every row had
+attempt=1, retry_count=0, http_status=200, finish_reason=stop, validation_ok=true,
+failure=null, inference_reason=null, and no reasoning content or reasoning tokens.
+The run records probe=longest, the correct longest directory, and the correct endpoint.
+
+The exact nonthinking row metrics are:
+
+| family | timestamp | request ID | HTTP request ID | prompt SHA-256 | prompt tokens | completion tokens | total tokens | elapsed ms | TTFT ms | queue ms | decode ms | mean ITL ms | tokens per second |
+|---|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| spec | 2026-08-20T13:27:56.830997+01:00 | 85ff3105-27d8-472f-83e9-3d99982256c9 | 66694076-52d9-422f-8983-50a7de8db644 | c980a4f72a07fa926777dddb4cf5d543ae7cba96e80e1af119ad6049599f540c | 38904 | 125 | 39029 | 2730.5993 | 1009.524 | 0.020193 | 2246.5638 | 18.11745 | 53.3377 |
+| semantic | 2026-08-20T13:27:59.563516+01:00 | 30689557-68ba-41ef-bc05-cc6d88c768fd | aa5a6a5e-831d-4f30-b232-390fb079536f | 688914bc2508c8a5e937f13e91129c4334a7c18e027eb36246c2c597ff978a1d | 39112 | 36489 | 75601 | 674114.9794 | 1077.0011 | 0.00992 | 673540.0307 | 18.45922 | 54.1677 |
+| alternate | 2026-08-20T13:39:13.684368+01:00 | 60cd4db7-43d7-4557-aff1-6a0144377f13 | 737c2b1f-076b-4aa2-91d2-c6b9ce8ab75a | 5a39856b4d8148532c67a1905d342204d7d4240c895115968e841b52d7cce83c | 28956 | 29617 | 58573 | 539783.3826 | 1093.7504 | 0.014721 | 539250.7739 | 18.20809 | 54.9126 |
+
+### THINKING v4 REJECT
+
+Experiment qwen38-longest-thinking-v4 consumed exactly one spec call under run
+9840a66c-2ee6-4ba7-b7a8-a6c4affad790. The command exited 1; semantic and alternate
+were not sent. The exact persisted evidence is:
+
+| artifact | exact path | bytes | SHA-256 |
+|---|---|---:|---|
+| calls | miner/out/inference/qwen38-longest-thinking-v4/runs/9840a66c-2ee6-4ba7-b7a8-a6c4affad790/calls.jsonl | 4433 | 88f7373e1727c7ac70adf68aefcbc43ec5041c09939465183631720cc4e59979 |
+| run metadata | miner/out/inference/qwen38-longest-thinking-v4/runs/9840a66c-2ee6-4ba7-b7a8-a6c4affad790/run.json | 377 | cba48dfe4721e8dc7694352c1f41223a3f94505d543520401618fd11185403c3 |
+| probe | miner/out/inference/qwen38-longest-thinking-v4/probes/longest-9840a66c-2ee6-4ba7-b7a8-a6c4affad790/probe.json | 12940 | 33a787be2172729ff5d4888eca7c387bae096d6e6247a93e3ae2683fa0919851 |
+| selected panel | miner/out/inference/qwen38-longest-thinking-v4/probes/longest-9840a66c-2ee6-4ba7-b7a8-a6c4affad790/selected.json | 1220 | 433c22599f70142e9a1e0b29c0f10caea50cb6f1ffbe218c8e44c06bfa6804a4 |
+| raw | thinking spec output | 0 | e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 |
+
+The thinking row timestamp was 2026-08-20T13:49:09.171601+01:00, request ID
+c8b1476a-e74e-4486-9dee-c37da5f86491, HTTP request ID
+2c0fec12-3442-4cb2-96bc-afeaa33f3761, prompt SHA-256
+c980a4f72a07fa926777dddb4cf5d543ae7cba96e80e1af119ad6049599f540c, prompt tokens
+38944, completion tokens 444, total tokens 39388, elapsed 12095.1021 ms, TTFT
+4685.3455 ms, queue 0.02 ms, decode 8000.8422 ms, mean ITL 18.06059 ms, and
+tokens per second 37.7697. It had attempt=1, retry_count=0, http_status=200,
+finish_reason=stop, outcome=invalid, failure=invalid, validation_ok=false, and
+inference_reason=unparseable. reasoning_text length was 2165; content and raw output
+were zero length; reasoning_content was null, reasoning_content_compatibility was
+false, and reasoning_tokens was null.
+
+This is a recipe-level structured-thinking serving/format failure, not apparatus and
+not a Qwen-model-wide conclusion. The serving recipe composed of vLLM 0.27.1, the
+reasoning parser, json_schema, and the frozen sampling delivered no scorable content.
+Thinking enters no quality or usable denominator and remains only in reliability,
+latency, and cost tables as the sole thinking row. Nonthinking smoke outputs remain
+apparatus-evidence-only and are never quality-scored.
+
+### Fable binding selection and closure
+
+Fable binding verdict: SELECT_NONTHINKING_AND_CLOSE_SMOKE.
+
+- Only nonthinking is smoke-qualified; there is no thinking v5 now.
+- qwen38-27b-bf16-nonthinking-pilot-v1 remains authorized after documentation and
+  reviewed runbook gates.
+- qwen38-27b-bf16-thinking-pilot-v1 is retired unused.
+- Predictions 1 through 3 are scoreable. Predictions 4 and 5 and the thinking
+  measures are unscoreable-by-gate, not false.
+- Any future thinking run requires a new serving-envelope recipe, version, and hash,
+  plus a new tokenizer map, addendum, and smoke after the nonthinking pilot.
+- Immediate order is ledger and log, then the v5 predictions amendment, then the
+  reviewed pilot runbook, then the pilot.
+- Keep Lambda live. If the first pilot call has not occurred by
+  2026-08-23T12:56:34Z, stop and record.
+- No pilot or concurrency call has occurred.
+
+Combined smoke request elapsed time was approximately 1228724 ms, or about 20.48
+minutes, for an approximate GH200 run-time cost of $0.78 at $2.29/hour. No prompt,
+recipe, schema, tokenizer, sampling, seed, model identity, or prediction changed.
