@@ -129,6 +129,10 @@ def make_unified_diff(old_code: str, new_code: str, path: str) -> str:
     )
 
 
+def _nonempty_patch(patch_text: str) -> bool:
+    return isinstance(patch_text, str) and patch_text != ""
+
+
 def check_syntax(code_str: str) -> bool:
     """Return True if code_str parses as syntactically valid Python."""
     try:
@@ -1301,13 +1305,16 @@ def _run_qwen_generation(
                 make_unified_diff(context.sources_parent[path], spliced[path], path)
                 for path in context.mutable_paths
             )
-            patch_name = f"semantic-{semantic_index:02d}.patch"
-            out_dir = patches_root / context.sha[:12]
-            out_dir.mkdir(parents=True, exist_ok=True)
-            with open(out_dir / patch_name, "w", encoding="utf-8") as handle:
-                handle.write(patch_text)
-            patch_path = f"{patches_rel}/{context.sha[:12]}/{patch_name}"
-            patch_digest = hashlib.sha256(patch_text.encode("utf-8")).hexdigest()
+            if _nonempty_patch(patch_text):
+                patch_name = f"semantic-{semantic_index:02d}.patch"
+                out_dir = patches_root / context.sha[:12]
+                out_dir.mkdir(parents=True, exist_ok=True)
+                with open(out_dir / patch_name, "w", encoding="utf-8") as handle:
+                    handle.write(patch_text)
+                patch_path = f"{patches_rel}/{context.sha[:12]}/{patch_name}"
+                patch_digest = hashlib.sha256(patch_text.encode("utf-8")).hexdigest()
+            else:
+                validation_reason = "no_change"
         manifest_record = {
             "sha": context.sha,
             "family": "semantic",
@@ -1406,13 +1413,16 @@ def _run_qwen_generation(
         source = context.sources_parent[path]
         if validation_reason is None:
             patch_text = make_unified_diff(source, data["full_file"], path)
-            patch_name = f"alternate-{alternate_index:02d}.patch"
-            out_dir = patches_root / context.sha[:12]
-            out_dir.mkdir(parents=True, exist_ok=True)
-            with open(out_dir / patch_name, "w", encoding="utf-8") as handle:
-                handle.write(patch_text)
-            patch_path = f"{patches_rel}/{context.sha[:12]}/{patch_name}"
-            patch_digest = hashlib.sha256(patch_text.encode("utf-8")).hexdigest()
+            if _nonempty_patch(patch_text):
+                patch_name = f"alternate-{alternate_index:02d}.patch"
+                out_dir = patches_root / context.sha[:12]
+                out_dir.mkdir(parents=True, exist_ok=True)
+                with open(out_dir / patch_name, "w", encoding="utf-8") as handle:
+                    handle.write(patch_text)
+                patch_path = f"{patches_rel}/{context.sha[:12]}/{patch_name}"
+                patch_digest = hashlib.sha256(patch_text.encode("utf-8")).hexdigest()
+            else:
+                validation_reason = "no_change"
         manifest_record = {
             "sha": context.sha,
             "family": "alternate",
@@ -2008,13 +2018,16 @@ def run_generation(pilot=True, family=None, limit=None, dry_run=False,
                         for p in mutable_paths:
                             diff_parts.append(make_unified_diff(sources_parent[p], spliced[p], p))
                         patch_text = "".join(diff_parts)
-                        patch_name = f"semantic-{sem_idx:02d}.patch"
-                        patch_file = out_dir / patch_name
-                        with open(patch_file, "w", encoding="utf-8") as pf:
-                            pf.write(patch_text)
+                        if _nonempty_patch(patch_text):
+                            patch_name = f"semantic-{sem_idx:02d}.patch"
+                            patch_file = out_dir / patch_name
+                            with open(patch_file, "w", encoding="utf-8") as pf:
+                                pf.write(patch_text)
 
-                        patch_path_str = f"{patches_rel}/{sha12}/{patch_name}"
-                        p_sha256 = hashlib.sha256(patch_text.encode("utf-8")).hexdigest()
+                            patch_path_str = f"{patches_rel}/{sha12}/{patch_name}"
+                            p_sha256 = hashlib.sha256(patch_text.encode("utf-8")).hexdigest()
+                        else:
+                            val_reason = "no_change"
 
                     manifest_rec = {
                         "sha": sha,
@@ -2165,13 +2178,16 @@ def run_generation(pilot=True, family=None, limit=None, dry_run=False,
 
                         if val_reason is None:
                             patch_text = make_unified_diff(src_parent, data["full_file"], path)
-                            patch_name = f"alternate-{alt_idx:02d}.patch"
-                            patch_file = out_dir / patch_name
-                            with open(patch_file, "w", encoding="utf-8") as pf:
-                                pf.write(patch_text)
+                            if _nonempty_patch(patch_text):
+                                patch_name = f"alternate-{alt_idx:02d}.patch"
+                                patch_file = out_dir / patch_name
+                                with open(patch_file, "w", encoding="utf-8") as pf:
+                                    pf.write(patch_text)
 
-                            patch_path_str = f"{patches_rel}/{sha12}/{patch_name}"
-                            p_sha256 = hashlib.sha256(patch_text.encode("utf-8")).hexdigest()
+                                patch_path_str = f"{patches_rel}/{sha12}/{patch_name}"
+                                p_sha256 = hashlib.sha256(patch_text.encode("utf-8")).hexdigest()
+                            else:
+                                val_reason = "no_change"
 
                         manifest_rec = {
                             "sha": sha,

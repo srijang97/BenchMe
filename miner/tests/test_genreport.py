@@ -12,6 +12,7 @@ These tests exist so it does not also carry three meanings of "conformance".
 """
 import json
 import sys
+import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -26,7 +27,15 @@ def _row(family, reason=None, patch_path=None):
 
 
 def _render(rows):
-    out = genreport.render(rows)
+    with tempfile.TemporaryDirectory() as directory:
+        report_root = Path(directory)
+        for row in rows:
+            patch_path = row.get('patch_path')
+            if isinstance(patch_path, str) and patch_path:
+                path = report_root / patch_path
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text('diff --git a/foo.py b/foo.py\n', encoding='utf-8')
+        out = genreport.render(rows, report_root=report_root)
     return out if isinstance(out, str) else '\n'.join(out)
 
 
@@ -118,7 +127,9 @@ def test_no_argument_cli_output_remains_byte_identical_under_fixture(tmp_path, m
     rows = [_row('semantic', None, 'p/1.patch'), _row('semantic', 'syntax_error')]
     path.write_text(''.join(json.dumps(row) + '\n' for row in rows), encoding='utf-8')
     monkeypatch.setattr(genreport, 'MANIFEST', path)
-    expected = genreport.render(rows) + '\n'
+    expected = genreport.render(
+        rows, report_root=Path(genreport.__file__).resolve().parents[1]
+    ) + '\n'
 
     genreport.main([])
 
@@ -132,3 +143,21 @@ def test_operator_family_is_not_an_llm_call():
             _row('semantic', None, 'p/1.patch')]
     text = _render(rows)
     assert 'Format conformance: 1 of 1 (100%)' in text
+
+
+def test_historical_empty_patch_is_no_change_and_not_usable(tmp_path):
+    empty_path = tmp_path / 'empty.patch'
+    nonempty_path = tmp_path / 'nonempty.patch'
+    empty_path.write_bytes(b'')
+    nonempty_path.write_text('diff --git a/foo.py b/foo.py\n', encoding='utf-8')
+    rows = [
+        _row('semantic', None, 'empty.patch'),
+        _row('semantic', None, 'nonempty.patch'),
+    ]
+
+    assert genreport._effective_patch_status(rows[0], tmp_path) == ('no_change', False)
+    assert genreport._effective_patch_status(rows[1], tmp_path) == (None, True)
+    text = genreport.render(rows, report_root=tmp_path)
+
+    assert 'Patch yield (as measured, warts included): 1 of 2 (50%)' in text
+    assert 'no_change' in text

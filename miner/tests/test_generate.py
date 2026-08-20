@@ -673,6 +673,7 @@ def test_dry_run_both_providers_makes_no_provider_calls_or_files(tmp_path, monke
 class _FakeQwenClient:
     instances = []
     calls = []
+    results = []
     responses = []
 
     def __init__(self, recipe, *, base_url):
@@ -727,7 +728,7 @@ class _FakeQwenClient:
             recipe_hash=self.recipe.recipe_hash,
             telemetry_ref="telemetry://fake",
         )
-        return inference.LLMResult(
+        result = inference.LLMResult(
             text=json.dumps(response),
             tool_events=0,
             cost_usd=0.0,
@@ -740,6 +741,8 @@ class _FakeQwenClient:
             finish_reason="stop",
             provenance=provenance,
         )
+        type(self).results.append(result)
+        return result
 
 
 class _FailingQwenClient(_FakeQwenClient):
@@ -776,8 +779,182 @@ def _prepare_qwen_capsule(tmp_path, monkeypatch):
     monkeypatch.setattr(experiment, "DEFAULT_OUTPUT_ROOT", tmp_path / "inference")
     _FakeQwenClient.calls = []
     _FakeQwenClient.instances = []
+    _FakeQwenClient.results = []
     _FakeQwenClient.responses = []
     return caps_file, sha
+
+
+def _exact_parent_region_response():
+    from regions import Region, render_region
+
+    return {
+        "region": render_region(
+            _SRC,
+            [Region(start=1, end=3, kind="function", name="target")],
+            changed=[2],
+        ),
+        "why_wrong": "the parent region is already correct",
+        "distinguishing_input": "x == 1",
+        "confidence": "medium",
+    }
+
+
+def _exact_parent_file_response():
+    return {
+        "full_file": _SRC,
+        "approach": "the parent file already satisfies the specification",
+        "confidence": "medium",
+    }
+
+
+def _assert_valid_provider_results(results, family):
+    assert results
+    for result in results:
+        assert result.failure is None
+        assert result.ok is True
+        assert validate_response.validate(result.text, family).ok is True
+
+
+def test_qwen_semantic_empty_diff_is_no_change_without_patch_file(tmp_path, monkeypatch):
+    caps_file, _sha = _prepare_qwen_capsule(tmp_path, monkeypatch)
+    monkeypatch.setattr(generate.qwen, "QwenClient", _FakeQwenClient)
+    _FakeQwenClient.responses = [
+        _exact_parent_region_response() for _ in prompts.ANGLES
+    ]
+
+    generate.run_generation(
+        pilot=False,
+        family="semantic",
+        limit=1,
+        capsules_path=str(caps_file),
+        provider="qwen",
+        recipe=str(_qwen_recipe_path()),
+        experiment_id="qwen-no-change-semantic",
+    )
+
+    manifest_path = tmp_path / "inference" / "qwen-no-change-semantic" / "patches" / "manifest.jsonl"
+    rows = [json.loads(line) for line in manifest_path.read_text(encoding="utf-8").splitlines()]
+    assert rows and all(row["validation_reason"] == "no_change" for row in rows)
+    for row in rows:
+        assert row["patch_path"] is None
+        assert row["patch_sha256"] is None
+    patches_root = manifest_path.parent
+    assert list(patches_root.rglob("*.patch")) == []
+    _assert_valid_provider_results(_FakeQwenClient.results, "mutant")
+
+    calls_path = next((tmp_path / "inference" / "qwen-no-change-semantic" / "runs").glob("*/calls.jsonl"))
+    call_rows = [json.loads(line) for line in calls_path.read_text(encoding="utf-8").splitlines()]
+    assert call_rows
+    assert all(call_row["downstream_manifest_path"] is None for call_row in call_rows)
+    assert all(call_row["downstream_manifest_key"] is None for call_row in call_rows)
+
+
+def test_qwen_alternate_empty_diff_is_no_change_without_patch_file(tmp_path, monkeypatch):
+    caps_file, sha = _prepare_qwen_capsule(tmp_path, monkeypatch)
+    monkeypatch.setattr(generate.qwen, "QwenClient", _FakeQwenClient)
+    frozen = tmp_path / "frozen.json"
+    _write_frozen_specs(frozen, [sha])
+    _FakeQwenClient.responses = [_exact_parent_file_response(), _exact_parent_file_response()]
+
+    generate.run_generation(
+        pilot=False,
+        family="alternate",
+        limit=1,
+        capsules_path=str(caps_file),
+        provider="qwen",
+        recipe=str(_qwen_recipe_path()),
+        experiment_id="qwen-no-change-alternate",
+        alternate_specs=str(frozen),
+    )
+
+    manifest_path = tmp_path / "inference" / "qwen-no-change-alternate" / "patches" / "manifest.jsonl"
+    rows = [json.loads(line) for line in manifest_path.read_text(encoding="utf-8").splitlines()]
+    assert rows and all(row["validation_reason"] == "no_change" for row in rows)
+    for row in rows:
+        assert row["patch_path"] is None
+        assert row["patch_sha256"] is None
+    patches_root = manifest_path.parent
+    assert list(patches_root.rglob("*.patch")) == []
+    _assert_valid_provider_results(_FakeQwenClient.results, "alternate")
+
+    calls_path = next((tmp_path / "inference" / "qwen-no-change-alternate" / "runs").glob("*/calls.jsonl"))
+    call_rows = [json.loads(line) for line in calls_path.read_text(encoding="utf-8").splitlines()]
+    assert call_rows
+    assert all(call_row["downstream_manifest_path"] is None for call_row in call_rows)
+    assert all(call_row["downstream_manifest_key"] is None for call_row in call_rows)
+
+
+def _run_claude_no_change(tmp_path, monkeypatch, *, family, experiment_id):
+    caps_file, sha = _prepare_qwen_capsule(tmp_path, monkeypatch)
+    _monkeypatch_out(tmp_path, monkeypatch)
+    results = []
+
+    def fake_llm_call(prompt, model="sonnet", timeout=300):
+        if family == "semantic":
+            payload = _exact_parent_region_response()
+            schema_family = "mutant"
+        elif "spec:" in prompt and "Return ONLY a JSON object" in prompt:
+            payload = {"spec": "The function should return a positive result for positive inputs.", "unclear": False}
+            schema_family = "spec"
+        else:
+            payload = _exact_parent_file_response()
+            schema_family = "alternate"
+        result = llm.LLMResult(
+            text=json.dumps(payload),
+            tool_events=0,
+            cost_usd=0.0,
+            elapsed_ms=12.0,
+            num_turns=1,
+            rc=0,
+            ok=True,
+            failure=None,
+            parsed_json=payload,
+        )
+        results.append((result, schema_family))
+        return result
+
+    monkeypatch.setattr(llm, "call", fake_llm_call)
+    generate.run_generation(
+        pilot=False,
+        family=family,
+        limit=1,
+        capsules_path=str(caps_file),
+        provider="claude",
+        experiment_id=experiment_id,
+    )
+    return caps_file, sha, results
+
+
+def test_claude_semantic_empty_diff_is_no_change_without_patch_file(tmp_path, monkeypatch):
+    caps_file, _sha, results = _run_claude_no_change(
+        tmp_path, monkeypatch, family="semantic", experiment_id="claude-no-change-semantic"
+    )
+
+    manifest_path = generate.manifest_path_for(str(caps_file))
+    rows = [json.loads(line) for line in manifest_path.read_text(encoding="utf-8").splitlines()]
+    assert rows and all(row["validation_reason"] == "no_change" for row in rows)
+    for row in rows:
+        assert row["patch_path"] is None
+        assert row["patch_sha256"] is None
+    assert list(generate.patches_root_for(str(caps_file)).rglob("*.patch")) == []
+    assert all(result.failure is None for result, _family in results)
+    assert all(validate_response.validate(result.text, schema_family).ok for result, schema_family in results)
+
+
+def test_claude_alternate_empty_diff_is_no_change_without_patch_file(tmp_path, monkeypatch):
+    caps_file, _sha, results = _run_claude_no_change(
+        tmp_path, monkeypatch, family="alternate", experiment_id="claude-no-change-alternate"
+    )
+
+    manifest_path = generate.manifest_path_for(str(caps_file))
+    rows = [json.loads(line) for line in manifest_path.read_text(encoding="utf-8").splitlines()]
+    assert rows and all(row["validation_reason"] == "no_change" for row in rows)
+    for row in rows:
+        assert row["patch_path"] is None
+        assert row["patch_sha256"] is None
+    assert list(generate.patches_root_for(str(caps_file)).rglob("*.patch")) == []
+    assert all(result.failure is None for result, _family in results)
+    assert all(validate_response.validate(result.text, schema_family).ok for result, schema_family in results)
 
 
 def _qwen_recipe_path(thinking=False):
@@ -925,12 +1102,15 @@ def test_qwen_rows_are_observable_and_do_not_use_sonnet(tmp_path, monkeypatch):
         "server_ttft_ms",
     ):
         assert field in row
+    assert row["validation_reason"] == "no_change"
+    assert row["patch_path"] is None
+    assert row["patch_sha256"] is None
 
     calls_path = next((tmp_path / "inference" / "qwen-observable" / "runs").glob("*/calls.jsonl"))
     attempts = [json.loads(line) for line in calls_path.read_text(encoding="utf-8").splitlines()]
     assert attempts and attempts[0]["raw_path"]
-    assert attempts[0]["downstream_manifest_path"] == "miner/out/inference/qwen-observable/patches/manifest.jsonl"
-    assert attempts[0]["downstream_manifest_key"] == row["manifest_key"]
+    assert attempts[0]["downstream_manifest_path"] is None
+    assert attempts[0]["downstream_manifest_key"] is None
     raw_dir = calls_path.parent / "raw"
     assert list(raw_dir.glob("*.txt"))
 

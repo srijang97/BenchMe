@@ -489,6 +489,37 @@ def _schema_valid(row: Mapping[str, Any]) -> bool:
     return row.get("outcome") == "completed" and row.get("validation_reason") in (None, "")
 
 
+def _effective_patch_status(
+    row: Mapping[str, Any], experiment_root: Path,
+) -> tuple[str | None, bool]:
+    """Return the stored reason and whether the linked patch is non-empty."""
+    reason = row.get("validation_reason")
+    patch_path = row.get("patch_path")
+    if not isinstance(patch_path, str) or not patch_path:
+        return reason, False
+
+    path = Path(patch_path)
+    if not path.is_absolute():
+        direct = experiment_root / path
+        if direct.exists():
+            path = direct
+        else:
+            canonical = f"miner/out/inference/{experiment_root.name}/patches/"
+            normalized = patch_path.replace("\\", "/")
+            if normalized.startswith(canonical):
+                path = experiment_root / "patches" / normalized[len(canonical):]
+            else:
+                path = direct
+    try:
+        if not path.is_file():
+            return reason, False
+        if path.stat().st_size == 0:
+            return "no_change", False
+    except OSError:
+        return reason, False
+    return reason, True
+
+
 def _family_rows(
     latest: Mapping[str, Mapping[str, Any]],
     artifacts: Mapping[str, Mapping[str, Any]],
@@ -508,12 +539,20 @@ def _family_rows(
     return rows
 
 
-def _format_quality(rows: Sequence[Mapping[str, Any]], family: str, execution: Mapping[str, list[str]]) -> dict[str, Any]:
+def _format_quality(
+    rows: Sequence[Mapping[str, Any]],
+    family: str,
+    execution: Mapping[str, list[str]],
+    experiment_root: Path,
+) -> dict[str, Any]:
     def attempt(row: Mapping[str, Any]) -> Mapping[str, Any]:
         return row["attempt"]
 
     def artifact(row: Mapping[str, Any]) -> Mapping[str, Any]:
         return row["artifact"]
+
+    def patch_status(row: Mapping[str, Any]) -> tuple[str | None, bool]:
+        return _effective_patch_status(artifact(row), experiment_root)
 
     eligible = [
         row
@@ -556,15 +595,17 @@ def _format_quality(rows: Sequence[Mapping[str, Any]], family: str, execution: M
         ]
         result.update({"unclear": _rate(len(unclear), len(schema_rows)), "leak": _rate(len(leaked), len(schema_rows)), "usable": _rate(len(usable), len(schema_rows))})
         return result
-    syntax = [row for row in schema_rows if artifact(row).get("validation_reason") == "syntax_error"]
-    splice = [row for row in schema_rows if artifact(row).get("validation_reason") == "splice_error"]
-    drift = [row for row in schema_rows if artifact(row).get("validation_reason") == "drift_guard"]
-    patches = [row for row in schema_rows if artifact(row).get("patch_path")]
+    syntax = [row for row in schema_rows if patch_status(row)[0] == "syntax_error"]
+    splice = [row for row in schema_rows if patch_status(row)[0] == "splice_error"]
+    drift = [row for row in schema_rows if patch_status(row)[0] == "drift_guard"]
+    no_change = [row for row in schema_rows if patch_status(row)[0] == "no_change"]
+    patches = [row for row in schema_rows if patch_status(row)[1]]
     result.update(
         {
             "syntax": _rate(len(syntax), len(schema_rows)),
             "splice": _rate(len(splice), len(schema_rows)),
             "drift": _rate(len(drift), len(schema_rows)),
+            "no_change": _rate(len(no_change), len(schema_rows)),
             "patch_yield": _rate(len(patches), len(schema_rows)),
             "usable": _rate(len(patches), len(schema_rows)),
         }
@@ -577,6 +618,8 @@ def _format_quality(rows: Sequence[Mapping[str, Any]], family: str, execution: M
             or artifact(row).get("divergence") in (True, "divergent")
         ]
         result["divergence"] = _rate(len(divergent), len(patches))
+    quality_keys = ("syntax", "splice", "drift", "no_change", "patch_yield", "usable")
+    result["quality"] = {key: result[key] for key in quality_keys if key in result}
     verdicts: list[str] = []
     for row in rows:
         verdicts.extend(execution.get(row["request_id"], []))
@@ -796,7 +839,9 @@ def summarize(ledger: ExperimentLedger) -> dict[str, Any]:
     completed = sum(1 for row in logical_rows if row.get("outcome") == "completed")
     schema_valid = sum(1 for row in logical_rows if _schema_valid(row))
     families = {
-        family: _format_quality(_family_rows(latest, artifacts, family), family, execution)
+        family: _format_quality(
+            _family_rows(latest, artifacts, family), family, execution, ledger.root
+        )
         for family in ("spec", "semantic", "alternate")
     }
     usable = sum(value["usable"]["n"] for value in families.values())
@@ -857,7 +902,7 @@ def render(report: Mapping[str, Any]) -> str:
             out.append(f"spec unclear: {_rate_text(metrics['unclear'])}")
             out.append(f"spec leak: {_rate_text(metrics['leak'])}")
         else:
-            for name in ("syntax", "splice", "drift") if family == "semantic" else ("syntax", "divergence"):
+            for name in ("syntax", "splice", "drift", "no_change") if family == "semantic" else ("syntax", "no_change", "divergence"):
                 if name in metrics:
                     out.append(f"{family} {name}: {_rate_text(metrics[name])}")
             out.append(f"{family} patch yield: {_rate_text(metrics['patch_yield'])}")

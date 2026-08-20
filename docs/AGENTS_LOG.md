@@ -1644,3 +1644,22 @@ Round 1 ruled on the oracle contract; round 2 revised round 1 on evidence from r
    if nothing parsed, say so rather than concluding "nothing changed"; and **over-correcting is also a
    defect**, because `apparatus` is terminal and silently shrinks the corpus. When something fails,
    the apparatus is the leading hypothesis, not the fallback.
+
+## Checkpoint 2026-08-20T20:02:07Z — Task 1 provider-neutral `no_change` repair
+
+The isolated `codex/qwen-thinking-optimization` checkout implemented the scoped
+Task 1 repair before any Qwen thinking experiment. Empty semantic and alternate
+diffs from both Qwen and legacy Claude now record `validation_reason=no_change`
+with null patch path and digest; no empty patch file is created, and Qwen attempt
+downstream manifest links remain null. Legacy and Qwen reporters classify existing
+zero-byte historical files as `no_change` and count only non-empty files for patch
+yield and usable output without rewriting manifests.
+
+TDD evidence: the exact four generator RED command failed `4` tests because the
+old code wrote zero-byte patch artifacts; the two historical reporter tests then
+failed because the effective classification helpers/quality field were absent.
+The final named Task 1 suites were run with
+`python -m pytest -q miner/tests/test_generate.py miner/tests/test_genreport.py miner/tests/test_qwen_report.py`
+and passed `101 passed in 5.78s`. No live endpoint, Lambda/server action, push,
+PR, merge, or historical artifact edit was performed. Full evidence is in
+`.superpowers/sdd/2026-08-20-qwen-thinking-optimization/task-1-report.md`.

@@ -33,6 +33,25 @@ def load(path=MANIFEST):
 def _pct(n, d):
     return '%d of %d (%.0f%%)' % (n, d, 100.0 * n / d) if d else '0 of 0'
 
+
+def _effective_patch_status(row, report_root):
+    """Return the stored reason and whether a non-empty patch file exists."""
+    reason = row.get('validation_reason')
+    patch_path = row.get('patch_path')
+    if not isinstance(patch_path, str) or not patch_path:
+        return reason, False
+    path = Path(patch_path)
+    if not path.is_absolute():
+        path = Path(report_root) / path
+    try:
+        if not path.is_file():
+            return reason, False
+        if path.stat().st_size == 0:
+            return 'no_change', False
+    except OSError:
+        return reason, False
+    return reason, True
+
 # validate_response's own failure vocabulary: these mean the RESPONSE did not
 # parse or did not match its schema. Everything else is a downstream gate on a
 # response that already conformed.
@@ -46,7 +65,19 @@ FORMAT_FAILURES = ('unparseable', 'missing_key', 'wrong_type',
 HARNESS_OWNED_GATES = ('splice_error',)
 
 
-def render(rows):
+def render(rows, report_root=None):
+    if report_root is None:
+        report_root = Path(__file__).resolve().parents[1]
+
+    def status(row):
+        return _effective_patch_status(row, report_root)
+
+    def has_patch(row):
+        return status(row)[1]
+
+    def reason(row):
+        return status(row)[0]
+
     out = []
     add = out.append
     caps = {r['sha'] for r in rows}
@@ -65,17 +96,17 @@ def render(rows):
         sub = [r for r in rows if r.get('family') == fam]
         if not sub:
             continue
-        made = [r for r in sub if r.get('patch_path')]
-        app = [r for r in sub if r.get('validation_reason') == 'apparatus']
+        made = [r for r in sub if has_patch(r)]
+        app = [r for r in sub if reason(r) == 'apparatus']
         inv = [r for r in sub
-               if not r.get('patch_path')
-               and r.get('validation_reason') not in (None, 'apparatus')]
+               if not has_patch(r)
+               and reason(r) not in (None, 'apparatus')]
         add('| %s | %d | %d | %d | %d |' % (fam, len(sub), len(made), len(inv), len(app)))
     add('')
 
     llm = [r for r in rows if r.get('family') in ('semantic', 'alternate')]
-    real = [r for r in llm if r.get('validation_reason') != 'apparatus']
-    made = [r for r in real if r.get('patch_path')]
+    real = [r for r in llm if reason(r) != 'apparatus']
+    made = [r for r in real if has_patch(r)]
     # THREE different questions, three different numbers. An earlier version
     # printed the yield rate under the name "conformance", which is a third
     # meaning of a word this codebase has already overloaded. Measured: every
@@ -83,12 +114,12 @@ def render(rows):
     # conformance is 100% while yield is 73%. Collapsing them hid that the
     # generator's FORMAT was never the problem.
     fmt_fail = [r for r in real
-                if r.get('validation_reason') in FORMAT_FAILURES]
+                if reason(r) in FORMAT_FAILURES]
     ours = [r for r in real
-            if r.get('validation_reason') in HARNESS_OWNED_GATES]
+            if reason(r) in HARNESS_OWNED_GATES]
     gen_reject = [r for r in real
-                  if not r.get('patch_path')
-                  and r.get('validation_reason') not in HARNESS_OWNED_GATES]
+                  if not has_patch(r)
+                  and reason(r) not in HARNESS_OWNED_GATES]
     add('**Format conformance: %s** -- denominator is LLM calls that actually '
         'ran' % _pct(len(real) - len(fmt_fail), len(real)))
     add('(the response parsed and matched its schema: unparseable, missing_key,')
@@ -118,14 +149,14 @@ def render(rows):
     add('**Generator-attributable rejection: %s** -- same denominator'
         % _pct(len(gen_reject), len(real)))
     add('(%d syntax_error + %d drift_guard: the model own failures)'
-        % (sum(1 for r in real if r.get('validation_reason') == 'syntax_error'),
-           sum(1 for r in real if r.get('validation_reason') == 'drift_guard')))
+        % (sum(1 for r in real if reason(r) == 'syntax_error'),
+           sum(1 for r in real if reason(r) == 'drift_guard')))
     add('')
     add('(apparatus excluded from all three: the harness failed, the model did not)')
     add('')
 
     reasons = collections.Counter(
-        r.get('validation_reason') for r in real if not r.get('patch_path'))
+        reason(r) for r in real if not has_patch(r))
     if reasons:
         add('## Why a generation was rejected')
         add('')
@@ -144,7 +175,7 @@ def render(rows):
         sub = [r for r in real if r['sha'] == sha]
         if not sub:
             continue
-        good = [r for r in sub if r.get('patch_path')]
+        good = [r for r in sub if has_patch(r)]
         add('| %s | %d | %d | %d |' % (sha[:12], len(sub), len(good), len(sub) - len(good)))
     add('')
 
@@ -176,7 +207,7 @@ def main(argv=None):
                         help='manifest JSONL path (defaults to the legacy pilot path)')
     args = parser.parse_args(argv)
     path = Path(args.manifest) if args.manifest is not None else MANIFEST
-    print(render(load(path)))
+    print(render(load(path), report_root=Path(__file__).resolve().parents[1]))
     return 0
 
 

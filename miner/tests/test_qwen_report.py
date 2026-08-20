@@ -220,6 +220,12 @@ def test_family_quality_rules_keep_spec_semantic_and_alternate_separate(tmp_path
         encoding="utf-8",
     )
     (root / "patches").mkdir()
+    (root / "patches" / "semantic.patch").write_text(
+        "diff --git a/foo.py b/foo.py\n", encoding="utf-8"
+    )
+    (root / "patches" / "alternate.patch").write_text(
+        "diff --git a/foo.py b/foo.py\n", encoding="utf-8"
+    )
     (root / "patches" / "manifest.jsonl").write_text(
         "".join(
             json.dumps(row)
@@ -248,7 +254,7 @@ def test_family_quality_rules_keep_spec_semantic_and_alternate_separate(tmp_path
                     "run_id": RUN1,
                     "request_id": REQ3,
                     "family": "semantic",
-                    "patch_path": "semantic.patch",
+                    "patch_path": "miner/out/inference/exp-v1/patches/semantic.patch",
                     "manifest_key": f"{SHA}:semantic:1",
                     "validation_reason": None,
                 },
@@ -257,7 +263,7 @@ def test_family_quality_rules_keep_spec_semantic_and_alternate_separate(tmp_path
                     "run_id": RUN1,
                     "request_id": REQ4,
                     "family": "alternate",
-                    "patch_path": "alternate.patch",
+                    "patch_path": "miner/out/inference/exp-v1/patches/alternate.patch",
                     "manifest_key": f"{SHA}:alternate:1",
                     "validation_reason": None,
                     "divergent": True,
@@ -271,7 +277,11 @@ def test_family_quality_rules_keep_spec_semantic_and_alternate_separate(tmp_path
             json.dumps(
                 {
                     "experiment_id": "exp-v1",
-                    "patch_path": "semantic.patch" if request_id == REQ3 else "alternate.patch",
+                    "patch_path": (
+                        "miner/out/inference/exp-v1/patches/semantic.patch"
+                        if request_id == REQ3
+                        else "miner/out/inference/exp-v1/patches/alternate.patch"
+                    ),
                     "verdict": verdict,
                 }
             )
@@ -293,6 +303,59 @@ def test_family_quality_rules_keep_spec_semantic_and_alternate_separate(tmp_path
     assert "spec unclear: 1/2" in text
     assert "semantic patch yield: 1/1" in text
     assert "alternate divergence: 1/1" in text
+
+
+def test_historical_empty_patch_is_no_change_and_not_usable(tmp_path):
+    root = tmp_path / "exp-v1"
+    run = _run(root, RUN1, "2026-08-20T00:00:00+00:00", "2026-08-20T00:00:01+00:00")
+    _write_calls(
+        run,
+        [
+            _attempt(RUN1, REQ1, 1, family="semantic"),
+            _attempt(RUN1, REQ2, 1, family="semantic"),
+        ],
+    )
+    patches_root = root / "patches"
+    patches_root.mkdir()
+    empty_path = patches_root / "empty.patch"
+    nonempty_path = patches_root / "nonempty.patch"
+    empty_path.write_bytes(b"")
+    nonempty_path.write_text("diff --git a/foo.py b/foo.py\n", encoding="utf-8")
+    manifest_path = patches_root / "manifest.jsonl"
+    manifest_path.write_text(
+        "".join(
+            json.dumps(row) + "\n"
+            for row in [
+                {
+                    "experiment_id": "exp-v1",
+                    "run_id": RUN1,
+                    "request_id": REQ1,
+                    "family": "semantic",
+                    "manifest_key": f"{SHA}:semantic:1",
+                    "patch_path": "miner/out/inference/exp-v1/patches/empty.patch",
+                    "validation_reason": None,
+                },
+                {
+                    "experiment_id": "exp-v1",
+                    "run_id": RUN1,
+                    "request_id": REQ2,
+                    "family": "semantic",
+                    "manifest_key": f"{SHA}:semantic:2",
+                    "patch_path": "miner/out/inference/exp-v1/patches/nonempty.patch",
+                    "validation_reason": None,
+                },
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    report = qwen_report.summarize(qwen_report.load_experiment(root))
+    quality = report["families"]["semantic"]["quality"]
+
+    assert quality["no_change"] == {"n": 1, "d": 2, "rate": 0.5}
+    assert quality["patch_yield"] == {"n": 1, "d": 2, "rate": 0.5}
+    assert quality["usable"] == {"n": 1, "d": 2, "rate": 0.5}
+    assert json.loads(manifest_path.read_text(encoding="utf-8").splitlines()[0])["patch_path"]
 
 
 def test_report_prints_explicit_denominators_and_null_missing_telemetry(tmp_path):

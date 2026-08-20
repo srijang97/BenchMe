@@ -1130,3 +1130,22 @@ until Tasks 1-7 and whole-branch review pass.
 No implementation, Lambda mutation, endpoint call, push, PR, merge, pilot, or
 concurrency run occurred. The next action is to commit the plan, initialize its
 Subagent-Driven Development ledger, and dispatch Task 1 to GPT-5.6 Luna xhigh.
+
+## Checkpoint 2026-08-20T20:02:07Z — Task 1 provider-neutral `no_change` repair
+
+Task 1 was implemented in the isolated `codex/qwen-thinking-optimization`
+checkout with strict tests-first evidence. The four generator RED tests failed
+against the old zero-byte-patch behavior; after the minimal gate, Qwen and
+legacy Claude semantic/alternate paths classify empty diffs as `no_change`, keep
+`patch_path`/`patch_sha256` null, avoid creating `.patch` files, and leave Qwen
+downstream attempt links null. Both reporters now inspect the effective file:
+missing paths fail closed, zero-byte files become `no_change`, and only
+non-empty files contribute to patch yield/usable counts. Historical manifests
+remain unchanged.
+
+The final named suites passed `101 passed in 5.78s` using
+`python -m pytest -q miner/tests/test_generate.py miner/tests/test_genreport.py miner/tests/test_qwen_report.py`.
+No endpoint call, server/Lambda action, production artifact write, push, PR,
+merge, or historical artifact edit was performed. Detailed RED/GREEN output,
+self-review, changed paths, and commit evidence are recorded in
+`.superpowers/sdd/2026-08-20-qwen-thinking-optimization/task-1-report.md`.
