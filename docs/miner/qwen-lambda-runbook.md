@@ -235,19 +235,27 @@ The `/v1/models` response must identify the served alias
 the endpoint reached through the tunnel; they are not a substitute for the
 image, source, and driver attestation files.
 
-## Tokenizer measurement and six-call smoke gate
+## Historical tokenizer measurement and six-call smoke evidence (retired; DO NOT RUN)
 
-Run one optionless synthetic check from the local BenchMe controller. This is
-the exact synthetic invocation; it uses generated strings only, makes no network
-request, and writes no artifact or experiment output:
+This entire section is retained historical evidence. DO NOT RUN any command in
+this section and do not use it as a current gate. The v2, v3, and v4 smoke IDs
+are consumed/retired. The selected nonthinking v4 smoke already passed; the
+thinking v4 smoke was rejected at its first specification call. The active
+preflight and pilot procedure begins below.
+
+Historical record: one optionless synthetic check was run from the local
+BenchMe controller. This is the retained synthetic invocation; DO NOT RUN it.
+It used generated strings only, made no network request, and wrote no artifact
+or experiment output:
 
 ```powershell
 python miner/qwen_probe.py synthetic
 ```
 
-Before tokenization, refuse an existing artifact and keep the endpoint confined
-to the local tunnel. Then run the exact tokenize-only command against the frozen
-pilot, frozen paired alternate source, and both committed BF16 recipes:
+Historical record: tokenization refused an existing artifact and kept the
+endpoint confined to the local tunnel. The retained tokenize-only command below
+was run against the frozen pilot, frozen paired alternate source, and both
+committed BF16 recipes. DO NOT RUN it:
 
 ```powershell
 if (Test-Path "docs/miner/2026-08-20-qwen-tokenizer-counts.json") { throw "artifact exists; do not overwrite" }
@@ -261,20 +269,21 @@ network request. It verifies `/version` and `/v1/models`, measures through
 `/tokenize`, creates the artifact only after all checks pass, and leaves no
 partial artifact after failure. It never calls `/v1/chat/completions`.
 
-Commit exactly
-`docs/miner/2026-08-20-qwen-tokenizer-counts.json` in a separate artifact commit.
-Record the artifact commit hash and time, re-read its committed bytes, and compute
-the whole-file SHA-256 from those bytes. Record that post-commit hash only in
-`docs/miner/qwen-development-ledger.md` and `docs/AGENTS_LOG.md`; do not embed it
-in the artifact. Before constructing a provider, verify both recipe-keyed maps,
-complete `(family,prompt_sha256)` coverage, and `count + 65536 <= 131072` for
-every eligible identity under each map.
+Historical record: exactly
+`docs/miner/2026-08-20-qwen-tokenizer-counts.json` was committed in a separate
+artifact commit. The artifact commit hash and time were recorded, its committed
+bytes were re-read, and the whole-file SHA-256 was computed from those bytes.
+The post-commit hash was recorded only in `docs/miner/qwen-development-ledger.md`
+and `docs/AGENTS_LOG.md`, not embedded in the artifact. The historical provider
+gate verified both recipe-keyed maps, complete `(family,prompt_sha256)` coverage,
+and `count + 65536 <= 131072` for every eligible identity under each map.
 
-Only after that committed-byte gate passes, run the two longest commands in
-recipe order. Each invocation re-derives only the frozen pilot and frozen paired
-alternate source, loads the committed tokenizer artifact, persists the three
-selected hashes before its first call, and makes exactly three generation calls
-in family order `spec`, `semantic`, `alternate`:
+Historical record only: the following v2 commands preserve the pre-registered
+six-call shape, with three family slots per arm in order `spec`, `semantic`,
+`alternate`. They are consumed and retired evidence; DO NOT RUN them and do not
+treat them as a current gate. The historical invocations re-derived only the
+frozen pilot and frozen paired alternate source, loaded the committed tokenizer
+artifact, and persisted the selected hashes before their first calls:
 
 ```powershell
 $env:BENCHME_QWEN_BASE_URL = "http://127.0.0.1:18000/v1"
@@ -284,12 +293,198 @@ python miner/qwen_probe.py longest --recipe miner/recipes/qwen3.8-27b-bf16-think
 if ($LASTEXITCODE -ne 0) { throw "thinking longest smoke stopped" }
 ```
 
-The two invocations make exactly six generation calls total. The artifact commit
-time must precede the first smoke `calls.jsonl` row timestamp; if that ordering
-cannot be proved, the smoke is unauthorized and pilot generation remains stopped.
-Stop immediately on any registered smoke failure and preserve its apparatus or
-transport evidence. No token count, smoke result, or generation outcome may alter
-prompt text, either recipe, `max_tokens=65536`, eligibility, or predictions.
+Six generation calls were pre-registered for the consumed two-arm smoke. The
+selected nonthinking v4 smoke made three calls; the thinking v4 smoke was
+rejected after its first specification call, so only one thinking call was made.
+The artifact commit time had to precede the first smoke `calls.jsonl` row
+timestamp; if that ordering could not be proved, the smoke was unauthorized and
+pilot generation remained stopped.
+Historical stop rules were applied to those retired smoke calls; their
+apparatus or transport evidence is preserved. No token count, smoke result, or
+generation outcome altered prompt text, either recipe, `max_tokens=65536`,
+eligibility, or predictions.
+
+## Production pilot: qwen38-27b-bf16-nonthinking-pilot-v1
+
+This is the reviewed non-thinking pilot. No pilot call has occurred. The
+thinking pilot is retired; there is no thinking v5. The first live pilot call
+must start by `2026-08-23T12:56:34Z`; if that deadline is missed, stop the
+Lambda instance and record the stop.
+
+### Gates before the first live call
+
+From the BenchMe checkout, confirm all of the following and record the evidence:
+
+- The tracked miner execution tree matches code baseline
+  `6b85cadbed46d2258d771ce7a0aa7a6d19ecd933`. Later evidence-only commits to
+  the predictions and runbook are allowed; any tracked miner execution change
+  fails this gate.
+- Preflight is blocked until `docs/miner/2026-08-19-qwen-pilot-predictions.md`
+  and this runbook were each separately committed and separately reviewed. Do
+  not treat one combined commit as both gates.
+- The exact dry-run plan is 30 capsules, 30 spec calls, 254 operator mutants,
+  120 semantic calls, 36 alternate calls, and 186 provider calls. It creates no
+  experiment output directory.
+- The tunnel health check succeeds. Complete the readiness checks above before
+  this check; do not use endpoint polling as stage monitoring.
+
+```powershell
+$CodeBaseline = "6b85cadbed46d2258d771ce7a0aa7a6d19ecd933"
+git diff --quiet $CodeBaseline -- miner
+if ($LASTEXITCODE -ne 0) { throw "tracked miner execution content differs from code baseline" }
+$untracked = git ls-files --others --exclude-standard -- miner
+if ($untracked) { throw "untracked files under miner/: $untracked" }
+$env:BENCHME_QWEN_BASE_URL = "http://127.0.0.1:18000/v1"
+$ExperimentDir = "miner/out/inference/qwen38-27b-bf16-nonthinking-pilot-v1"
+if (Test-Path -LiteralPath $ExperimentDir) { throw "experiment output already exists" }
+python miner/generate.py --pilot --provider qwen --recipe miner/recipes/qwen3.8-27b-bf16-nonthinking.json --experiment-id qwen38-27b-bf16-nonthinking-pilot-v1 --alternate-specs docs/miner/2026-08-19-qwen-paired-alternate-specs.json --jobs 1 --dry-run
+if ($LASTEXITCODE -ne 0) { throw "pilot dry-run failed" }
+if (Test-Path -LiteralPath $ExperimentDir) { throw "dry-run created experiment output" }
+Invoke-RestMethod "http://127.0.0.1:18000/health"
+```
+
+The dry-run output must contain exactly:
+
+```text
+Total capsules: 30
+Spec calls: 30
+Operator mutants: 254 (mechanical, 0 LLM calls)
+Semantic calls: 120
+Alternate calls: 36
+Total LLM calls: 186 (0 calls executed during dry-run)
+```
+
+### Family-staged execution
+
+Keep the instance warm between reviewed stages. Every new PowerShell session
+must set the endpoint to the loopback tunnel before any stage command:
+
+```powershell
+$env:BENCHME_QWEN_BASE_URL = "http://127.0.0.1:18000/v1"
+```
+
+Every live command uses the frozen recipe, paired
+alternate source, provider `qwen`, pilot input, and `--jobs 1` exactly as shown.
+Run only the next reviewed stage:
+
+1. Canary, one specification:
+
+   ```powershell
+   python miner/generate.py --pilot --family spec --limit 1 --provider qwen --recipe miner/recipes/qwen3.8-27b-bf16-nonthinking.json --experiment-id qwen38-27b-bf16-nonthinking-pilot-v1 --alternate-specs docs/miner/2026-08-19-qwen-paired-alternate-specs.json --jobs 1
+   if ($LASTEXITCODE -ne 0) { throw "spec canary failed" }
+   ```
+
+2. Audit the persisted canary exactly once immediately after the canary and
+   before the spec resume. This read-only audit uses the controller-owned
+   `specs`, `runs`, and `calls.jsonl` paths created by the generator; any
+   mismatch halts the pilot. Do not rerun it after resume or later stages;
+   resume and later stages create additional run directories.
+
+   ```powershell
+   @'
+   from pathlib import Path
+   import json
+
+   experiment_id = "qwen38-27b-bf16-nonthinking-pilot-v1"
+   root = Path("miner/out/inference") / experiment_id
+   spec_files = sorted((root / "specs").glob("*.json"))
+   if len(spec_files) != 1:
+       raise SystemExit(f"expected one persisted canary spec, found {len(spec_files)}")
+   spec = json.loads(spec_files[0].read_text(encoding="utf-8"))
+   spec_identity = {
+       "provider": "qwen",
+       "experiment_id": experiment_id,
+       "served_model_alias": "benchme-qwen3.8-27b-bf16",
+       "model_repository": "Qwen/Qwen3.8-27B",
+       "model_revision": "1d4bf0f2ff6012fd82039f2fa52739d0dd7c60c0",
+       "recipe_hash": "5be63326db5a072b6c6d317e0978b24d38229318252e5367b1e031ee4adeba80",
+   }
+   call_identity = {
+       key: value for key, value in spec_identity.items() if key != "provider"
+   }
+   for key, expected in spec_identity.items():
+       if spec.get(key) != expected:
+           raise SystemExit(f"canary spec {key} mismatch: {spec.get(key)!r}")
+   for key in ("run_id", "request_id"):
+       if not spec.get(key):
+           raise SystemExit(f"canary spec missing {key}")
+   run_dirs = sorted((root / "runs").iterdir())
+   if len(run_dirs) != 1:
+       raise SystemExit(f"expected one canary run directory, found {len(run_dirs)}")
+   rows = [json.loads(line) for line in (run_dirs[0] / "calls.jsonl").read_text(encoding="utf-8").splitlines() if line.strip()]
+   if not rows or any(row.get("family") != "spec" for row in rows):
+       raise SystemExit("canary call ledger is missing or mismatched")
+   for row_number, row in enumerate(rows, 1):
+       for key, expected in call_identity.items():
+           if row.get(key) != expected:
+               raise SystemExit(f"canary call {row_number} {key} mismatch: {row.get(key)!r}")
+   print(json.dumps({
+       "persisted_spec_records": len(spec_files),
+       "call_attempts": len(rows),
+       "failure": spec.get("failure"),
+       "validation_reason": spec.get("validation_reason"),
+       "outcomes": [row.get("outcome") for row in rows],
+       "latency_ms": [row.get("elapsed_ms") for row in rows],
+   }, sort_keys=True))
+   '@ | python -
+   if ($LASTEXITCODE -ne 0) { throw "canary audit failed" }
+   ```
+
+   Then fill only logical units absent from the persisted artifacts:
+
+   ```powershell
+   python miner/generate.py --pilot --family spec --resume --provider qwen --recipe miner/recipes/qwen3.8-27b-bf16-nonthinking.json --experiment-id qwen38-27b-bf16-nonthinking-pilot-v1 --alternate-specs docs/miner/2026-08-19-qwen-paired-alternate-specs.json --jobs 1
+   if ($LASTEXITCODE -ne 0) { throw "remaining spec stage failed" }
+   ```
+
+3. Operator family, exactly once:
+
+   ```powershell
+   python miner/generate.py --pilot --family operator --provider qwen --recipe miner/recipes/qwen3.8-27b-bf16-nonthinking.json --experiment-id qwen38-27b-bf16-nonthinking-pilot-v1 --alternate-specs docs/miner/2026-08-19-qwen-paired-alternate-specs.json --jobs 1
+   if ($LASTEXITCODE -ne 0) { throw "operator stage failed" }
+   ```
+
+4. Semantic family:
+
+   ```powershell
+   python miner/generate.py --pilot --family semantic --provider qwen --recipe miner/recipes/qwen3.8-27b-bf16-nonthinking.json --experiment-id qwen38-27b-bf16-nonthinking-pilot-v1 --alternate-specs docs/miner/2026-08-19-qwen-paired-alternate-specs.json --jobs 1
+   if ($LASTEXITCODE -ne 0) { throw "semantic stage failed" }
+   ```
+
+5. Alternate family:
+
+   ```powershell
+   python miner/generate.py --pilot --family alternate --provider qwen --recipe miner/recipes/qwen3.8-27b-bf16-nonthinking.json --experiment-id qwen38-27b-bf16-nonthinking-pilot-v1 --alternate-specs docs/miner/2026-08-19-qwen-paired-alternate-specs.json --jobs 1
+   if ($LASTEXITCODE -ne 0) { throw "alternate stage failed" }
+   ```
+
+Resume is persisted-record-wins as of commit
+`6b85cadbed46d2258d771ce7a0aa7a6d19ecd933`: every persisted logical unit is
+final regardless of status. Resume fills only units absent from the artifacts;
+it does not retry a persisted `invalid`, `not_minable`, `apparatus`, or `error`
+unit. Malformed persisted JSON/JSONL or scoped identity fails closed before a
+run or provider call. Recovery of an apparatus or error requires separate
+authorization and must use an explicit `--family`; never use an unscoped
+resume.
+
+During an active stage, inspect local filesystem artifacts only, no more often
+than once every five minutes. Record artifact counts, statuses/outcomes, and
+latencies from the persisted spec files, `patches/manifest.jsonl`, and
+`runs/<run-id>/calls.jsonl`. Do not poll `/metrics` or `/v1/models` during a
+stage. Server silence can be normal. If the process has not exited, do not
+intervene until 30 minutes have passed with no new persisted row; a process
+error is an immediate stop.
+
+Halt the current stage on a malformed or ambiguous ledger, duplicate logical
+key, overwrite, provider or experiment mismatch, endpoint or configuration
+drift, unexpected schema/recipe/model identity, process error, or apparatus
+condition requiring recovery. A subject-level `invalid` or `not_minable` result
+does not stop the stage by itself; preserve and report that row.
+
+The worst expected pilot budget is about 28 GPU-hours / `$64`. Hard-stop at 32
+wall-clock hours / about `$73` at `$2.29` per hour. Maximum interstage idle is
+60 minutes; keep the instance warm only between reviewed stages and stop it
+when the pilot or a stop rule ends.
 
 ## Logs, GPU memory, and disk
 
