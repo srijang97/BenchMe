@@ -36,6 +36,8 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+from types import MappingProxyType
+from typing import Optional
 
 ROOT = Path(__file__).resolve().parent
 if str(ROOT) not in sys.path:
@@ -52,6 +54,7 @@ import validate_response
 import experiment
 import inference
 import qwen
+from generation_jobs import CallJob, dispatch
 
 PILOT_CAPSULES_PATH = ROOT.parent / "docs" / "miner" / "2026-08-15-pilot-capsules.json"
 PATCHES_DIR = ROOT / "out" / "patches"
@@ -323,6 +326,26 @@ class FrozenAlternateSource:
     entries: dict
     exclusions: dict
     error: str | None = None
+
+
+@dataclass(frozen=True)
+class _QwenCapsuleContext:
+    """Immutable controller-prepared inputs for every generation family."""
+
+    sha: str
+    parent: str
+    subject: str
+    code_paths: tuple[str, ...]
+    spec_ref_diff: str
+    spec_regions_text: str
+    semantic_ref_diff: str
+    semantic_regions_text: str
+    mutable_paths: tuple[str, ...]
+    sources_parent: object
+    regions_by_path: object
+    operator_mutants: tuple
+    frozen_spec_text: Optional[str]
+    frozen_exclusion: Optional[str]
 
 
 def _load_frozen_alternate_source(path):
@@ -747,6 +770,650 @@ def _start_qwen_run(recipe_path, experiment_id, capsules_path=None, frozen_sourc
     return _QwenRun(experiment_id, recipe, store, client)
 
 
+def _render_spec_regions(spec_sources, code_paths, repo, parent, sha):
+    chunks = []
+    for path in [candidate for candidate in code_paths if candidate in spec_sources]:
+        source = spec_sources[path]
+        lines_added = regions.changed_lines(repo, parent, sha, path, added_only=True)
+        enclosing = regions.enclosing_regions(source, lines_added)
+        rendered = regions.render_region(source, enclosing, changed=lines_added)
+        if len(spec_sources) > 1:
+            chunks.append(f"### FILE: {path}\n" + rendered)
+        else:
+            chunks.append(rendered)
+    return "\n".join(chunks)
+
+
+def _render_semantic_context(repo, parent, sha, code_paths):
+    sources_parent, skipped = readable_parent_paths(repo, parent, code_paths)
+    regions_by_path = {}
+    rendered_chunks = []
+    mutable_paths = []
+    for path in [candidate for candidate in code_paths if candidate in sources_parent]:
+        source = sources_parent[path]
+        changed = regions.changed_lines(repo, parent, sha, path, added_only=False)
+        enclosing = regions.enclosing_regions(source, changed)
+        if not enclosing:
+            continue
+        mutable_paths.append(path)
+        regions_by_path[path] = tuple(enclosing)
+        rendered = regions.render_region(source, enclosing, changed=changed)
+        rendered_chunks.append((path, rendered))
+    formatted = []
+    for path, rendered in rendered_chunks:
+        if len(mutable_paths) > 1:
+            formatted.append(f"### FILE: {path}\n" + rendered)
+        else:
+            formatted.append(rendered)
+    return (
+        MappingProxyType(dict(sources_parent)),
+        MappingProxyType(dict(regions_by_path)),
+        tuple(mutable_paths),
+        "\n".join(formatted),
+        skipped,
+    )
+
+
+def _prepare_qwen_contexts(capsules, validated_records, frozen_source, family):
+    """Build all prompt/context inputs before the first provider dispatch."""
+
+    needs_spec = family in (None, "spec")
+    needs_semantic = family in (None, "semantic")
+    needs_alternate = family in (None, "alternate")
+    contexts = []
+    for capsule in capsules:
+        sha = capsule["sha"]
+        parent = capsule["parent"]
+        validated = validated_records[sha]
+        full_files = validated.get("files", capsule.get("source_files", []))
+        subject = validated.get("subject", f"Commit {sha[:12]}")
+        _test_paths, code_paths = validate.split_paths(full_files)
+        code_paths = tuple(code_paths)
+
+        spec_ref_diff = ""
+        spec_regions_text = ""
+        if needs_spec:
+            spec_ref_diff = validate.make_patch(record.REPO, parent, sha, code_paths)
+            spec_sources, spec_skipped = readable_parent_paths(record.REPO, parent, code_paths)
+            if spec_skipped:
+                print(
+                    "  [spec] skipped %d unreadable-at-parent path(s): %s"
+                    % (len(spec_skipped), ", ".join(sorted(spec_skipped)))
+                )
+            spec_regions_text = _render_spec_regions(
+                spec_sources, code_paths, record.REPO, parent, sha
+            )
+
+        semantic_ref_diff = ""
+        semantic_regions_text = ""
+        mutable_paths = ()
+        sources_parent = MappingProxyType({})
+        regions_by_path = MappingProxyType({})
+        if needs_semantic or needs_alternate:
+            (
+                sources_parent,
+                regions_by_path,
+                mutable_paths,
+                semantic_regions_text,
+                semantic_skipped,
+            ) = _render_semantic_context(record.REPO, parent, sha, code_paths)
+            if semantic_skipped:
+                label = "semantic" if needs_semantic else "alternate"
+                print(
+                    "  [%s] skipped %d unreadable-at-parent path(s): %s"
+                    % (label, len(semantic_skipped), ", ".join(sorted(semantic_skipped)))
+                )
+            if needs_semantic and mutable_paths:
+                semantic_ref_diff = validate.make_patch(
+                    record.REPO, parent, sha, mutable_paths
+                )
+
+        operator_mutants = []
+        if family in (None, "operator"):
+            for path in code_paths:
+                child_source = get_file_content(record.REPO, sha, path)
+                lines_added = regions.changed_lines(
+                    record.REPO, parent, sha, path, added_only=True
+                )
+                mutants = mutate_operator.mutants_for(child_source, path, lines_added, cap=12)
+                if mutants != mutate_operator.NO_SITES and isinstance(mutants, list):
+                    operator_mutants.extend(mutants)
+
+        frozen_spec_text = None
+        frozen_exclusion = None
+        if frozen_source is not None:
+            if frozen_source.error:
+                frozen_exclusion = frozen_source.error
+            elif sha in frozen_source.entries:
+                frozen_spec_text = frozen_source.entries[sha]
+            else:
+                frozen_exclusion = frozen_source.exclusions.get(
+                    sha, "capsule SHA is missing from the frozen source"
+                )
+        contexts.append(
+            _QwenCapsuleContext(
+                sha=sha,
+                parent=parent,
+                subject=subject,
+                code_paths=code_paths,
+                spec_ref_diff=spec_ref_diff,
+                spec_regions_text=spec_regions_text,
+                semantic_ref_diff=semantic_ref_diff,
+                semantic_regions_text=semantic_regions_text,
+                mutable_paths=tuple(mutable_paths),
+                sources_parent=sources_parent,
+                regions_by_path=regions_by_path,
+                operator_mutants=tuple(operator_mutants),
+                frozen_spec_text=frozen_spec_text,
+                frozen_exclusion=frozen_exclusion,
+            )
+        )
+    return tuple(contexts)
+
+
+def _new_qwen_job(run, sequence, capsule_sha, family, angle, sample_index, prompt, metadata):
+    schema_kind = _qwen_schema_kind(family)
+    schema = validate_response.json_schema_for(family)
+    prompt_hash = prompt_sha256(prompt)
+    call_metadata = {
+        "request_id": run.store.new_request_id(),
+        "prompt_sha256": prompt_hash,
+        "schema_sha256": inference.canonical_sha256(schema),
+        "seed": experiment.pilot_seed(prompt_hash, sample_index),
+        "family": family,
+        "schema_kind": schema_kind,
+        "sample_index": sample_index,
+        "angle": angle,
+        **metadata,
+    }
+    return (
+        CallJob(
+            sequence=sequence,
+            capsule_sha=capsule_sha,
+            family=family,
+            angle=angle,
+            sample_index=sample_index,
+            prompt=prompt,
+            prompt_sha256=prompt_hash,
+            schema_kind=schema_kind,
+        ),
+        call_metadata,
+    )
+
+
+def _invoke_qwen_job(run, metadata_by_sequence, job):
+    """The sole worker operation: one in-memory provider invocation."""
+
+    metadata = metadata_by_sequence[job.sequence]
+    schema = validate_response.json_schema_for(job.family)
+    provider_angle = job.angle
+    if job.family == "alternate":
+        provider_angle = f"alternate:{job.sample_index}"
+    return run.client.complete(
+        job.prompt,
+        schema,
+        metadata["seed"],
+        family=job.schema_kind,
+        experiment_id=run.experiment_id,
+        run_id=run.run_id,
+        request_id=metadata["request_id"],
+        prompt_sha256=job.prompt_sha256,
+        schema_sha256=metadata["schema_sha256"],
+        capsule_sha=job.capsule_sha,
+        angle=provider_angle,
+        requested_concurrency=metadata["requested_concurrency"],
+    )
+
+
+def _qwen_call_info(job, metadata, result):
+    return {**metadata, "result": result}
+
+
+def _run_qwen_generation(
+    capsules,
+    validated_records,
+    *,
+    family,
+    resume,
+    recipe,
+    experiment_id,
+    alternate_specs,
+    capsules_path,
+    jobs,
+):
+    """Run the Qwen pipeline with explicit controller-owned stage barriers."""
+
+    frozen_source = _load_frozen_alternate_source(alternate_specs) if alternate_specs else None
+    qwen_run = _start_qwen_run(
+        recipe,
+        experiment_id,
+        capsules_path=capsules_path,
+        frozen_source=frozen_source,
+        jobs=jobs,
+    )
+    patches_root = patches_root_for(capsules_path, experiment_id)
+    specs_root = specs_root_for(capsules_path, experiment_id)
+    manifest_path = manifest_path_for(capsules_path, experiment_id)
+    patches_rel = (
+        Path(ROOT.name)
+        / record.OUT.name
+        / "inference"
+        / experiment_id
+        / "patches"
+    ).as_posix()
+    qwen_clean = (
+        _qwen_clean_logical_records(qwen_run, specs_root, manifest_path)
+        if resume
+        else set()
+    )
+    contexts = _prepare_qwen_contexts(capsules, validated_records, frozen_source, family)
+    context_by_sha = {context.sha: context for context in contexts}
+    metadata_by_sequence = {}
+    next_sequence = 0
+
+    def add_job(capsule_sha, logical_family, angle, sample_index, prompt):
+        nonlocal next_sequence
+        job, metadata = _new_qwen_job(
+            qwen_run,
+            next_sequence,
+            capsule_sha,
+            logical_family,
+            angle,
+            sample_index,
+            prompt,
+            {"requested_concurrency": jobs},
+        )
+        metadata_by_sequence[job.sequence] = metadata
+        next_sequence += 1
+        return job
+
+    def run_stage(stage_jobs):
+        outcomes = {}
+        if stage_jobs:
+            for outcome in dispatch(
+                stage_jobs,
+                lambda job: _invoke_qwen_job(qwen_run, metadata_by_sequence, job),
+                jobs,
+            ):
+                outcomes[outcome.job.sequence] = outcome
+        return outcomes
+
+    session_limit = None
+
+    # ------------------------------------------------------------------
+    # 1. Prepare and dispatch every specification call first.
+    # ------------------------------------------------------------------
+    spec_jobs = []
+    if family in (None, "spec"):
+        for context in contexts:
+            if (context.sha, "spec", 1) in qwen_clean:
+                continue
+            prompt = prompts.build_spec_prompt(
+                context.subject, context.spec_ref_diff, context.spec_regions_text
+            )
+            spec_jobs.append(add_job(context.sha, "spec", None, 1, prompt))
+    spec_outcomes = run_stage(spec_jobs)
+    for job in spec_jobs:
+        context = context_by_sha[job.capsule_sha]
+        result = spec_outcomes[job.sequence].result
+        call_info = _qwen_call_info(job, metadata_by_sequence[job.sequence], result)
+        qwen_failure = failure_kind_for(result)
+        validation = (
+            validate_response.validate(result.text, "spec")
+            if qwen_failure is None and result.ok
+            else None
+        )
+        if qwen_failure is not None or result.tool_events != 0 or not result.ok or not validation.ok:
+            failure_kind = qwen_failure or failure_kind_for(result) or "invalid"
+            spec_data = {
+                "sha": context.sha,
+                "spec": None,
+                "unclear": None,
+                "failure": failure_kind,
+                "leaked": False,
+                "symbols_leaked": [],
+                "prompt_sha256": job.prompt_sha256,
+                "cost_usd": result.cost_usd,
+                "elapsed_ms": result.elapsed_ms,
+                "tool_events": result.tool_events,
+                "validation_reason": (
+                    result.reason if qwen_failure else validation.reason if validation else "apparatus"
+                ),
+                "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+            }
+        else:
+            data = validation.data
+            spec_text = data.get("spec", "")
+            unclear = data.get("unclear", False)
+            leaked_symbols = (
+                prompts.spec_leaks(spec_text, context.spec_ref_diff) if not unclear else []
+            )
+            spec_data = {
+                "sha": context.sha,
+                "spec": spec_text,
+                "unclear": unclear,
+                "leaked": bool(leaked_symbols),
+                "symbols_leaked": leaked_symbols,
+                "prompt_sha256": job.prompt_sha256,
+                "cost_usd": result.cost_usd,
+                "elapsed_ms": result.elapsed_ms,
+                "tool_events": result.tool_events,
+                "validation_reason": None,
+                "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+            }
+        spec_data.update(_qwen_result_fields(qwen_run, result, call_info["request_id"]))
+        _qwen_record_attempts(qwen_run, call_info)
+        if (result.text or "").startswith(SESSION_LIMIT_PREFIX) and session_limit is None:
+            session_limit = SessionLimitReached((result.text or "").strip()[:120])
+        specs_root.mkdir(parents=True, exist_ok=True)
+        spec_file = specs_root / f"{context.sha[:12]}.json"
+        with open(spec_file, "w", encoding="utf-8") as handle:
+            handle.write(json.dumps(spec_data, indent=2) + "\n")
+    if session_limit is not None:
+        raise session_limit
+
+    # ------------------------------------------------------------------
+    # 2. Mechanical operator mutants are controller-only and precede all
+    #    semantic provider calls.
+    # ------------------------------------------------------------------
+    if family in (None, "operator"):
+        for context in contexts:
+            out_dir = patches_root / context.sha[:12]
+            for operator_index, mutant in enumerate(context.operator_mutants, 1):
+                parent_sources, skipped = readable_parent_paths(
+                    record.REPO, context.parent, [mutant.path]
+                )
+                if mutant.path in skipped:
+                    continue
+                patch_text = make_unified_diff(
+                    parent_sources[mutant.path], mutant.source, mutant.path
+                )
+                out_dir.mkdir(parents=True, exist_ok=True)
+                patch_name = f"operator-{operator_index:02d}.patch"
+                patch_file = out_dir / patch_name
+                with open(patch_file, "w", encoding="utf-8") as handle:
+                    handle.write(patch_text)
+                manifest_record = {
+                    "sha": context.sha,
+                    "family": "operator",
+                    "provenance": f"operator:{mutant.category}:{mutant.description}",
+                    "patch_path": f"{patches_rel}/{context.sha[:12]}/{patch_name}",
+                    "patch_sha256": hashlib.sha256(patch_text.encode("utf-8")).hexdigest(),
+                    "model": None,
+                    "angle": None,
+                    "prompt_sha256": None,
+                    "context_kind": "region",
+                    "context_chars": 0,
+                    "why_wrong": None,
+                    "distinguishing_input": None,
+                    "approach": None,
+                    "confidence": None,
+                    "cost_usd": 0.0,
+                    "elapsed_ms": 0.0,
+                    "tool_events": 0,
+                    "validation_reason": None,
+                    "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                }
+                manifest_record.update(_qwen_config_fields(qwen_run))
+                append_manifest(manifest_record, manifest_path)
+
+    # ------------------------------------------------------------------
+    # 3. Build all semantic jobs, dispatch them as one stage, then validate,
+    #    splice, and write only on the controller.
+    # ------------------------------------------------------------------
+    semantic_jobs = []
+    semantic_order = []
+    if family in (None, "semantic"):
+        semantic_complete = {
+            context.sha: all(
+                (context.sha, "semantic", index) in qwen_clean
+                for index in range(1, len(prompts.ANGLES) + 1)
+            )
+            for context in contexts
+        }
+        for context in contexts:
+            if semantic_complete[context.sha]:
+                continue
+            if not context.mutable_paths:
+                for semantic_index, angle in enumerate(prompts.ANGLES, 1):
+                    semantic_order.append(("not_minable", context, semantic_index, angle, None))
+                continue
+            for semantic_index, angle in enumerate(prompts.ANGLES, 1):
+                if (context.sha, "semantic", semantic_index) in qwen_clean:
+                    continue
+                prompt = prompts.build_mutant_prompt(
+                    context.subject,
+                    context.semantic_regions_text,
+                    context.semantic_ref_diff,
+                    angle,
+                    ", ".join(context.mutable_paths),
+                )
+                job = add_job(context.sha, "semantic", angle, semantic_index, prompt)
+                semantic_jobs.append(job)
+                semantic_order.append(("job", context, semantic_index, angle, job))
+    semantic_outcomes = run_stage(semantic_jobs)
+    for kind, context, semantic_index, angle, job in semantic_order:
+        if kind == "not_minable":
+            manifest_record = {
+                "sha": context.sha,
+                "family": "semantic",
+                "provenance": f"semantic:{angle}",
+                "patch_path": None,
+                "patch_sha256": None,
+                "model": None,
+                "angle": angle,
+                "prompt_sha256": None,
+                "context_kind": "region",
+                "context_chars": 0,
+                "why_wrong": None,
+                "distinguishing_input": None,
+                "approach": None,
+                "confidence": None,
+                "cost_usd": 0.0,
+                "elapsed_ms": 0.0,
+                "tool_events": 0,
+                "validation_reason": "not_minable:no_python_code_paths",
+                "raw_text": None,
+                "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+            }
+            manifest_record.update(_qwen_config_fields(qwen_run))
+            append_manifest(manifest_record, manifest_path)
+            continue
+
+        result = semantic_outcomes[job.sequence].result
+        call_info = _qwen_call_info(job, metadata_by_sequence[job.sequence], result)
+        qwen_failure = failure_kind_for(result)
+        validation_reason = None
+        data = {}
+        spliced = None
+        if qwen_failure is not None or result.tool_events != 0 or not result.ok:
+            validation_reason = qwen_failure or failure_kind_for(result) or "invalid"
+        else:
+            validation = validate_response.validate(result.text, "mutant")
+            if not validation.ok:
+                validation_reason = validation.reason
+            else:
+                data = validation.data
+                try:
+                    spliced = splice.splice_all(
+                        context.sources_parent,
+                        context.regions_by_path,
+                        data["region"],
+                    )
+                except splice.SpliceError:
+                    validation_reason = "splice_error"
+                else:
+                    for path, new_source in spliced.items():
+                        if not check_syntax(new_source):
+                            validation_reason = "syntax_error"
+                            break
+                    if validation_reason is None:
+                        for path, new_source in spliced.items():
+                            if not check_drift(
+                                context.sources_parent[path],
+                                new_source,
+                                context.regions_by_path[path],
+                            ):
+                                validation_reason = "drift_guard"
+                                break
+
+        patch_path = None
+        patch_digest = None
+        if validation_reason is None:
+            patch_text = "".join(
+                make_unified_diff(context.sources_parent[path], spliced[path], path)
+                for path in context.mutable_paths
+            )
+            patch_name = f"semantic-{semantic_index:02d}.patch"
+            out_dir = patches_root / context.sha[:12]
+            out_dir.mkdir(parents=True, exist_ok=True)
+            with open(out_dir / patch_name, "w", encoding="utf-8") as handle:
+                handle.write(patch_text)
+            patch_path = f"{patches_rel}/{context.sha[:12]}/{patch_name}"
+            patch_digest = hashlib.sha256(patch_text.encode("utf-8")).hexdigest()
+        manifest_record = {
+            "sha": context.sha,
+            "family": "semantic",
+            "provenance": f"semantic:{angle}",
+            "patch_path": patch_path,
+            "patch_sha256": patch_digest,
+            "model": None,
+            "angle": angle,
+            "prompt_sha256": job.prompt_sha256,
+            "context_kind": "region",
+            "context_chars": len(job.prompt),
+            "why_wrong": data.get("why_wrong"),
+            "distinguishing_input": data.get("distinguishing_input"),
+            "approach": None,
+            "confidence": data.get("confidence"),
+            "cost_usd": result.cost_usd,
+            "elapsed_ms": result.elapsed_ms,
+            "tool_events": result.tool_events,
+            "validation_reason": validation_reason,
+            "raw_text": result.text if validation_reason is not None else None,
+            "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+        }
+        manifest_record.update(_qwen_result_fields(qwen_run, result, call_info["request_id"]))
+        manifest_record["sample_index"] = semantic_index
+        manifest_record.update(
+            _qwen_manifest_link(qwen_run, context.sha, "semantic", semantic_index, manifest_path)
+        )
+        downstream = manifest_record if patch_path else None
+        _qwen_record_attempts(qwen_run, call_info, downstream)
+        if (result.text or "").startswith(SESSION_LIMIT_PREFIX) and session_limit is None:
+            session_limit = SessionLimitReached((result.text or "").strip()[:120])
+        append_manifest(manifest_record, manifest_path)
+    if session_limit is not None:
+        raise session_limit
+
+    # ------------------------------------------------------------------
+    # 4. Eligibility is derived only from the frozen source, then alternate
+    #    calls form their own bounded stage and are persisted on the controller.
+    # ------------------------------------------------------------------
+    alternate_jobs = []
+    alternate_order = []
+    if family in (None, "alternate"):
+        for context in contexts:
+            alternate_complete = all(
+                (context.sha, "alternate", index) in qwen_clean for index in (1, 2)
+            )
+            if alternate_complete:
+                continue
+            qualifies = len(context.code_paths) == 1 and context.frozen_spec_text is not None
+            if not qualifies:
+                reason = context.frozen_exclusion or (
+                    "multi-file capsule" if len(context.code_paths) != 1 else "spec unclear/leaked/missing"
+                )
+                print(f"  [alternate] Excluded ({reason})")
+                continue
+            path = context.code_paths[0]
+            source = context.sources_parent.get(path)
+            if source is None:
+                print("  [alternate] skipped: unreadable at parent")
+                continue
+            prompt = prompts.build_alternate_prompt(
+                context.subject, context.frozen_spec_text, source, path
+            )
+            for alternate_index in (1, 2):
+                if (context.sha, "alternate", alternate_index) in qwen_clean:
+                    continue
+                job = add_job(context.sha, "alternate", None, alternate_index, prompt)
+                metadata_by_sequence[job.sequence]["frozen_alternate_source_sha256"] = (
+                    frozen_source.file_sha256
+                )
+                metadata_by_sequence[job.sequence]["frozen_alternate_source_provenance"] = (
+                    frozen_source.provenance
+                )
+                alternate_jobs.append(job)
+                alternate_order.append((context, alternate_index, job))
+    alternate_outcomes = run_stage(alternate_jobs)
+    for context, alternate_index, job in alternate_order:
+        result = alternate_outcomes[job.sequence].result
+        call_info = _qwen_call_info(job, metadata_by_sequence[job.sequence], result)
+        qwen_failure = failure_kind_for(result)
+        validation_reason = None
+        data = {}
+        if qwen_failure is not None or result.tool_events != 0 or not result.ok:
+            validation_reason = qwen_failure or failure_kind_for(result) or "invalid"
+        else:
+            validation = validate_response.validate(result.text, "alternate")
+            if not validation.ok:
+                validation_reason = validation.reason
+            else:
+                data = validation.data
+                if not check_syntax(data.get("full_file", "")):
+                    validation_reason = "syntax_error"
+        patch_path = None
+        patch_digest = None
+        path = context.code_paths[0]
+        source = context.sources_parent[path]
+        if validation_reason is None:
+            patch_text = make_unified_diff(source, data["full_file"], path)
+            patch_name = f"alternate-{alternate_index:02d}.patch"
+            out_dir = patches_root / context.sha[:12]
+            out_dir.mkdir(parents=True, exist_ok=True)
+            with open(out_dir / patch_name, "w", encoding="utf-8") as handle:
+                handle.write(patch_text)
+            patch_path = f"{patches_rel}/{context.sha[:12]}/{patch_name}"
+            patch_digest = hashlib.sha256(patch_text.encode("utf-8")).hexdigest()
+        manifest_record = {
+            "sha": context.sha,
+            "family": "alternate",
+            "provenance": f"alternate:{alternate_index}",
+            "patch_path": patch_path,
+            "patch_sha256": patch_digest,
+            "model": None,
+            "angle": None,
+            "prompt_sha256": job.prompt_sha256,
+            "context_kind": "whole_file",
+            "context_chars": len(job.prompt),
+            "why_wrong": None,
+            "distinguishing_input": None,
+            "approach": data.get("approach"),
+            "confidence": data.get("confidence"),
+            "cost_usd": result.cost_usd,
+            "elapsed_ms": result.elapsed_ms,
+            "tool_events": result.tool_events,
+            "validation_reason": validation_reason,
+            "raw_text": result.text if validation_reason is not None else None,
+            "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+        }
+        manifest_record.update(_qwen_result_fields(qwen_run, result, call_info["request_id"]))
+        manifest_record["frozen_alternate_source_sha256"] = frozen_source.file_sha256
+        manifest_record["frozen_alternate_source_provenance"] = frozen_source.provenance
+        manifest_record["sample_index"] = alternate_index
+        manifest_record.update(
+            _qwen_manifest_link(qwen_run, context.sha, "alternate", alternate_index, manifest_path)
+        )
+        downstream = manifest_record if patch_path else None
+        _qwen_record_attempts(qwen_run, call_info, downstream)
+        if (result.text or "").startswith(SESSION_LIMIT_PREFIX) and session_limit is None:
+            session_limit = SessionLimitReached((result.text or "").strip()[:120])
+        append_manifest(manifest_record, manifest_path)
+    if session_limit is not None:
+        raise session_limit
+
+
 def _readable_parent_paths_impl(repo, parent, paths):
     """The subset of `paths` that actually exists at `parent`, plus what was skipped.
 
@@ -822,10 +1489,10 @@ def run_generation(pilot=True, family=None, limit=None, dry_run=False,
     """Run generation driver or plan dry-run."""
     if provider not in ("claude", "qwen"):
         raise ValueError("provider must be claude or qwen")
-    if isinstance(jobs, bool) or not isinstance(jobs, int) or jobs < 1:
-        raise ValueError("jobs must be at least 1")
-    if jobs > 1:
-        raise ValueError("jobs > 1 is deferred to Task 5")
+    if isinstance(jobs, bool) or not isinstance(jobs, int) or not 1 <= jobs <= 64:
+        raise ValueError("jobs must be an integer between 1 and 64")
+    if provider == "claude" and jobs != 1:
+        raise ValueError("Claude provider supports only jobs=1")
     if provider == "qwen" and not dry_run and not recipe:
         raise ValueError("Qwen live runs require an explicit recipe")
     if provider == "qwen" and not dry_run and not experiment_id:
@@ -833,6 +1500,27 @@ def run_generation(pilot=True, family=None, limit=None, dry_run=False,
 
     capsules = load_pilot_capsules(capsules_path)
     validated_records = record.read_all(record.VALIDATED)
+
+    if provider == "qwen" and not dry_run:
+        if limit is not None:
+            capsules = capsules[:limit]
+        for cap in capsules:
+            if cap["sha"] not in validated_records:
+                raise SystemExit(
+                    f"capsule {cap['sha'][:12]} is not in {record.VALIDATED}; "
+                    "the selection and the corpus have diverged"
+                )
+        return _run_qwen_generation(
+            capsules,
+            validated_records,
+            family=family,
+            resume=resume,
+            recipe=recipe,
+            experiment_id=experiment_id,
+            alternate_specs=alternate_specs,
+            capsules_path=capsules_path,
+            jobs=jobs,
+        )
 
     qwen_run = None
     qwen_recipe = None
@@ -1524,11 +2212,13 @@ def main():
     parser.add_argument("--alternate-specs", default=None,
                         help="Read-only frozen SHA-to-spec source for Qwen alternates.")
     parser.add_argument("--jobs", type=int, default=1,
-                        help="Provider concurrency; values above 1 are deferred to Task 5.")
+                        help="Provider concurrency, from 1 through 64 (Claude supports 1 only).")
     args = parser.parse_args()
 
-    if args.jobs != 1:
-        parser.error("--jobs values above 1 are deferred to Task 5")
+    if not 1 <= args.jobs <= 64:
+        parser.error("--jobs must be between 1 and 64")
+    if args.provider == "claude" and args.jobs != 1:
+        parser.error("Claude provider supports only --jobs 1")
     if args.provider == "qwen" and not args.dry_run:
         if not args.recipe:
             parser.error("--recipe is required for Qwen live calls")

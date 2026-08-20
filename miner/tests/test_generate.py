@@ -7,6 +7,9 @@ import inspect
 import json
 from pathlib import Path
 import sys
+import builtins
+import threading
+import time
 import unittest.mock as mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import generate
@@ -1090,3 +1093,230 @@ def test_prompt_hashes_use_exact_utf8_builder_bytes():
         "77624f383d0c6f6dfc8b3be8999e7b936c50dbdc1c84d4cdecd446bc12a3be58",
     ]
     assert hashes == [generate.prompt_sha256(value) for value in prompts_to_hash]
+
+
+def _write_frozen_specs(path, shas):
+    path.write_text(
+        json.dumps(
+            {
+                "source_sha256": "f" * 64,
+                "provenance": {"provider": "claude", "run": "frozen-v1"},
+                "specs": {
+                    sha: {
+                        "spec": "The behavior should handle positive inputs.",
+                        "unclear": False,
+                        "leaked": False,
+                    }
+                    for sha in shas
+                },
+            },
+            sort_keys=True,
+        ),
+        encoding="utf-8",
+    )
+
+
+def _prepare_qwen_multi_capsule(tmp_path, monkeypatch):
+    caps_file = _capsules_file(tmp_path)
+    shas = ["a" * 40, "b" * 40]
+    monkeypatch.setattr(
+        generate.record,
+        "read_all",
+        lambda kind: {
+            sha: {"sha": sha, "files": ["foo.py", "tests/test_foo.py"]}
+            for sha in shas
+        },
+    )
+    monkeypatch.setattr(generate, "get_file_content", lambda repo, commit, path: _SRC)
+    monkeypatch.setattr(generate.validate, "make_patch", lambda *args: _REF_DIFF)
+    monkeypatch.setattr(generate.regions, "changed_lines", lambda *args, **kwargs: [2])
+    monkeypatch.setattr(
+        generate.regions,
+        "enclosing_regions",
+        lambda src, lines: [generate.regions.Region(1, 3, "function", "target")],
+    )
+    monkeypatch.setenv("BENCHME_QWEN_BASE_URL", "http://qwen.test/v1")
+    monkeypatch.setattr(experiment, "DEFAULT_OUTPUT_ROOT", tmp_path / "inference")
+    frozen = tmp_path / "frozen.json"
+    _write_frozen_specs(frozen, shas)
+    return caps_file, frozen, shas
+
+
+def test_qwen_jobs_are_bounded_and_all_controller_writes_stay_on_controller_thread(
+    tmp_path, monkeypatch
+):
+    caps_file, frozen, shas = _prepare_qwen_multi_capsule(tmp_path, monkeypatch)
+    monkeypatch.setattr(generate.qwen, "QwenClient", _FakeQwenClient)
+    _FakeQwenClient.calls = []
+    _FakeQwenClient.instances = []
+    _FakeQwenClient.responses = []
+
+    controller_thread = threading.get_ident()
+    filesystem_threads = []
+    controller_api_threads = []
+    original_open = builtins.open
+    original_mkdir = Path.mkdir
+    original_store_raw = experiment.RunStore.store_raw
+    original_append_attempts = experiment.RunStore.append_attempts
+    original_append_manifest = generate.append_manifest
+
+    def tracked_open(file, mode="r", *args, **kwargs):
+        candidate = Path(file)
+        if str(candidate).startswith(str(tmp_path)) and set(mode) & set("wax"):
+            filesystem_threads.append(("open", threading.get_ident()))
+        return original_open(file, mode, *args, **kwargs)
+
+    def tracked_mkdir(path, *args, **kwargs):
+        if str(path).startswith(str(tmp_path)):
+            filesystem_threads.append(("mkdir", threading.get_ident()))
+        return original_mkdir(path, *args, **kwargs)
+
+    def tracked_store_raw(store, value):
+        controller_api_threads.append(("store_raw", threading.get_ident()))
+        return original_store_raw(store, value)
+
+    def tracked_append_attempts(store, attempts):
+        controller_api_threads.append(("append_attempts", threading.get_ident()))
+        return original_append_attempts(store, attempts)
+
+    def tracked_append_manifest(record_dict, manifest_path=None):
+        controller_api_threads.append(("manifest", threading.get_ident()))
+        return original_append_manifest(record_dict, manifest_path)
+
+    monkeypatch.setattr(builtins, "open", tracked_open)
+    monkeypatch.setattr(Path, "mkdir", tracked_mkdir)
+    monkeypatch.setattr(experiment.RunStore, "store_raw", tracked_store_raw)
+    monkeypatch.setattr(experiment.RunStore, "append_attempts", tracked_append_attempts)
+    monkeypatch.setattr(generate, "append_manifest", tracked_append_manifest)
+
+    generate.run_generation(
+        pilot=False,
+        limit=None,
+        capsules_path=str(caps_file),
+        provider="qwen",
+        recipe=str(_qwen_recipe_path()),
+        experiment_id="qwen-controller-writes",
+        alternate_specs=str(frozen),
+        jobs=4,
+    )
+
+    assert filesystem_threads
+    assert {thread_id for _kind, thread_id in filesystem_threads} == {controller_thread}
+    assert controller_api_threads
+    assert {thread_id for _kind, thread_id in controller_api_threads} == {controller_thread}
+    assert len(_FakeQwenClient.calls) == 14  # 2 specs, 8 semantic, 4 alternates
+    assert {call["family"] for call in _FakeQwenClient.calls} == {"spec", "mutant", "alternate"}
+
+
+def test_qwen_dependency_stages_are_barriered_before_next_stage(tmp_path, monkeypatch):
+    caps_file, frozen, shas = _prepare_qwen_multi_capsule(tmp_path, monkeypatch)
+    stage_counts = {"spec": 0, "mutant": 0, "alternate": 0}
+    violations = []
+    lock = threading.Lock()
+
+    class StageCheckingClient(_FakeQwenClient):
+        def complete(self, prompt, schema, seed, **kwargs):
+            family = kwargs["family"]
+            with lock:
+                if family == "mutant" and stage_counts["spec"] != len(shas):
+                    violations.append((family, dict(stage_counts)))
+                if family == "alternate" and stage_counts["mutant"] != len(shas) * len(prompts.ANGLES):
+                    violations.append((family, dict(stage_counts)))
+                stage_counts[family] += 1
+            return super().complete(prompt, schema, seed, **kwargs)
+
+    monkeypatch.setattr(generate.qwen, "QwenClient", StageCheckingClient)
+    _FakeQwenClient.calls = []
+    _FakeQwenClient.instances = []
+    _FakeQwenClient.responses = []
+
+    generate.run_generation(
+        pilot=False,
+        limit=None,
+        capsules_path=str(caps_file),
+        provider="qwen",
+        recipe=str(_qwen_recipe_path()),
+        experiment_id="qwen-stage-barriers",
+        alternate_specs=str(frozen),
+        jobs=4,
+    )
+
+    assert violations == []
+    assert stage_counts == {"spec": 2, "mutant": 8, "alternate": 4}
+
+
+def test_qwen_jobs_one_and_four_have_the_same_deterministic_artifact_snapshot(
+    tmp_path, monkeypatch
+):
+    caps_file, _sha = _prepare_qwen_capsule(tmp_path, monkeypatch)
+    frozen = tmp_path / "frozen.json"
+    _write_frozen_specs(frozen, [_sha])
+
+    class ReverseCompletionClient(_FakeQwenClient):
+        def complete(self, prompt, schema, seed, **kwargs):
+            if kwargs.get("family") == "mutant":
+                angle = kwargs.get("angle")
+                time.sleep((len(prompts.ANGLES) - prompts.ANGLES.index(angle)) * 0.002)
+            return super().complete(prompt, schema, seed, **kwargs)
+
+    monkeypatch.setattr(generate.qwen, "QwenClient", ReverseCompletionClient)
+
+    def snapshot(root):
+        experiment_root = root / "qwen-snapshot"
+        spec = json.loads(next((experiment_root / "specs").glob("*.json")).read_text())
+        manifest = []
+        for line in (experiment_root / "patches" / "manifest.jsonl").read_text().splitlines():
+            row = json.loads(line)
+            for key in ("run_id", "request_id", "timestamp"):
+                row.pop(key, None)
+            row.pop("raw_path", None)
+            manifest.append(row)
+        patches = {
+            str(path.relative_to(experiment_root / "patches")): path.read_bytes()
+            for path in (experiment_root / "patches").rglob("*.patch")
+        }
+        for key in ("run_id", "request_id", "timestamp"):
+            spec.pop(key, None)
+        return spec, manifest, patches
+
+    serial_root = tmp_path / "serial"
+    parallel_root = tmp_path / "parallel"
+    monkeypatch.setattr(experiment, "DEFAULT_OUTPUT_ROOT", serial_root)
+    _FakeQwenClient.calls = []
+    _FakeQwenClient.instances = []
+    generate.run_generation(
+        pilot=False,
+        limit=1,
+        capsules_path=str(caps_file),
+        provider="qwen",
+        recipe=str(_qwen_recipe_path()),
+        experiment_id="qwen-snapshot",
+        alternate_specs=str(frozen),
+        jobs=1,
+    )
+    serial_snapshot = snapshot(serial_root)
+
+    monkeypatch.setattr(experiment, "DEFAULT_OUTPUT_ROOT", parallel_root)
+    _FakeQwenClient.calls = []
+    _FakeQwenClient.instances = []
+    generate.run_generation(
+        pilot=False,
+        limit=1,
+        capsules_path=str(caps_file),
+        provider="qwen",
+        recipe=str(_qwen_recipe_path()),
+        experiment_id="qwen-snapshot",
+        alternate_specs=str(frozen),
+        jobs=4,
+    )
+    assert serial_snapshot == snapshot(parallel_root)
+
+
+def test_jobs_accepts_one_through_sixty_four_but_claude_parallelism_fails_clearly():
+    with pytest.raises(ValueError, match="Claude.*jobs|jobs.*Claude"):
+        generate.run_generation(pilot=True, limit=0, dry_run=True, provider="claude", jobs=2)
+    with pytest.raises(ValueError, match="1.*64|jobs"):
+        generate.run_generation(pilot=True, limit=0, dry_run=True, jobs=65)
+    # A valid high value is accepted by the CLI/planner contract and remains a
+    # zero-call, zero-write dry run.
+    generate.run_generation(pilot=True, limit=0, dry_run=True, provider="qwen", jobs=64)
