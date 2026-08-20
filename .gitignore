@@ -11,6 +11,7 @@ env/
 .pytest_cache/
 .ruff_cache/
 .cache/
+.worktrees/
 
 # OS
 .DS_Store
