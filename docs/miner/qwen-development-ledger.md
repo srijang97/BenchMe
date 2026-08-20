@@ -1359,16 +1359,16 @@ Fix-loop TDD evidence:
 - Direct-loader RED: `python -m pytest -q
   miner/tests/test_qwen_probe.py -k
   'recipe_set_loader_context_gate_reserves_65536_output_tokens'` returned
-  `1 failed, 48 deselected` because the loader accepted `65537`.
+  `5 failed, 48 deselected` because the loader accepted `65537`.
 - TOCTOU characterization: `python -m pytest -q
   miner/tests/test_qwen_tokenizer_counts.py -k 'toctou_competitor'` returned
   `1 passed, 21 deselected`; no production change was required for the already
   exclusive `xb` behavior.
 - Direct-loader GREEN: the same focused loader test returned
-  `1 passed, 48 deselected`.
-- Required combined suite: `71 passed in 60.07s`.
+  `5 passed, 48 deselected`.
+- Required combined suite: `75 passed in 59.53s`.
 - Relevant inference/Qwen/generation regressions: `148 passed in 5.76s`.
-- Full miner suite: `766 passed, 1 skipped in 70.17s`.
+- Full miner suite: `770 passed, 1 skipped in 70.11s`.
 - `py_compile` and `git diff --check` exited `0`.
 
 No live endpoint, SSH, Lambda/container action, pilot, historical mutation,

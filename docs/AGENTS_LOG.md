@@ -53,12 +53,12 @@ model-independent.
     and before exclusive `xb`, while the initial pre-existence/no-network test
     remains separate;
   - the Task 6 report status and commit references were corrected.
-- **TDD evidence**: the direct-loader RED was `1 failed, 48 deselected`; the
+- **TDD evidence**: the direct-loader RED was `5 failed, 48 deselected`; the
   TOCTOU characterization passed with `1 passed, 21 deselected` before code
-  changes; the loader fix then passed `1 passed, 48 deselected`.
-- **Verification**: the combined tokenizer/probe suite passed `71 passed in
-  60.07s`; relevant regressions passed `148 passed in 5.76s`; the full miner
-  suite passed `766 passed, 1 skipped in 70.17s`; `py_compile` and
+  changes; the loader fix then passed `5 passed, 48 deselected`.
+- **Verification**: the combined tokenizer/probe suite passed `75 passed in
+  59.53s`; relevant regressions passed `148 passed in 5.76s`; the full miner
+  suite passed `770 passed, 1 skipped in 70.11s`; `py_compile` and
   `git diff --check` passed.
 - **Boundaries**: no live endpoint, SSH, Lambda/container, pilot, historical
   mutation, push, PR, merge, or Task 7 work occurred.
