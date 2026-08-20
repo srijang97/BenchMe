@@ -17,6 +17,7 @@ The reporting rules are the council's, and they are not presentational:
     looks stronger than it is.
 """
 import collections
+import argparse
 import json
 from pathlib import Path
 
@@ -168,5 +169,16 @@ def render(rows):
     return chr(10).join(out)
 
 
+def main(argv=None):
+    """Print the legacy report, optionally reading one explicit manifest."""
+    parser = argparse.ArgumentParser(description='Report generated patches.')
+    parser.add_argument('manifest', nargs='?', default=None,
+                        help='manifest JSONL path (defaults to the legacy pilot path)')
+    args = parser.parse_args(argv)
+    path = Path(args.manifest) if args.manifest is not None else MANIFEST
+    print(render(load(path)))
+    return 0
+
+
 if __name__ == '__main__':
-    print(render(load()))
+    raise SystemExit(main())

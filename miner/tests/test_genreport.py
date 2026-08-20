@@ -10,6 +10,7 @@ losses were downstream gates, and half of those were our own harness defects.
 This codebase has already carried two conflicting meanings of "adjudicated".
 These tests exist so it does not also carry three meanings of "conformance".
 """
+import json
 import sys
 from pathlib import Path
 
@@ -101,6 +102,27 @@ def test_generator_yield_never_below_as_measured_yield():
     text = _render(rows)
     assert 'as measured, warts included): 2 of 4 (50%)' in text
     assert 'generator-attributable): 3 of 4 (75%)' in text
+
+
+def test_optional_manifest_path_is_used_by_cli(tmp_path, capsys):
+    path = tmp_path / 'manifest.jsonl'
+    path.write_text(json.dumps(_row('semantic', None, 'p/1.patch')) + '\n', encoding='utf-8')
+
+    genreport.main([str(path)])
+
+    assert 'manifest records: 1' in capsys.readouterr().out
+
+
+def test_no_argument_cli_output_remains_byte_identical_under_fixture(tmp_path, monkeypatch, capsys):
+    path = tmp_path / 'manifest.jsonl'
+    rows = [_row('semantic', None, 'p/1.patch'), _row('semantic', 'syntax_error')]
+    path.write_text(''.join(json.dumps(row) + '\n' for row in rows), encoding='utf-8')
+    monkeypatch.setattr(genreport, 'MANIFEST', path)
+    expected = genreport.render(rows) + '\n'
+
+    genreport.main([])
+
+    assert capsys.readouterr().out == expected
 
 
 def test_operator_family_is_not_an_llm_call():
