@@ -1339,6 +1339,55 @@ dispatch capability; no delegated approval is claimed. The exact-message
 commit and complete report are recorded at
 `.superpowers/sdd/2026-08-20-qwen-thinking-optimization/task-5-report.md`.
 
+## Checkpoint 2026-08-20 — Task 6 v2 recipe-set tokenizer evidence
+
+Task 6 was implemented by Codex Agent 2 in the isolated
+`codex/qwen-thinking-optimization` checkout from BASE
+`68d99efcab2e22c2a1ff9aca8c8d33f0a9c5ec89`.
+
+The new `create_recipe_set_artifact` path measures all five exact Task 3 v2
+profiles in order: thinking xhigh baseline, thinking xhigh self-check,
+thinking medium baseline, thinking medium self-check, and non-thinking control.
+It uses the exact `qwen.recipe_messages` role stack and v2 chat-template
+settings, records system-instruction hashes and prompt-hash identity, performs
+one `/version` and one `/v1/models` audit, and sends one `/tokenize` request per
+unique `(recipe_hash, prompt_sha256)`. The v2 loader returns one callable per
+profile and rejects unknown or missing profiles, duplicate/mismatched recipe
+hashes, endpoint drift, system/message/chat-template drift, malformed counts,
+and non-exact eligible identity coverage. The existing schema-v1 creator and
+loader function bodies remain unchanged.
+
+Strict TDD evidence:
+
+- Creator RED: `python -m pytest -q miner/tests/test_qwen_tokenizer_counts.py
+  -k 'v2_recipe_set'` returned `3 failed, 18 deselected` because the v2
+  creator interface was absent.
+- Loader scaffolding RED: `python -m pytest -q
+  miner/tests/test_qwen_probe.py -k 'recipe_set_loader'` returned `9 failed`
+  while the creator interface was absent.
+- Strict boolean RED: after adding the malformed chat-template case,
+  `python -m pytest -q miner/tests/test_qwen_probe.py -k 'wrong_chat_kwargs'`
+  returned `1 failed, 48 deselected`; the exact boolean guard then passed in
+  the loader suite.
+- Focused GREEN: `python -m pytest -q
+  miner/tests/test_qwen_tokenizer_counts.py miner/tests/test_qwen_probe.py`
+  returned `70 passed in 61.09s`.
+- Relevant regressions: `python -m pytest -q miner/tests/test_inference.py
+  miner/tests/test_qwen.py miner/tests/test_generate.py` returned `148 passed
+  in 6.05s`.
+- Full miner suite: `python -m pytest -q miner/tests` returned
+  `765 passed, 1 skipped in 71.19s`.
+- `python -m py_compile miner/qwen_tokenizer_counts.py miner/qwen_probe.py`
+  exited `0`; `git diff --check` exited `0` with only Git's existing
+  LF-to-CRLF warnings.
+
+The tests use only in-memory fake version/models/tokenize responses. No live
+endpoint, server/tokenizer artifact generation, SSH/Lambda/container action,
+historical mutation, pilot, push, PR, or merge occurred. Delegated reviewer
+tools were unavailable in this Codex session; the controller performed a
+manual scoped review and makes no delegated-review claim. The exact commit
+hash is recorded in the Task 6 report after the final commit.
+
 ## Checkpoint 2026-08-20 — Task 5 third review fix: Docker GPU inspect compatibility
 
 The third Task 5 re-review returned REQUEST CHANGES with one Important

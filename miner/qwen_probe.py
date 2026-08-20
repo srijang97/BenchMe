@@ -25,10 +25,11 @@ import uuid
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
 try:
-    from . import experiment, inference, validate_response
+    from . import experiment, inference, qwen, validate_response
 except ImportError:  # pragma: no cover - supports ``python miner/qwen_probe.py``
     import experiment  # type: ignore
     import inference  # type: ignore
+    import qwen  # type: ignore
     import validate_response  # type: ignore
 
 
@@ -58,6 +59,27 @@ EXPECTED_VLLM_VERSION = "0.27.1"
 EXPECTED_VLLM_COMMIT = "6e448d0ea9bf3d88d898b65449ca6dc2aec170ac"
 EXPECTED_RECIPE_HASH_NONTHINKING = "5be63326db5a072b6c6d317e0978b24d38229318252e5367b1e031ee4adeba80"
 EXPECTED_RECIPE_HASH_THINKING = "c1e31e432af1567452051a644845bf50c0bb44bf8343612995134968b902afff"
+RECIPE_SET_PROFILE_ORDER = (
+    "thinking-xhigh-baseline-v2",
+    "thinking-xhigh-selfcheck-v2",
+    "thinking-medium-baseline-v2",
+    "thinking-medium-selfcheck-v2",
+    "nonthinking-v2",
+)
+EXPECTED_RECIPE_SET_HASHES = {
+    "thinking-xhigh-baseline-v2": "aabb84ed3992ee5fcc2effb230c18efa846ad8856cdb56fc0771925182f77697",
+    "thinking-xhigh-selfcheck-v2": "2c06520759445bfd6b2409474dbb47735197b51cd7cda45aec4c544d7255b599",
+    "thinking-medium-baseline-v2": "05614edff0e9e76ed8e8a664463d51473c43e686071e4a78354bb7dbfdca0152",
+    "thinking-medium-selfcheck-v2": "7aee35bf38512277435504d28f78b52e78e7bdab83266155dadca96f1ee0a972",
+    "nonthinking-v2": "09140fe22a70161f95d17a32d732c9024e0796ab3a9832cbc18ba59d6c3933ed",
+}
+QWEN_SELF_CHECK_INSTRUCTION = (
+    "Use the private reasoning channel to solve and verify the task. Before emitting final JSON, "
+    "check that every required field is non-empty and substantive; any returned code contains no "
+    "line-number gutters, diff or change markers, or Markdown fences unless explicitly requested; "
+    "file and region headers exactly follow the user's contract; and the final response contains "
+    "only the schema-constrained JSON."
+)
 _SHA256_HEX = frozenset("0123456789abcdef")
 
 
@@ -481,6 +503,85 @@ def _validate_recipe_identity(recipe: Any) -> None:
         raise ProbeError("recipe chat-template identity is missing")
 
 
+def _recipe_set_tokenizer_sha256(
+    recipes: Mapping[str, Any],
+    engine_commit: str = EXPECTED_VLLM_COMMIT,
+) -> str:
+    identity = {
+        "model_repository": EXPECTED_MODEL_REPOSITORY,
+        "model_revision": EXPECTED_MODEL_REVISION,
+        "served_model_alias": EXPECTED_SERVED_MODEL_ALIAS,
+        "engine_name": "vLLM",
+        "engine_version": EXPECTED_VLLM_VERSION,
+        "engine_commit": engine_commit,
+        "tokenize_endpoint": "/tokenize",
+        "recipe_canonical_sha256_profiles": [
+            {
+                "profile_id": profile_id,
+                "recipe_canonical_sha256": recipes[profile_id].recipe_hash,
+            }
+            for profile_id in RECIPE_SET_PROFILE_ORDER
+        ],
+        "add_special_tokens": False,
+        "chat_template_applied": True,
+    }
+    return hashlib.sha256(_canonical_bytes(identity)[:-1]).hexdigest()
+
+
+def _validate_recipe_set_recipes(recipes: Mapping[str, Any]) -> None:
+    if not isinstance(recipes, Mapping):
+        raise ProbeError("recipe set must be an object")
+    actual_order = tuple(recipes)
+    if actual_order != RECIPE_SET_PROFILE_ORDER:
+        unknown = sorted(set(actual_order) - set(RECIPE_SET_PROFILE_ORDER))
+        missing = sorted(set(RECIPE_SET_PROFILE_ORDER) - set(actual_order))
+        if unknown:
+            raise ProbeError(f"recipe set has unknown profile IDs: {unknown}")
+        if missing:
+            raise ProbeError(f"recipe set is missing recipe maps: {missing}")
+        raise ProbeError("recipe set profile order is not exact")
+
+    seen_hashes: set[str] = set()
+    expected_modes = {
+        "thinking-xhigh-baseline-v2": (True, "xhigh", None, True),
+        "thinking-xhigh-selfcheck-v2": (True, "xhigh", QWEN_SELF_CHECK_INSTRUCTION, True),
+        "thinking-medium-baseline-v2": (True, "medium", None, True),
+        "thinking-medium-selfcheck-v2": (True, "medium", QWEN_SELF_CHECK_INSTRUCTION, True),
+        "nonthinking-v2": (False, None, None, False),
+    }
+    for profile_id in RECIPE_SET_PROFILE_ORDER:
+        recipe = recipes[profile_id]
+        if getattr(recipe, "schema_version", None) != 2:
+            raise ProbeError(f"recipe {profile_id} must be schema version 2")
+        recipe_hash = getattr(recipe, "recipe_hash", None)
+        _require_sha256(recipe_hash, f"recipes.{profile_id}.recipe_hash")
+        if recipe_hash != EXPECTED_RECIPE_SET_HASHES[profile_id]:
+            raise ProbeError(f"recipe {profile_id} has the wrong canonical hash")
+        if recipe_hash in seen_hashes:
+            raise ProbeError("recipe set must contain unique recipe hashes")
+        seen_hashes.add(recipe_hash)
+        _validate_recipe_identity(recipe)
+        if dict(recipe.server) != {
+            "base_url_env": "BENCHME_QWEN_BASE_URL",
+            "api": "openai-compatible",
+            "structured_output": "json_schema",
+            "structured_outputs_enable_in_reasoning": False,
+            "return_token_ids": True,
+        }:
+            raise ProbeError(f"recipe {profile_id} has the wrong server identity")
+        enable_thinking, effort, instruction, preserve = expected_modes[profile_id]
+        sampling = recipe.sampling
+        prompt = recipe.prompt
+        if sampling["enable_thinking"] is not enable_thinking:
+            raise ProbeError(f"recipe {profile_id} has the wrong enable_thinking value")
+        if sampling["reasoning_effort"] != effort:
+            raise ProbeError(f"recipe {profile_id} has the wrong reasoning_effort value")
+        if prompt["preserve_thinking"] is not preserve:
+            raise ProbeError(f"recipe {profile_id} has the wrong preserve_thinking value")
+        if prompt["system_instruction"] != instruction:
+            raise ProbeError(f"recipe {profile_id} has the wrong system instruction")
+
+
 def load_tokenizer_counts(
     artifact_path: Path,
     *,
@@ -627,6 +728,180 @@ def load_tokenizer_counts(
         return selected_counts[digest]
 
     return count
+
+
+def load_recipe_set_tokenizer_counts(
+    artifact_path: Path,
+    *,
+    recipes: Mapping[str, inference.InferenceRecipe],
+    payloads: Iterable[PromptPayload],
+) -> Mapping[str, Callable[[str], int]]:
+    """Load every exact v2 recipe map from an immutable tokenizer artifact."""
+
+    _validate_recipe_set_recipes(recipes)
+    artifact = _read_strict_json(artifact_path)
+    top = _require_exact_object_keys(
+        artifact,
+        {"schema_version", "created_utc", "endpoint_identity", "tokenizer", "maps"},
+        "recipe-set tokenizer artifact",
+    )
+    if top["schema_version"] != 2 or isinstance(top["schema_version"], bool):
+        raise ProbeError("recipe-set tokenizer artifact schema_version must be 2")
+    if not isinstance(top["created_utc"], str) or not top["created_utc"]:
+        raise ProbeError("recipe-set tokenizer artifact created_utc is required")
+
+    endpoint = _require_exact_object_keys(
+        top["endpoint_identity"],
+        {"model_repository", "model_revision", "served_model_alias", "vllm_version", "vllm_commit"},
+        "endpoint_identity",
+    )
+    if endpoint != {
+        "model_repository": EXPECTED_MODEL_REPOSITORY,
+        "model_revision": EXPECTED_MODEL_REVISION,
+        "served_model_alias": EXPECTED_SERVED_MODEL_ALIAS,
+        "vllm_version": EXPECTED_VLLM_VERSION,
+        "vllm_commit": EXPECTED_VLLM_COMMIT,
+    }:
+        raise ProbeError("endpoint identity does not match the pinned Qwen endpoint")
+
+    tokenizer_identity = _require_exact_object_keys(
+        top["tokenizer"],
+        {"repository", "revision", "sha256"},
+        "tokenizer",
+    )
+    if tokenizer_identity["repository"] != EXPECTED_MODEL_REPOSITORY:
+        raise ProbeError("tokenizer repository identity does not match the pinned model")
+    if tokenizer_identity["revision"] != EXPECTED_MODEL_REVISION:
+        raise ProbeError("tokenizer revision identity does not match the pinned model")
+    _require_sha256(tokenizer_identity["sha256"], "tokenizer.sha256")
+
+    raw_maps = top["maps"]
+    if not isinstance(raw_maps, dict):
+        raise ProbeError("maps must be an object")
+    actual_map_keys = set(raw_maps)
+    unknown_profiles = sorted(actual_map_keys - set(RECIPE_SET_PROFILE_ORDER))
+    missing_profiles = sorted(set(RECIPE_SET_PROFILE_ORDER) - actual_map_keys)
+    if unknown_profiles:
+        raise ProbeError(f"maps has unknown profile IDs: {unknown_profiles}")
+    if missing_profiles:
+        raise ProbeError(f"maps has a non-exact recipe set; missing {missing_profiles}")
+    maps = _require_exact_object_keys(
+        raw_maps,
+        set(RECIPE_SET_PROFILE_ORDER),
+        "maps",
+    )
+    if tuple(maps) != RECIPE_SET_PROFILE_ORDER:
+        raise ProbeError("recipe-set artifact profile order is not exact")
+
+    raw_map_hashes: set[str] = set()
+    for profile_id in RECIPE_SET_PROFILE_ORDER:
+        raw_map = maps[profile_id]
+        if not isinstance(raw_map, dict) or "recipe_canonical_sha256" not in raw_map:
+            continue
+        raw_hash = _require_sha256(
+            raw_map["recipe_canonical_sha256"],
+            f"maps.{profile_id}.recipe_canonical_sha256",
+        )
+        if raw_hash in raw_map_hashes:
+            raise ProbeError("recipe set maps must contain unique recipe hashes")
+        raw_map_hashes.add(raw_hash)
+
+    _unique_payloads, expected_identities = _artifact_payload_identities(payloads)
+    expected_hashes = {prompt_sha256 for _, prompt_sha256 in expected_identities}
+    seen_hashes: set[str] = set()
+    counters: dict[str, Callable[[str], int]] = {}
+    for profile_id in RECIPE_SET_PROFILE_ORDER:
+        recipe = recipes.get(profile_id)
+        if recipe is None:
+            raise ProbeError(f"recipe set is missing recipe map {profile_id}")
+        current = _require_exact_object_keys(
+            maps[profile_id],
+            {
+                "recipe_canonical_sha256",
+                "message_template",
+                "chat_template_kwargs",
+                "reasoning_effort",
+                "eligible_prompt_identities",
+                "counts",
+            },
+            f"maps.{profile_id}",
+        )
+        current_hash = _require_sha256(
+            current["recipe_canonical_sha256"],
+            f"maps.{profile_id}.recipe_canonical_sha256",
+        )
+        if current_hash != recipe.recipe_hash:
+            raise ProbeError(f"maps.{profile_id} recipe hash does not match loaded recipe")
+        if current_hash in seen_hashes:
+            raise ProbeError("recipe set maps must contain unique recipe hashes")
+        seen_hashes.add(current_hash)
+
+        expected_messages = qwen.recipe_messages(recipe, "prompt")
+        message_template = _require_exact_object_keys(
+            current["message_template"],
+            {"roles", "system_instruction_sha256", "user_content_identity"},
+            f"maps.{profile_id}.message_template",
+        )
+        if message_template["roles"] != [message["role"] for message in expected_messages]:
+            raise ProbeError(f"maps.{profile_id} message roles do not match the recipe")
+        expected_system_hash = qwen.recipe_message_provenance(recipe, "prompt")[
+            "system_instruction_sha256"
+        ]
+        if message_template["system_instruction_sha256"] != expected_system_hash:
+            raise ProbeError(f"maps.{profile_id} system instruction hash does not match the recipe")
+        if message_template["user_content_identity"] != "prompt_sha256":
+            raise ProbeError(f"maps.{profile_id} user content identity is not prompt_sha256")
+
+        kwargs = _require_exact_object_keys(
+            current["chat_template_kwargs"],
+            {"enable_thinking", "preserve_thinking"},
+            f"maps.{profile_id}.chat_template_kwargs",
+        )
+        if any(type(kwargs[key]) is not bool for key in ("enable_thinking", "preserve_thinking")):
+            raise ProbeError(f"maps.{profile_id} chat-template kwargs must be booleans")
+        if kwargs != {
+            "enable_thinking": recipe.sampling["enable_thinking"],
+            "preserve_thinking": recipe.prompt["preserve_thinking"],
+        }:
+            raise ProbeError(f"maps.{profile_id} chat-template kwargs do not match the recipe")
+        if current["reasoning_effort"] != recipe.sampling["reasoning_effort"]:
+            raise ProbeError(f"maps.{profile_id} reasoning_effort does not match the recipe")
+
+        actual_identities = _artifact_identity_rows(
+            current["eligible_prompt_identities"],
+            f"maps.{profile_id}.eligible_prompt_identities",
+        )
+        if actual_identities != expected_identities:
+            actual_set = set(actual_identities)
+            if actual_set != set(expected_identities):
+                raise ProbeError(f"maps.{profile_id} eligible prompt identities do not match supplied payloads")
+            raise ProbeError(f"maps.{profile_id} eligible prompt identities are not canonically ordered")
+
+        counts = current["counts"]
+        if not isinstance(counts, dict):
+            raise ProbeError(f"maps.{profile_id}.counts must be an object")
+        for digest, count in counts.items():
+            _require_sha256(digest, f"maps.{profile_id}.counts key")
+            if isinstance(count, bool) or not isinstance(count, int) or count < 0:
+                raise ProbeError(f"maps.{profile_id}.counts values must be non-negative integers")
+        if set(counts) != expected_hashes:
+            raise ProbeError(f"maps.{profile_id} count map does not match eligible prompt identities")
+        selected_counts = dict(counts)
+
+        def count(prompt: str, *, _counts=selected_counts) -> int:
+            if not isinstance(prompt, str):
+                raise ContextBudgetError("tokenizer prompt must be text")
+            digest = hashlib.sha256(prompt.encode("utf-8")).hexdigest()
+            if digest not in _counts:
+                raise ContextBudgetError(f"missing measured tokenizer count for {digest}")
+            return _counts[digest]
+
+        counters[profile_id] = count
+
+    expected_tokenizer_sha = _recipe_set_tokenizer_sha256(recipes)
+    if tokenizer_identity["sha256"] != expected_tokenizer_sha:
+        raise ProbeError("tokenizer.sha256 does not match the exact recipe-set identity digest")
+    return counters
 
 
 def validate_levels(levels: Iterable[int]) -> tuple[int, ...]:
@@ -1268,6 +1543,7 @@ __all__ = [
     "load_tokenizer_counts",
     "longest_payload",
     "longest_payloads_by_family",
+    "load_recipe_set_tokenizer_counts",
     "main",
     "persist_panel",
     "run_concurrency",

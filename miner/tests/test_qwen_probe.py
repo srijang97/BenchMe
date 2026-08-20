@@ -2,6 +2,7 @@ import hashlib
 import inspect
 import json
 import os
+from datetime import datetime, timezone
 from pathlib import Path
 import subprocess
 import sys
@@ -14,6 +15,22 @@ import inference
 import qwen
 import qwen_probe
 import qwen_tokenizer_counts
+
+
+V2_PROFILE_ORDER = (
+    "thinking-xhigh-baseline-v2",
+    "thinking-xhigh-selfcheck-v2",
+    "thinking-medium-baseline-v2",
+    "thinking-medium-selfcheck-v2",
+    "nonthinking-v2",
+)
+V2_RECIPE_FILES = (
+    "qwen3.8-27b-bf16-thinking-xhigh-v2.json",
+    "qwen3.8-27b-bf16-thinking-xhigh-selfcheck-v2.json",
+    "qwen3.8-27b-bf16-thinking-medium-v2.json",
+    "qwen3.8-27b-bf16-thinking-medium-selfcheck-v2.json",
+    "qwen3.8-27b-bf16-nonthinking-v2.json",
+)
 
 
 def _payload(family, capsule, prompt, *, source="pilot"):
@@ -623,6 +640,156 @@ def test_longest_failure_summary_preserves_uniform_and_mixed_values(
 
     assert result["failures"] == list(failures)
     assert result["failure"] == expected_failure
+
+
+class _RecipeSetArtifactOpener:
+    def __init__(self):
+        self.calls = []
+
+    def __call__(self, request, timeout=None):
+        body = json.loads(request.data.decode("utf-8")) if request.data else None
+        self.calls.append((request.full_url, body))
+        if request.full_url.endswith("/version"):
+            return type("Response", (), {
+                "status": 200,
+                "read": lambda self: b'{"version":"0.27.1"}',
+                "__enter__": lambda self: self,
+                "__exit__": lambda self, *_args: False,
+            })()
+        if request.full_url.endswith("/v1/models"):
+            return type("Response", (), {
+                "status": 200,
+                "read": lambda self: b'{"data":[{"id":"benchme-qwen3.8-27b-bf16","root":"Qwen/Qwen3.8-27B","max_model_len":131072}]}',
+                "__enter__": lambda self: self,
+                "__exit__": lambda self, *_args: False,
+            })()
+        assert request.full_url.endswith("/tokenize")
+        return type("Response", (), {
+            "status": 200,
+            "read": lambda self: b'{"count":1,"tokens":[0]}',
+            "__enter__": lambda self: self,
+            "__exit__": lambda self, *_args: False,
+        })()
+
+
+def _v2_loader_recipes():
+    recipes_root = Path(__file__).resolve().parents[1] / "recipes"
+    return dict(
+        zip(
+            V2_PROFILE_ORDER,
+            (
+                inference.load_recipe(recipes_root / filename)
+                for filename in V2_RECIPE_FILES
+            ),
+        )
+    )
+
+
+def _v2_loader_payloads():
+    return tuple(
+        _family_payloads(family)[0]
+        for family in qwen_probe.FAMILIES
+    )
+
+
+def _write_valid_v2_loader_artifact(tmp_path):
+    output = tmp_path / "counts-v2.json"
+    qwen_tokenizer_counts.create_recipe_set_artifact(
+        payloads=_v2_loader_payloads(),
+        recipes=_v2_loader_recipes(),
+        base_url="http://127.0.0.1:18000/v1",
+        engine_commit="6e448d0ea9bf3d88d898b65449ca6dc2aec170ac",
+        output_path=output,
+        clock=lambda: datetime(2026, 8, 20, tzinfo=timezone.utc),
+        opener=_RecipeSetArtifactOpener(),
+    )
+    return output
+
+
+def _load_v2_counts(path, recipes=None, payloads=None):
+    loader = _require_qwen_interface("load_recipe_set_tokenizer_counts")
+    return loader(
+        path,
+        recipes=_v2_loader_recipes() if recipes is None else recipes,
+        payloads=_v2_loader_payloads() if payloads is None else payloads,
+    )
+
+
+def test_recipe_set_loader_returns_exactly_ordered_profile_callables(tmp_path):
+    path = _write_valid_v2_loader_artifact(tmp_path)
+
+    loaded = _load_v2_counts(path)
+
+    assert list(loaded) == list(V2_PROFILE_ORDER)
+    assert set(loaded) == set(V2_PROFILE_ORDER)
+    assert all(callable(counter) for counter in loaded.values())
+    assert all(counter(_v2_loader_payloads()[0].prompt) == 1 for counter in loaded.values())
+
+
+@pytest.mark.parametrize(
+    ("mutation", "message"),
+    [
+        ("unknown_profile", "unknown profile"),
+        ("duplicate_recipe_hash", "unique recipe hashes"),
+        ("mismatched_system_hash", "system instruction"),
+        ("wrong_chat_kwargs", "booleans"),
+        ("wrong_endpoint", "endpoint identity"),
+        ("non_exact_recipe_set", "exact recipe set"),
+        ("malformed_counts", "non-negative integers"),
+    ],
+)
+def test_recipe_set_loader_rejects_mismatch_categories(tmp_path, mutation, message):
+    path = _write_valid_v2_loader_artifact(tmp_path)
+    artifact = json.loads(path.read_text(encoding="utf-8"))
+    if mutation == "unknown_profile":
+        artifact["maps"]["unknown-v2"] = dict(artifact["maps"][V2_PROFILE_ORDER[0]])
+    elif mutation == "duplicate_recipe_hash":
+        artifact["maps"][V2_PROFILE_ORDER[-1]]["recipe_canonical_sha256"] = artifact[
+            "maps"
+        ][V2_PROFILE_ORDER[0]]["recipe_canonical_sha256"]
+    elif mutation == "mismatched_system_hash":
+        artifact["maps"][V2_PROFILE_ORDER[1]]["message_template"][
+            "system_instruction_sha256"
+        ] = "0" * 64
+    elif mutation == "wrong_chat_kwargs":
+        artifact["maps"][V2_PROFILE_ORDER[0]]["chat_template_kwargs"]["enable_thinking"] = 1
+    elif mutation == "wrong_endpoint":
+        artifact["endpoint_identity"]["vllm_commit"] = "0" * 40
+    elif mutation == "non_exact_recipe_set":
+        del artifact["maps"][V2_PROFILE_ORDER[-1]]
+    elif mutation == "malformed_counts":
+        digest = next(iter(artifact["maps"][V2_PROFILE_ORDER[0]]["counts"]))
+        artifact["maps"][V2_PROFILE_ORDER[0]]["counts"][digest] = True
+    path.write_text(json.dumps(artifact), encoding="utf-8")
+
+    with pytest.raises(qwen_probe.ProbeError, match=message):
+        _load_v2_counts(path)
+
+
+def test_recipe_set_loader_rejects_missing_loaded_recipe_map(tmp_path):
+    path = _write_valid_v2_loader_artifact(tmp_path)
+    recipes = _v2_loader_recipes()
+    recipes.pop(V2_PROFILE_ORDER[-1])
+
+    with pytest.raises(qwen_probe.ProbeError, match="missing recipe"):
+        _load_v2_counts(path, recipes=recipes)
+
+
+def test_recipe_set_loader_context_gate_reserves_65536_output_tokens(tmp_path):
+    path = _write_valid_v2_loader_artifact(tmp_path)
+    artifact = json.loads(path.read_text(encoding="utf-8"))
+    digest = _v2_loader_payloads()[0].prompt_sha256
+    artifact["maps"][V2_PROFILE_ORDER[0]]["counts"][digest] = 65_537
+    path.write_text(json.dumps(artifact), encoding="utf-8")
+    loaded = _load_v2_counts(path)
+
+    with pytest.raises(qwen_probe.ContextBudgetError, match="context budget"):
+        qwen_probe.enforce_all_context_budgets(
+            _v2_loader_payloads(),
+            tokenizer=loaded[V2_PROFILE_ORDER[0]],
+            max_output_tokens=65_536,
+            server_max_model_length=131_072,
+        )
 
 
 @pytest.mark.parametrize(("stop", "expected_exit"), [(None, 0), ({"reason": "invalid"}, 1)])

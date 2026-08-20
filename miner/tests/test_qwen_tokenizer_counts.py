@@ -11,6 +11,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import inference
+import qwen
 import qwen_probe
 
 
@@ -21,6 +22,27 @@ VLLM_VERSION = "0.27.1"
 VLLM_COMMIT = "6e448d0ea9bf3d88d898b65449ca6dc2aec170ac"
 BASE_URL = "http://127.0.0.1:18000/v1"
 FIXED_CLOCK = datetime(2026, 8, 20, tzinfo=timezone.utc)
+V2_PROFILE_ORDER = (
+    "thinking-xhigh-baseline-v2",
+    "thinking-xhigh-selfcheck-v2",
+    "thinking-medium-baseline-v2",
+    "thinking-medium-selfcheck-v2",
+    "nonthinking-v2",
+)
+V2_RECIPE_FILES = (
+    "qwen3.8-27b-bf16-thinking-xhigh-v2.json",
+    "qwen3.8-27b-bf16-thinking-xhigh-selfcheck-v2.json",
+    "qwen3.8-27b-bf16-thinking-medium-v2.json",
+    "qwen3.8-27b-bf16-thinking-medium-selfcheck-v2.json",
+    "qwen3.8-27b-bf16-nonthinking-v2.json",
+)
+SELF_CHECK_INSTRUCTION = (
+    "Use the private reasoning channel to solve and verify the task. Before emitting final JSON, "
+    "check that every required field is non-empty and substantive; any returned code contains no "
+    "line-number gutters, diff or change markers, or Markdown fences unless explicitly requested; "
+    "file and region headers exactly follow the user's contract; and the final response contains "
+    "only the schema-constrained JSON."
+)
 
 
 class FakeHTTPResponse:
@@ -166,6 +188,78 @@ def _fixture_payloads():
         _payload("semantic", "e" * 40, "semantic-only prompt"),
         _payload("alternate", "f" * 40, "alternate-only prompt"),
     )
+
+
+def _v2_recipes():
+    return dict(zip(V2_PROFILE_ORDER, (_recipe(filename) for filename in V2_RECIPE_FILES)))
+
+
+class FakeV2Opener:
+    def __init__(self, *, malformed=None, token_count=3):
+        self.calls = []
+        self.malformed = malformed
+        self.token_count = token_count
+
+    def __call__(self, request, timeout=None):
+        body = json.loads(request.data.decode("utf-8")) if request.data else None
+        call = {
+            "url": request.full_url,
+            "method": request.get_method(),
+            "body": body,
+            "timeout": timeout,
+        }
+        self.calls.append(call)
+        if request.full_url.endswith("/version"):
+            return FakeHTTPResponse({"version": VLLM_VERSION})
+        if request.full_url.endswith("/v1/models"):
+            return FakeHTTPResponse(
+                {
+                    "object": "list",
+                    "data": [
+                        {
+                            "id": SERVED_MODEL_ALIAS,
+                            "root": MODEL_REPOSITORY,
+                            "max_model_len": 131_072,
+                        }
+                    ],
+                }
+            )
+
+        assert request.full_url.endswith("/tokenize")
+        assert set(body) == {
+            "model",
+            "messages",
+            "add_generation_prompt",
+            "add_special_tokens",
+            "chat_template_kwargs",
+        } | ({"reasoning_effort"} if body["chat_template_kwargs"]["enable_thinking"] else set())
+        assert body["model"] == SERVED_MODEL_ALIAS
+        assert body["add_generation_prompt"] is True
+        assert body["add_special_tokens"] is False
+        assert body["messages"][-1]["role"] == "user"
+        assert body["chat_template_kwargs"]["enable_thinking"] in (False, True)
+        assert set(body["chat_template_kwargs"]) == {
+            "enable_thinking",
+            "preserve_thinking",
+        }
+        if body["chat_template_kwargs"]["enable_thinking"]:
+            assert body["chat_template_kwargs"]["preserve_thinking"] is True
+            if body["messages"][0]["role"] == "system":
+                assert body["messages"][0]["content"] == SELF_CHECK_INSTRUCTION
+        else:
+            assert body["chat_template_kwargs"]["preserve_thinking"] is False
+            assert body["messages"] == [body["messages"][-1]]
+            assert "reasoning_effort" not in body
+        if "reasoning_effort" in body:
+            assert body["reasoning_effort"] in {"xhigh", "medium"}
+
+        count = self.token_count
+        tokens = list(range(count))
+        if self.malformed == "token_count_mismatch" and len(
+            [call for call in self.calls if call["url"].endswith("/tokenize")]
+        ) == 2:
+            count += 1
+        return FakeHTTPResponse({"count": count, "tokens": tokens})
 
 
 def _create_artifact(output, opener, *, identity_callback=None):
@@ -436,4 +530,104 @@ def test_tokenize_responses_are_rejected_without_partial_artifact(tmp_path, malf
     output = tmp_path / f"{malformed}.json"
     with pytest.raises(qwen_probe.ProbeError, match=message):
         _create_artifact(output, FakeOpener(malformed=malformed))
+    assert not output.exists()
+
+
+def _create_recipe_set_artifact(output, opener, *, payloads=None):
+    module = _production_module()
+    creator = getattr(module, "create_recipe_set_artifact", None)
+    if creator is None:
+        pytest.fail(
+            "production interface qwen_tokenizer_counts.create_recipe_set_artifact is absent",
+            pytrace=False,
+        )
+    return creator(
+        payloads=_fixture_payloads() if payloads is None else payloads,
+        recipes=_v2_recipes(),
+        base_url=BASE_URL,
+        engine_commit=VLLM_COMMIT,
+        output_path=output,
+        clock=lambda: FIXED_CLOCK,
+        opener=opener,
+    )
+
+
+def test_v2_recipe_set_uses_exact_messages_profiles_and_one_request_per_recipe_prompt_pair(tmp_path):
+    opener = FakeV2Opener()
+    encoded = _create_recipe_set_artifact(tmp_path / "counts-v2.json", opener)
+    artifact = json.loads(encoded.decode("utf-8"))
+    recipes = _v2_recipes()
+
+    assert artifact["schema_version"] == 2
+    assert list(artifact["maps"]) == list(V2_PROFILE_ORDER)
+    expected_identities = [
+        {"family": family, "prompt_sha256": prompt_sha256}
+        for family, prompt_sha256 in sorted(
+            {
+                (payload.family, payload.prompt_sha256)
+                for payload in _fixture_payloads()
+            },
+            key=lambda identity: (qwen_probe.FAMILIES.index(identity[0]), identity[1]),
+        )
+    ]
+    expected_system_sha = hashlib.sha256(SELF_CHECK_INSTRUCTION.encode("utf-8")).hexdigest()
+    unique_prompt_hashes = {payload.prompt_sha256 for payload in _fixture_payloads()}
+    assert [call["url"] for call in opener.calls].count(
+        "http://127.0.0.1:18000/version"
+    ) == 1
+    assert [call["url"] for call in opener.calls].count(
+        "http://127.0.0.1:18000/v1/models"
+    ) == 1
+    assert len([call for call in opener.calls if call["url"].endswith("/tokenize")]) == (
+        len(V2_PROFILE_ORDER) * len(unique_prompt_hashes)
+    )
+    assert not any(call["url"].endswith("/chat/completions") for call in opener.calls)
+
+    for profile_id in V2_PROFILE_ORDER:
+        recipe = recipes[profile_id]
+        profile = artifact["maps"][profile_id]
+        assert set(profile) == {
+            "recipe_canonical_sha256",
+            "message_template",
+            "chat_template_kwargs",
+            "reasoning_effort",
+            "eligible_prompt_identities",
+            "counts",
+        }
+        assert profile["recipe_canonical_sha256"] == recipe.recipe_hash
+        assert profile["eligible_prompt_identities"] == expected_identities
+        assert set(profile["counts"]) == unique_prompt_hashes
+        expected_messages = qwen.recipe_messages(recipe, "prompt")
+        assert profile["message_template"] == {
+            "roles": [message["role"] for message in expected_messages],
+            "system_instruction_sha256": (
+                expected_system_sha if recipe.prompt["system_instruction"] else None
+            ),
+            "user_content_identity": "prompt_sha256",
+        }
+        assert profile["chat_template_kwargs"] == {
+            "enable_thinking": recipe.sampling["enable_thinking"],
+            "preserve_thinking": recipe.prompt["preserve_thinking"],
+        }
+        assert profile["reasoning_effort"] == recipe.sampling["reasoning_effort"]
+
+
+def test_v2_recipe_set_refuses_existing_output_before_identity_audit(tmp_path):
+    output = tmp_path / "counts-v2.json"
+    output.write_bytes(b"founder bytes\n")
+    opener = FakeV2Opener()
+
+    with pytest.raises(qwen_probe.ImmutablePanelError, match="overwrite"):
+        _create_recipe_set_artifact(output, opener)
+
+    assert output.read_bytes() == b"founder bytes\n"
+    assert opener.calls == []
+
+
+def test_v2_recipe_set_has_no_partial_artifact_after_malformed_tokenize_response(tmp_path):
+    output = tmp_path / "counts-v2.json"
+
+    with pytest.raises(qwen_probe.ProbeError, match="match"):
+        _create_recipe_set_artifact(output, FakeV2Opener(malformed="token_count_mismatch"))
+
     assert not output.exists()

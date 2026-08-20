@@ -41,6 +41,46 @@ model-independent.
 
 ## Session register
 
+### codex agent 2 - 2026-08-20 (Task 6 v2 recipe-set tokenizer evidence)
+
+- **Scope**: Implement Task 6 on `codex/qwen-thinking-optimization` from
+  BASE `68d99efcab2e22c2a1ff9aca8c8d33f0a9c5ec89`, adding the five-profile v2
+  tokenizer artifact and loader without changing schema-v1 behavior.
+- **Inputs read**: the complete Task 6 brief, approved Qwen thinking
+  optimization specification and plan, Task 3 report and v2 recipes/recipe-set,
+  current `QwenClient` message construction, tokenizer/probe modules and tests,
+  and the relevant logs.
+- **Artifacts produced**: additive v2 creator/loader code in
+  `miner/qwen_tokenizer_counts.py` and `miner/qwen_probe.py`, fake-transport
+  tests in both owned test modules, and the Task 6 report.
+- **Decisions made**:
+  - preserve the legacy `create_artifact` and `load_tokenizer_counts` function
+    bodies and schema-v1 bytes; v2 uses a separate schema-version-2 path;
+  - require the exact Task 3 five-profile order and canonical hashes;
+  - build tokenize messages through `qwen.recipe_messages`, with exact system
+    roles/hashes, `enable_thinking`, `preserve_thinking`, and nullable
+    `reasoning_effort` semantics;
+  - deduplicate calls by `(recipe_hash, prompt_sha256)`, audit `/version` and
+    `/v1/models` once each, and write only after complete validation with
+    exclusive creation;
+  - fail closed on profile/hash/endpoint/message/count/schema drift and retain
+    the existing 131072-context/65536-output budget gate.
+- **TDD evidence**: initial creator RED was `3 failed, 18 deselected`; the
+  initial recipe-set loader scaffolding RED was `9 failed`; the strict boolean
+  chat-template validation RED was `1 failed, 48 deselected`. Final focused
+  tests passed `70 passed in 61.09s`; relevant inference/Qwen/generation
+  regressions passed `148 passed in 6.05s`; the full miner suite passed
+  `765 passed, 1 skipped in 71.19s`; `py_compile` and `git diff --check`
+  passed, with only existing LF-to-CRLF warnings from Git.
+- **Review / concerns**: the scoped manual review found no Critical or
+  Important implementation issue. Delegated subagent/reviewer tools were not
+  exposed by this Codex session, so no independent delegated approval is
+  claimed. No live endpoint, tokenizer artifact generation against a server,
+  SSH/Lambda/container action, historical mutation, pilot, push, PR, or merge
+  occurred.
+- **Commit**: exact-message implementation commit created; final SHA is recorded
+  in the Task 6 report after post-commit verification.
+
 ### codex agent 2 - 2026-08-20 (Task 5 third review fix: Docker GPU inspect compatibility)
 
 - **Scope**: Address the third Important Task 5 review finding: accept the

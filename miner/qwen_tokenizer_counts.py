@@ -21,11 +21,12 @@ import urllib.request
 from typing import Any, Callable, Iterable, Mapping
 
 try:
-    from . import generate, inference, prompts, qwen_probe, record
+    from . import generate, inference, prompts, qwen, qwen_probe, record
 except ImportError:  # pragma: no cover - supports ``python miner/qwen_tokenizer_counts.py``
     import generate  # type: ignore
     import inference  # type: ignore
     import prompts  # type: ignore
+    import qwen  # type: ignore
     import qwen_probe  # type: ignore
     import record  # type: ignore
 
@@ -522,6 +523,53 @@ def _tokenize(
     return count
 
 
+def _tokenize_recipe(
+    opener: Callable[..., Any],
+    root: str,
+    payload: qwen_probe.PromptPayload,
+    recipe: inference.InferenceRecipe,
+) -> int:
+    """Measure one v2 recipe/prompt pair using QwenClient's prompt semantics."""
+
+    messages = qwen.recipe_messages(recipe, payload.prompt)
+    request_body: dict[str, Any] = {
+        "model": recipe.identity["served_model_alias"],
+        "messages": messages,
+        "add_generation_prompt": True,
+        "add_special_tokens": False,
+        "chat_template_kwargs": {
+            "enable_thinking": recipe.sampling["enable_thinking"],
+            "preserve_thinking": recipe.prompt["preserve_thinking"],
+        },
+    }
+    if recipe.sampling["reasoning_effort"] is not None:
+        request_body["reasoning_effort"] = recipe.sampling["reasoning_effort"]
+    request_data = json.dumps(
+        request_body,
+        ensure_ascii=False,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    request = urllib.request.Request(
+        _route(root, "/tokenize"),
+        data=request_data,
+        method="POST",
+        headers={"Content-Type": "application/json", "Accept": "application/json"},
+    )
+    response, _raw = _request_json(opener, request, "tokenize")
+    count = response.get("count")
+    if isinstance(count, bool) or not isinstance(count, int) or count < 0:
+        _probe_error("tokenize count must be a non-negative integer")
+    tokens = response.get("tokens")
+    if not isinstance(tokens, list):
+        _probe_error("tokenize tokens must be a list")
+    for token in tokens:
+        if isinstance(token, bool) or not isinstance(token, int) or token < 0:
+            _probe_error("tokenize token IDs must be non-negative integers")
+    if len(tokens) != count:
+        _probe_error("tokenize count must match the token list length")
+    return count
+
+
 def _tokenizer_hash(nonthinking_recipe: Any, thinking_recipe: Any, engine_commit: str) -> str:
     tokenizer_identity = {
         "model_repository": MODEL_REPOSITORY,
@@ -641,6 +689,110 @@ def create_artifact(
     if identity_callback is not None:
         identity_callback("/version", version_raw)
         identity_callback("/v1/models", models_raw)
+    return encoded
+
+
+def create_recipe_set_artifact(
+    *,
+    payloads: Iterable[qwen_probe.PromptPayload],
+    recipes: Mapping[str, inference.InferenceRecipe],
+    base_url: str,
+    engine_commit: str,
+    output_path: Path,
+    clock: Callable[[], datetime],
+    opener: Callable[..., Any],
+) -> bytes:
+    """Create the exact five-profile v2 tokenizer artifact exclusively."""
+
+    output_path = Path(output_path)
+    if output_path.exists():
+        raise qwen_probe.ImmutablePanelError(
+            f"refusing to overwrite existing tokenizer artifact: {output_path}"
+        )
+    if engine_commit != VLLM_COMMIT:
+        _probe_error("engine commit is not the pinned vLLM commit")
+    qwen_probe._validate_recipe_set_recipes(recipes)
+    created_utc = _normalise_utc(clock)
+    representatives = _group_representatives(payloads)
+    identities = [
+        {"family": payload.family, "prompt_sha256": payload.prompt_sha256}
+        for payload in representatives
+    ]
+    root = _endpoint_root(base_url)
+    endpoint_identity, _version_raw, _models_raw = _audit_endpoint(opener, root)
+
+    unique_prompts: dict[str, qwen_probe.PromptPayload] = {}
+    for payload in representatives:
+        previous = unique_prompts.get(payload.prompt_sha256)
+        if previous is not None and previous.prompt != payload.prompt:
+            _probe_error(
+                "conflicting tokenization prompt bytes for duplicate prompt hash: "
+                + payload.prompt_sha256
+            )
+        unique_prompts.setdefault(payload.prompt_sha256, payload)
+
+    maps: dict[str, dict[str, Any]] = {}
+    for profile_id in qwen_probe.RECIPE_SET_PROFILE_ORDER:
+        recipe = recipes[profile_id]
+        counts_by_hash: dict[str, int] = {}
+        for prompt_sha256, payload in unique_prompts.items():
+            counts_by_hash[prompt_sha256] = _tokenize_recipe(opener, root, payload, recipe)
+        provenance = qwen.recipe_message_provenance(recipe, "prompt")
+        maps[profile_id] = {
+            "recipe_canonical_sha256": recipe.recipe_hash,
+            "message_template": {
+                "roles": [
+                    message["role"]
+                    for message in qwen.recipe_messages(recipe, "prompt")
+                ],
+                "system_instruction_sha256": provenance["system_instruction_sha256"],
+                "user_content_identity": "prompt_sha256",
+            },
+            "chat_template_kwargs": {
+                "enable_thinking": recipe.sampling["enable_thinking"],
+                "preserve_thinking": recipe.prompt["preserve_thinking"],
+            },
+            "reasoning_effort": recipe.sampling["reasoning_effort"],
+            "eligible_prompt_identities": identities,
+            "counts": {
+                prompt_sha256: counts_by_hash[prompt_sha256]
+                for prompt_sha256 in sorted(counts_by_hash)
+            },
+        }
+
+    artifact = {
+        "schema_version": 2,
+        "created_utc": created_utc,
+        "endpoint_identity": endpoint_identity,
+        "tokenizer": {
+            "repository": MODEL_REPOSITORY,
+            "revision": MODEL_REVISION,
+            "sha256": qwen_probe._recipe_set_tokenizer_sha256(recipes, engine_commit),
+        },
+        "maps": maps,
+    }
+    try:
+        encoded = (
+            json.dumps(
+                artifact,
+                ensure_ascii=False,
+                allow_nan=False,
+                sort_keys=False,
+                separators=(",", ":"),
+            )
+            + "\n"
+        ).encode("utf-8")
+    except (TypeError, ValueError, UnicodeError) as exc:
+        _probe_error(f"cannot serialize recipe-set tokenizer artifact: {exc}", exc)
+
+    try:
+        with open(output_path, "xb") as handle:
+            handle.write(encoded)
+            handle.flush()
+    except FileExistsError as exc:
+        raise qwen_probe.ImmutablePanelError(
+            f"refusing to overwrite existing tokenizer artifact: {output_path}"
+        ) from exc
     return encoded
 
 
