@@ -653,16 +653,19 @@ def _make_probe_store(
     experiment_id: str,
     output_root: Path | str | None,
     *,
+    probe_kind: str,
     provider: Any = None,
     base_url: str | None = None,
     clock: Callable[[], Any] | None = None,
 ) -> ProbeStore:
+    if probe_kind not in {"longest", "concurrency"}:
+        raise ProbeError("probe_kind must be exactly 'longest' or 'concurrency'")
     experiment.validate_experiment_id(experiment_id)
     base = Path(output_root) if output_root is not None else experiment.DEFAULT_OUTPUT_ROOT
     root = base / experiment_id
     run_id = experiment.new_run_id()
     run_dir = root / "runs" / run_id
-    probe_dir = root / "probes" / f"concurrency-{run_id}"
+    probe_dir = root / "probes" / f"{probe_kind}-{run_id}"
     raw_dir = run_dir / "raw"
     for directory in (run_dir, raw_dir, probe_dir):
         directory.mkdir(parents=True, exist_ok=False)
@@ -674,7 +677,7 @@ def _make_probe_store(
         "schema_version": 1,
         "experiment_id": experiment_id,
         "run_id": run_id,
-        "probe": "concurrency",
+        "probe": probe_kind,
         "started_at": _utc_value(clock),
         "ended_at": None,
         "requested_jobs": None,
@@ -903,6 +906,7 @@ def run_concurrency(
     store = _make_probe_store(
         experiment_id,
         output_root,
+        probe_kind="concurrency",
         provider=provider,
         base_url=base_url,
         clock=clock,
@@ -1036,6 +1040,7 @@ def run_longest(
     store = _make_probe_store(
         experiment_id,
         output_root,
+        probe_kind="longest",
         provider=provider,
         base_url=base_url,
         clock=clock,

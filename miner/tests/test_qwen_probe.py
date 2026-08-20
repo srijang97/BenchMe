@@ -1,4 +1,5 @@
 import hashlib
+import inspect
 import json
 import os
 from pathlib import Path
@@ -714,9 +715,23 @@ def test_longest_run_records_provider_endpoint_and_redacts_raw_base_url(tmp_path
     assert b"user:secret" not in serialized
     assert b"secret" not in serialized
     record = json.loads(serialized)
+    assert set(record) == {
+        "schema_version",
+        "experiment_id",
+        "run_id",
+        "probe",
+        "started_at",
+        "ended_at",
+        "requested_jobs",
+        "instance_price_usd_per_hour",
+        "command_args",
+        "server",
+    }
     assert record["schema_version"] == 1
+    assert record["probe"] == "longest"
     assert record["server"]["endpoint"] == "https://qwen.test/v1/chat/completions"
     assert record["server"]["base_url"] == "https://qwen.test/v1/"
+    assert Path(result["selected_panel"]).parent.name.startswith("longest-")
 
 
 def test_probe_run_records_unknown_provider_endpoint_as_null_without_guessing(tmp_path):
@@ -745,6 +760,26 @@ def test_probe_run_records_unknown_provider_endpoint_as_null_without_guessing(tm
     assert "base_url" not in record["server"]
 
 
+def test_make_probe_store_requires_keyword_only_probe_kind():
+    parameter = inspect.signature(qwen_probe._make_probe_store).parameters["probe_kind"]
+
+    assert parameter.kind is inspect.Parameter.KEYWORD_ONLY
+    assert parameter.default is inspect.Parameter.empty
+
+
+def test_invalid_probe_kind_is_rejected_before_output_root_creation(tmp_path):
+    output_root = tmp_path / "not-created"
+
+    with pytest.raises(qwen_probe.ProbeError, match="probe_kind"):
+        qwen_probe._make_probe_store(
+            "qwen-probe",
+            output_root,
+            probe_kind="invalid",
+        )
+
+    assert not output_root.exists()
+
+
 def test_concurrency_accepts_only_approved_levels_and_runs_27_logical_requests(tmp_path):
     provider = _Provider(tmp_path)
     result = qwen_probe.run_concurrency(
@@ -764,6 +799,23 @@ def test_concurrency_accepts_only_approved_levels_and_runs_27_logical_requests(t
     assert len({job.request_id for job in provider.calls}) == 27
     assert not (tmp_path / "inference" / "qwen-probe" / "patches").exists()
     assert not (tmp_path / "inference" / "qwen-probe" / "specs").exists()
+    run_json = Path(result["selected_panel"]).parents[2] / "runs" / result["run_id"] / "run.json"
+    record = json.loads(run_json.read_text(encoding="utf-8"))
+    assert set(record) == {
+        "schema_version",
+        "experiment_id",
+        "run_id",
+        "probe",
+        "started_at",
+        "ended_at",
+        "requested_jobs",
+        "instance_price_usd_per_hour",
+        "command_args",
+        "server",
+    }
+    assert record["schema_version"] == 1
+    assert record["probe"] == "concurrency"
+    assert Path(result["selected_panel"]).parent.name.startswith("concurrency-")
     with pytest.raises(ValueError, match="1, 2, 4, 8"):
         qwen_probe.validate_levels([1, 3])
 
