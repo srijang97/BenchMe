@@ -41,6 +41,58 @@ model-independent.
 
 ## Session register
 
+### codex agent 2 - 2026-08-20 (Qwen nonthinking pilot spec/operator checkpoint)
+
+- **Checkpoint**: `2026-08-20T15:33:29Z`.
+- **Model / surface**: GPT-5 Codex via Codex desktop; append-only audit checkpoint.
+- **Scope**: Record completed nonthinking specification and operator stages for
+  `qwen38-27b-bf16-nonthinking-pilot-v1`.
+- **Inputs read**: the Qwen development ledger, generated-run audit evidence, the
+  reviewed run command, and the prior preregistration/runbook/readiness commits. No
+  network, Lambda, endpoint, model, or generation call was made by this logging task.
+- **Artifacts produced**: this newest-first session entry, the EOF checkpoint in
+  `docs/miner/qwen-development-ledger.md`, and the append-only SDD progress update;
+  no generated experiment artifact, push, PR, merge, stage, or commit.
+- **Decisions made**:
+  - **SPEC**: one canary was authorized, followed by Opus `AUTHORIZE_SPEC_RESUME` for
+    the missing 29: run `213fd3a4-882f-493e-a83c-59ee568693b8` (1) and run
+    `5eabf0df-638e-47d2-8c00-ec73dd5a2ba4` (29). The 30 capsules/specs/logical
+    requests/attempts are unique; all 30 are HTTP 200, `stop`, completed, with
+    `failure=null` and valid schema. There are 0 retry/error/apparatus/output-limit/
+    invalid/unclear rows, 5 leaks, and 25 usable outputs.
+  - SPEC prediction 1 is structured invalidity `0/30`; prediction 2 is nonthinking
+    leakage `5/30`; the paired `/60` form is unscoreable-by-gate. All 30 frozen
+    tokenizer counts exactly match measured `prompt_tokens`; maximum prompt is
+    `38904`, and `38904 + 65536 = 104440 <= 131072`. There are 0
+    model/revision/recipe/schema/sampling/seed/raw/hash/link/reasoning mismatches.
+    Official `qwen_report` p50/p95 are latency `2395.8292/7143.2114 ms`, TTFT
+    `991.4702/2115.5418 ms`, and throughput `52.7646/55.3774 tokens/s`; token
+    totals are prompt `125866`, completion `4376`, total `130242`. Cost remains
+    null because `ended_at` is null; request-duration sums are not converted to cost.
+    Opus independently re-derived the result and returned `AUTHORIZE_OPERATOR`.
+  - **OPERATOR**: exact run `0d4835bf-e5cc-4adb-aa7a-9e5e280c25f8` exited 0 with
+    `dirty=false` at execution HEAD `0f5f803`. Reviewed family `operator`, `jobs=1`,
+    ran exactly once with no resume. Provider calls are zero; cumulative calls remain
+    the same 30 spec rows. The manifest is exactly 254 rows / 325484 bytes with
+    SHA-256 `cbfd1411e7b68a1845aba266e3f0987024cd2f0c2e7c9b891d628fd725238d5b` and
+    254 unique logical keys. All 254 patch files across 29 capsules have matching
+    hashes; normalized aggregate SHA-256 is
+    `48aa783f7cd5cfcc92412b22140890d3d9b1f54e3d44386ed585cebc485d4803`.
+  - The initial direct `git apply` audit false alarm rejected raw Windows CRLF patch
+    bytes `254/254`; systematic debugging identified the audit-path CRLF/LF mismatch,
+    one-variable LF-normalized reproduction passed, and the full normalized audit
+    applied `254/254` patches to the exact frozen parent through an isolated temp
+    index with zero failures. This was an audit defect, not an experiment/operator
+    defect; no artifact changed.
+  - No semantic or alternate records/calls exist yet. No stop rule remains active.
+    The next reviewed stage is semantic family `jobs=1`; it has not been run or
+    authorized by this logging task. No push, PR, or merge.
+- **Conclusions overturned**: none; the CRLF audit false alarm is recorded as an
+  audit-path defect and does not overturn the operator result.
+- **Open questions left**: Obtain the semantic-stage authorization, run it, and
+  independently review it before any later family stage.
+- **Cost / effort**: Documentation-only; no provider call or external-state change.
+
 ### codex agent 2 - 2026-08-20 (Qwen pilot readiness checkpoint)
 
 - **Checkpoint**: `2026-08-20T14:06:02Z`.

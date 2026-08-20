@@ -889,3 +889,60 @@ alternate, and 186 provider calls, with zero calls/writes and the pilot director
 absent. No pilot or concurrency call has occurred. Lambda remains warm. The next
 exact gate is preflight, followed by one specification canary only; no later family
 stage is authorized yet.
+
+## Checkpoint 2026-08-20T15:33:29Z — codex agent 2 nonthinking spec/operator completion
+
+This append-only checkpoint records completed nonthinking specification and operator
+stages for `qwen38-27b-bf16-nonthinking-pilot-v1`. No network, Lambda, endpoint, model,
+or generation call was made by this logging task; no generated artifact was changed.
+
+### Specification stage
+
+One canary was authorized, followed by Opus `AUTHORIZE_SPEC_RESUME` for the missing
+29: run `213fd3a4-882f-493e-a83c-59ee568693b8` contains 1 row and run
+`5eabf0df-638e-47d2-8c00-ec73dd5a2ba4` contains 29. The 30 capsules/specs/logical
+requests/attempts are unique; all 30 are HTTP 200, `stop`, completed, with
+`failure=null` and valid schema. Counts are 0 retry, error, apparatus, output-limit,
+invalid, and unclear; 5 leaked and 25 usable.
+
+Prediction 1 structured invalidity is `0/30`; prediction 2 nonthinking leakage is
+`5/30`; the paired `/60` form is unscoreable-by-gate. All 30 frozen tokenizer counts
+exactly match measured `prompt_tokens`; maximum prompt is `38904`, and
+`38904 + 65536 = 104440 <= 131072`. There are 0 model/revision/recipe/schema/
+sampling/seed/raw/hash/link/reasoning mismatches. Official `qwen_report` p50/p95:
+
+| measure | p50 | p95 |
+|---|---:|---:|
+| latency (ms) | 2395.8292 | 7143.2114 |
+| TTFT (ms) | 991.4702 | 2115.5418 |
+| throughput (tokens/s) | 52.7646 | 55.3774 |
+
+Prompt tokens total `125866`, completion tokens total `4376`, total tokens
+`130242`. Cost remains null because `ended_at` is null; the request-duration sum is
+not converted to cost. Opus independently re-derived the specification result and
+returned `AUTHORIZE_OPERATOR`.
+
+### Operator stage
+
+Exact run `0d4835bf-e5cc-4adb-aa7a-9e5e280c25f8` exited 0 with `dirty=false` at
+execution HEAD `0f5f803`. The reviewed `operator` family with `jobs=1` ran exactly
+once, with no resume. It made zero provider calls; cumulative calls remain the same
+30 spec rows.
+
+The manifest is exactly 254 rows / 325484 bytes, SHA-256
+`cbfd1411e7b68a1845aba266e3f0987024cd2f0c2e7c9b891d628fd725238d5b`, with 254 unique
+logical keys. There are 254 patch files across 29 capsules, 0 hash mismatches, and
+normalized aggregate SHA-256
+`48aa783f7cd5cfcc92412b22140890d3d9b1f54e3d44386ed585cebc485d4803`.
+
+All 254/254 patches apply to the exact frozen parent through an isolated temporary
+index after the same CRLF-to-LF normalization used by `patchrun.verify_patch_file`,
+with zero failures. The initial direct `git apply` of raw Windows CRLF patch bytes
+rejected 254/254. Systematic debugging identified an audit-path CRLF mismatch; a
+one-variable LF-normalized reproduction passed, followed by a full normalized audit
+passing 254/254. This was an audit defect, not an experiment/operator defect; no
+artifact changed.
+
+No semantic or alternate records/calls exist yet. No stop rule remains active. The
+next reviewed stage is semantic family `jobs=1`; it has not been run or authorized by
+this logging task. No push, PR, or merge.
