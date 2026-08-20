@@ -41,6 +41,44 @@ model-independent.
 
 ## Session register
 
+### codex agent 2 - 2026-08-20 (Qwen pipeline Task 6 checkpoint)
+
+- **Model / surface**: `GPT-5 Codex` via Codex desktop, orchestrating GPT-5.6 Luna
+  extra-high implementation and Gemini 3.6 Flash max review.
+- **Scope**: Build deterministic smoke/concurrency probes and denominator-safe experiment
+  reporting without running a live model.
+- **Inputs read**: approved design/Task 6 plan; pilot prompt sources; frozen-alternate,
+  experiment, generation, telemetry, patch-manifest/patchrun, and existing report schemas.
+- **Artifacts produced**: `miner/qwen_probe.py`, `miner/qwen_report.py`, their tests, and
+  additive `genreport.py` path support in commits `6c827e6` and `1e420a5`.
+- **Decisions made**:
+  - Select each family's shortest/lower-median/longest payload by UTF-8 byte length and
+    prompt hash; freeze nine hashes before invocation and repeat them three times per
+    allowed concurrency level for 27 logical requests.
+  - Permit only levels 1/2/4/8 and preserve precommitted stop reasons. Context checks now
+    require immutable tokenizer repository/revision/hash/count provenance; no character
+    heuristic may authorize a request.
+  - Separate attempts from latest logical requests, use exact nearest-rank percentiles,
+    merge overlapping run intervals for operational wall cost, and expose every rate's
+    numerator/denominator with missing measurements left null.
+  - Join calls to owning specs/manifests by request/downstream identity and manifests to
+    patchruns by canonical patch path; reject ambiguous or disagreeing identities. Family
+    quality never comes from fabricated fields on a call row.
+  - Apply receiving-review verification rather than blind changes. Gemini's claim about a
+    `mined` status allowlist did not match the actual 30-pilot artifacts, which carry no
+    such status; other already-safe malformed-ledger/timezone/identity behavior gained
+    regression tests. Four real gaps plus latest-run/path ordering were fixed; re-review
+    returned `CLEAN`.
+- **Conclusions overturned**: the first Task 6 report implementation sourced family quality
+  too close to call rows and lacked complete artifact joins. It now follows owning artifact
+  and patchrun provenance exactly.
+- **Open questions left**: Task 7 patch-execution routing; creation of the frozen alternate
+  artifact; real tokenizer counts, live telemetry, context headroom, OOM/restart behavior,
+  and measured concurrency remain gates.
+- **Cost / effort**: no network, Lambda, model, Docker, or live probe calls. Fresh controller
+  verification: 42 targeted and 565 full tests passed; all three synthetic schema round
+  trips validated and compile checks passed.
+
 ### codex agent 2 - 2026-08-20 (Qwen pipeline Task 5 checkpoint)
 
 - **Model / surface**: `GPT-5 Codex` via Codex desktop, orchestrating GPT-5.6 Luna
@@ -968,6 +1006,8 @@ Round 1 ruled on the oracle contract; round 2 revised round 1 on evidence from r
 | `miner/qwen.py` | codex agent 2 + GPT-5.6 Luna | Structured OpenAI-compatible vLLM streaming client with incremental SSE decoding, reasoning separation, bounded retries, and one evidence record per attempt |
 | `miner/generate.py` Qwen routing | codex agent 2 + GPT-5.6 Luna | Additive provider routing with experiment isolation, controller-owned evidence writes, frozen alternate inputs, deterministic identities/seeds, and unchanged legacy Claude behavior |
 | `miner/generation_jobs.py` | codex agent 2 + GPT-5.6 Luna | Bounded lazy inference dispatch with stable sequence output, inline jobs=1, explicit error outcomes, and a hard pending-plus-buffered window |
+| `miner/qwen_probe.py` | codex agent 2 + GPT-5.6 Luna | Deterministic synthetic/longest/concurrency probes with frozen payload panels, context preflight, bounded stop rules, and probe-only writes |
+| `miner/qwen_report.py` | codex agent 2 + GPT-5.6 Luna | Experiment aggregation with exact artifact joins, latest logical outcomes, explicit denominators, nearest-rank telemetry, and interval-based GPU cost |
 
 ---
 
