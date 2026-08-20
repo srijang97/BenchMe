@@ -41,6 +41,37 @@ model-independent.
 
 ## Session register
 
+### codex agent 2 - 2026-08-20 (Qwen pipeline Task 4 checkpoint)
+
+- **Model / surface**: `GPT-5 Codex` via Codex desktop, orchestrating GPT-5.6 Luna
+  extra-high implementation and Gemini 3.6 Flash max review.
+- **Scope**: Integrate Qwen into the existing three-family generation driver while locking
+  legacy Claude behavior, prompt bytes, dry-run semantics, and output paths.
+- **Inputs read**: approved design/Task 4 plan; generation, prompt, validator, provider,
+  experiment-store, and session-limit code/tests; frozen pilot inputs and pinned recipes.
+- **Artifacts produced**: provider routing and regression coverage in `miner/generate.py`
+  and `miner/tests/test_generate.py`, commit `ae36dae`.
+- **Decisions made**:
+  - Keep Claude as the default and preserve `llm.call(..., model="sonnet")`, current prompt
+    builders, legacy paths, record shapes, validation, resume, and session-limit behavior.
+  - Require an explicit recipe and safe experiment ID for Qwen live runs; reject `--jobs`
+    greater than one until Task 5; never construct a provider or create files in dry-run.
+  - Generate deterministic per-logical-call request IDs, prompt hashes, sample indices, and
+    paired seeds; record exact provider/model/revision/recipe/token/timing provenance.
+  - Controller writes raw output and every attempt row before any downstream spec/manifest
+    row. Failed/no-output calls retain telemetry with null downstream linkage.
+  - Resume is experiment-local and skips only the latest clean logical result; `error`,
+    `apparatus:output_limit`, and `invalid` remain distinct and retryable as specified.
+  - Frozen alternate specifications are read-only, full-SHA keyed, hash/provenance-bearing,
+    and never sourced from the competing Qwen mode arm.
+  - Gemini reviewed the full 83 KB integration patch and returned `CLEAN` with no issues.
+- **Conclusions overturned**: none.
+- **Open questions left**: Task 5 bounded concurrency/controller-only ordering; later live
+  endpoint, timeout, metric-name, tokenizer/context, and memory-headroom gates.
+- **Cost / effort**: no network, paid provider, Lambda, or model calls. Fresh controller
+  verification: 53 targeted and 511 full tests passed. The exact Qwen dry-run planned 150
+  calls, executed zero, and left `miner/out/inference` absent before and after.
+
 ### codex agent 2 - 2026-08-20 (Qwen pipeline Task 3 checkpoint)
 
 - **Model / surface**: `GPT-5 Codex` via Codex desktop, orchestrating GPT-5.6 Luna
@@ -901,6 +932,7 @@ Round 1 ruled on the oracle contract; round 2 revised round 1 on evidence from r
 | `miner/experiment.py` | codex agent 2 + GPT-5.6 Luna | Safe experiment/run identity, deterministic paired seeds, immutable run metadata, append-only attempt rows, and hash-addressed raw output storage |
 | `docs/miner/qwen-inference-records.md` | codex agent 2 + GPT-5.6 Luna | Field-level observability contract: nullability, timing provenance, status ownership, denominators, resume semantics, raw storage, and secret policy |
 | `miner/qwen.py` | codex agent 2 + GPT-5.6 Luna | Structured OpenAI-compatible vLLM streaming client with incremental SSE decoding, reasoning separation, bounded retries, and one evidence record per attempt |
+| `miner/generate.py` Qwen routing | codex agent 2 + GPT-5.6 Luna | Additive provider routing with experiment isolation, controller-owned evidence writes, frozen alternate inputs, deterministic identities/seeds, and unchanged legacy Claude behavior |
 
 ---
 
