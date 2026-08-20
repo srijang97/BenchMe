@@ -142,10 +142,10 @@ download:
 ssh -i $env:LAMBDA_SSH_KEY "ubuntu@$env:LAMBDA_HOST" "sudo -n bash /opt/benchme/ops/qwen/preflight_vllm_gh200.sh"
 ```
 
-The four required flags are `--language-model-only`, `--reasoning-parser`,
-`--enable-per-request-metrics`, and
-`--structured-outputs-config.enable_in_reasoning`. A missing or renamed flag
-is a hard stop requiring a reviewed recipe correction.
+The full-help gate requires `--language-model-only`, `--reasoning-parser`,
+`--enable-per-request-metrics`, and the parent
+`--structured-outputs-config`. A missing or renamed flag is a hard stop
+requiring a reviewed recipe correction.
 
 The exact pinned vLLM CLI uses grouped help. Bare `vllm serve --help` lists
 configuration groups, while `vllm serve --help=all` lists every parameter
@@ -153,6 +153,38 @@ configuration groups, while `vllm serve --help=all` lists every parameter
 `vllm/utils/argparse_utils.py:169-215` at the pinned commit). Both the
 standalone preflight and the duplicate start-time gate therefore request full
 help before checking the required flags.
+
+Pinned help does not render the dotted child option
+`--structured-outputs-config.enable_in_reasoning`; targeted help for
+`enable-in-reasoning` reports no matching argument. Parent help instead
+advertises `--structured-outputs-config STRUCTURED_OUTPUTS_CONFIG`, states
+that JSON keys may be passed individually, and shows
+`enable_in_reasoning=False` in its default. A grep for the parent alone would
+not prove the child is accepted, so both gates additionally run the pinned
+image's OpenAI serve parser with the exact hidden dotted form used by the
+launch command:
+
+```python
+parser = make_arg_parser(FlexibleArgumentParser())
+args = parser.parse_args(
+    ["--structured-outputs-config.enable_in_reasoning=True"]
+)
+config = args.structured_outputs_config
+```
+
+The gate requires `config` to be a `StructuredOutputsConfig` and
+`config.enable_in_reasoning is True`. Pinned `FlexibleArgumentParser` rewrites
+the dotted child into the parent JSON object before argparse validation
+(`vllm/utils/argparse_utils.py:298-429`), and `make_arg_parser` is the parser
+builder used by the OpenAI server (`vllm/entrypoints/openai/cli_args.py:358-380`).
+The probe prints and records the resolved config object followed by the exact
+boolean `True`.
+
+This parser probe runs in an ephemeral container with `--pull=never`,
+`--network none`, no cache volume, and no model argument. GPU visibility is
+supplied only because pinned vLLM constructs its device default while
+registering the serving arguments; the probe does not initialize or download
+model weights.
 
 This help-mode correction does not weaken the text-only boundary. Pinned vLLM
 registers `--language-model-only` in `MultiModalConfig`

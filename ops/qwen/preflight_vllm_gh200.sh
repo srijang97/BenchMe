@@ -86,9 +86,29 @@ for REQUIRED_FLAG in \
   "--language-model-only" \
   "--reasoning-parser" \
   "--enable-per-request-metrics" \
-  "--structured-outputs-config.enable_in_reasoning"; do
+  "--structured-outputs-config"; do
   grep -Fq -- "$REQUIRED_FLAG" <<< "$HELP_OUTPUT" || die "pinned image does not advertise required flag: $REQUIRED_FLAG"
 done
+
+STRUCTURED_OUTPUTS_PROBE="$(
+  sudo docker run --rm --pull=never --network none --gpus all \
+    --platform linux/arm64 --entrypoint python3 "$IMAGE" -c '
+from vllm.config.structured_outputs import StructuredOutputsConfig
+from vllm.entrypoints.openai.cli_args import make_arg_parser
+from vllm.utils.argparse_utils import FlexibleArgumentParser
+
+parser = make_arg_parser(FlexibleArgumentParser())
+args = parser.parse_args(["--structured-outputs-config.enable_in_reasoning=True"])
+config = args.structured_outputs_config
+if not isinstance(config, StructuredOutputsConfig):
+    raise SystemExit(f"unexpected structured outputs config type: {type(config)!r}")
+if config.enable_in_reasoning is not True:
+    raise SystemExit(f"enable_in_reasoning did not resolve true: {config!r}")
+print(config)
+print(config.enable_in_reasoning)
+'
+)"
+record structured_outputs_parser "$STRUCTURED_OUTPUTS_PROBE"
 
 if sudo docker container inspect "$CONTAINER_NAME" >/dev/null 2>&1; then
   record container_state "$(sudo docker container inspect --format '{{.State.Status}}' "$CONTAINER_NAME")"

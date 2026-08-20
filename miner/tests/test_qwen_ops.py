@@ -351,6 +351,69 @@ def test_preflight_gates_request_full_grouped_help_before_flag_checks():
         assert '"$IMAGE" serve --help 2>&1' not in source, name
 
 
+def test_help_gate_matches_pinned_live_parent_child_distinction():
+    pinned_full_help = "\n".join(
+        (
+            "--enable-per-request-metrics",
+            "--reasoning-parser",
+            "--language-model-only",
+            "--structured-outputs-config STRUCTURED_OUTPUTS_CONFIG",
+        )
+    )
+    expected_help_needles = [
+        "--language-model-only",
+        "--reasoning-parser",
+        "--enable-per-request-metrics",
+        "--structured-outputs-config",
+    ]
+
+    for name in ("preflight_vllm_gh200.sh", "run_vllm_gh200.sh"):
+        source = _script(name)
+        required_block = source.split("for REQUIRED_FLAG in", 1)[1].split("; do", 1)[0]
+        actual_help_needles = re.findall(r'"(--[^"\\]+)"', required_block)
+
+        assert actual_help_needles == expected_help_needles, name
+        assert all(needle in pinned_full_help for needle in actual_help_needles), name
+        assert "--structured-outputs-config.enable-in-reasoning" not in pinned_full_help
+        assert "--structured-outputs-config.enable_in_reasoning" not in pinned_full_help
+
+
+def test_structured_outputs_parser_probe_validates_exact_dotted_launch_form_without_model():
+    for name in ("preflight_vllm_gh200.sh", "run_vllm_gh200.sh"):
+        source = _script(name)
+
+        assert "STRUCTURED_OUTPUTS_PROBE=" in source, name
+        probe_start = source.index("STRUCTURED_OUTPUTS_PROBE=")
+        probe_end = source.index('record structured_outputs_parser "$STRUCTURED_OUTPUTS_PROBE"', probe_start)
+        probe = source[probe_start:probe_end]
+
+        for fragment in (
+            "docker run --rm --pull=never --network none --gpus all",
+            "--entrypoint python3",
+            "from vllm.config.structured_outputs import StructuredOutputsConfig",
+            "from vllm.entrypoints.openai.cli_args import make_arg_parser",
+            "make_arg_parser(FlexibleArgumentParser())",
+            'parser.parse_args(["--structured-outputs-config.enable_in_reasoning=True"])',
+            "isinstance(config, StructuredOutputsConfig)",
+            "config.enable_in_reasoning is not True",
+            "print(config)",
+            "print(config.enable_in_reasoning)",
+        ):
+            assert fragment in probe, (name, fragment)
+
+        for forbidden in (
+            '"$MODEL"',
+            "--volume",
+            "hf-cache",
+            "--detach",
+            '"{\\"enable_in_reasoning\\": true}"',
+        ):
+            assert forbidden not in probe, (name, forbidden)
+
+        if name == "run_vllm_gh200.sh":
+            assert probe_start < source.index("sudo install -d -m 700 /opt/benchme/hf-cache")
+
+
 def test_preflight_and_evidence_scripts_are_read_only_and_redaction_safe():
     preflight = _script("preflight_vllm_gh200.sh")
     collect = _script("collect_evidence_vllm_gh200.sh")
