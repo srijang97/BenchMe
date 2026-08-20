@@ -7,6 +7,7 @@ readonly IMAGE="benchme/vllm-gh200:0.27.1-6e448d0"
 readonly VLLM_TAG="v0.27.1"
 readonly VLLM_COMMIT="6e448d0ea9bf3d88d898b65449ca6dc2aec170ac"
 readonly MODEL_REVISION="1d4bf0f2ff6012fd82039f2fa52739d0dd7c60c0"
+readonly HF_CACHE_DIR="/opt/benchme/hf-cache"
 readonly EVIDENCE_DIR="/opt/benchme/qwen-evidence"
 
 die() {
@@ -91,9 +92,16 @@ record gpu_memory "$GPU_MEMORY"
 
 record_disk started_at_utc "$STARTED_AT"
 record_disk recipe_sha256 "$RECIPE_SHA256"
-record_disk hf_cache "/opt/benchme/hf-cache"
-record_disk df_cache "$(df -h /opt/benchme/hf-cache)"
-record_disk du_cache "$(du -sh /opt/benchme/hf-cache)"
+record_disk hf_cache "$HF_CACHE_DIR"
+if [[ -d "$HF_CACHE_DIR" ]]; then
+  record_disk cache_state "present"
+  record_disk df_cache "$(df -h "$HF_CACHE_DIR")"
+  record_disk du_cache "$(du -sh "$HF_CACHE_DIR")"
+else
+  record_disk cache_state "absent"
+  record_disk df_cache "absent"
+  record_disk du_cache "absent"
+fi
 record_disk docker_disk "$(sudo docker system df)"
 
 STATUS="success"

@@ -96,7 +96,7 @@ git -C "$VLLM_SOURCE_DIR" diff --cached --quiet || die "vLLM source checkout has
 
 pushd "$VLLM_SOURCE_DIR" >/dev/null
 set +e
-DOCKER_BUILDKIT=1 sudo docker build . \
+sudo env DOCKER_BUILDKIT=1 docker build . \
   --file docker/Dockerfile \
   --target vllm-openai \
   --platform linux/arm64 \

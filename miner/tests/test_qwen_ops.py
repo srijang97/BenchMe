@@ -63,7 +63,7 @@ def test_build_script_has_exact_pins_checkout_attestation_and_build_recipe():
         'git -C "$VLLM_SOURCE_DIR" checkout --detach "$VLLM_COMMIT"',
         'git -C "$VLLM_SOURCE_DIR" rev-parse HEAD',
         'refs/tags/$VLLM_TAG^{commit}',
-        "DOCKER_BUILDKIT=1 sudo docker build .",
+        "sudo env DOCKER_BUILDKIT=1 docker build .",
         "--file docker/Dockerfile",
         "--target vllm-openai",
         "--platform linux/arm64",
@@ -91,6 +91,57 @@ def test_build_script_has_exact_pins_checkout_attestation_and_build_recipe():
     assert "docker version" in source
     assert "CUDA 12" not in source
     assert "cuda12" not in source.lower()
+
+
+def test_build_sets_buildkit_inside_sudo_environment():
+    source = _script("build_vllm_gh200.sh")
+
+    assert "sudo env DOCKER_BUILDKIT=1 docker build ." in source
+    assert "DOCKER_BUILDKIT=1 sudo docker build ." not in source
+
+
+def test_collect_evidence_handles_absent_cache_without_fail_fast():
+    source = _script("collect_evidence_vllm_gh200.sh")
+
+    for fragment in (
+        'readonly HF_CACHE_DIR="/opt/benchme/hf-cache"',
+        'if [[ -d "$HF_CACHE_DIR" ]]; then',
+        'record_disk cache_state "present"',
+        'record_disk df_cache "$(df -h "$HF_CACHE_DIR")"',
+        'record_disk du_cache "$(du -sh "$HF_CACHE_DIR")"',
+        'record_disk cache_state "absent"',
+        'record_disk df_cache "absent"',
+        'record_disk du_cache "absent"',
+        'STATUS="success"',
+    ):
+        assert fragment in source, fragment
+
+    assert "df -h /opt/benchme/hf-cache" not in source
+    assert "du -sh /opt/benchme/hf-cache" not in source
+    assert source.index('if [[ -d "$HF_CACHE_DIR" ]]; then') < source.index('STATUS="success"')
+
+
+def test_run_launch_uses_declared_pinned_variables_without_literal_duplicates():
+    source = _script("run_vllm_gh200.sh")
+    start = source.index("CONTAINER_ID=")
+    end = source.index("record container_id", start)
+    launch = source[start:end]
+
+    for fragment in (
+        '"$IMAGE"',
+        '"$MODEL"',
+        '--revision "$MODEL_REVISION"',
+        '--served-model-name "$SERVED_MODEL_NAME"',
+    ):
+        assert fragment in launch, fragment
+
+    for literal in (
+        "benchme/vllm-gh200:0.27.1-6e448d0",
+        "Qwen/Qwen3.8-27B",
+        "1d4bf0f2ff6012fd82039f2fa52739d0dd7c60c0",
+        "benchme-qwen3.8-27b-bf16",
+    ):
+        assert literal not in launch, literal
 
 
 def test_run_script_has_exact_private_bf16_qwen_recipe_and_cli_gate():

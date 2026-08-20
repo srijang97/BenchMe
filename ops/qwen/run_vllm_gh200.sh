@@ -85,14 +85,14 @@ for REQUIRED_FLAG in \
 done
 
 sudo install -d -m 700 /opt/benchme/hf-cache
-CONTAINER_ID="$(sudo docker run --detach --name benchme-qwen38 \
+CONTAINER_ID="$(sudo docker run --detach --name "$CONTAINER_NAME" \
   --gpus all --ipc=host \
   --publish 127.0.0.1:8000:8000 \
   --volume /opt/benchme/hf-cache:/root/.cache/huggingface \
-  benchme/vllm-gh200:0.27.1-6e448d0 \
-  Qwen/Qwen3.8-27B \
-  --revision 1d4bf0f2ff6012fd82039f2fa52739d0dd7c60c0 \
-  --served-model-name benchme-qwen3.8-27b-bf16 \
+  "$IMAGE" \
+  "$MODEL" \
+  --revision "$MODEL_REVISION" \
+  --served-model-name "$SERVED_MODEL_NAME" \
   --host 0.0.0.0 --port 8000 \
   --dtype bfloat16 \
   --language-model-only \
