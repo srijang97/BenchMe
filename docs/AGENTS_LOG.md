@@ -41,6 +41,40 @@ model-independent.
 
 ## Session register
 
+### codex agent 2 - 2026-08-20 (Qwen pipeline Task 5 checkpoint)
+
+- **Model / surface**: `GPT-5 Codex` via Codex desktop, orchestrating GPT-5.6 Luna
+  extra-high implementation and Gemini 3.6 Flash max review.
+- **Scope**: Add bounded deterministic Qwen concurrency while enforcing controller-only
+  filesystem/evidence writes and preserving dependency-stage ordering.
+- **Inputs read**: approved design/Task 5 plan; Task 4 provider integration; generation,
+  telemetry, prompt, validation, resume, and frozen-alternate code/tests.
+- **Artifacts produced**: `miner/generation_jobs.py`,
+  `miner/tests/test_generation_jobs.py`, and staged-generation changes/tests in commits
+  `377939b` and `8a5f65c`.
+- **Decisions made**:
+  - Define frozen `CallJob`/`CallOutcome` boundaries; `jobs=1` is truly inline, while
+    Qwen jobs 2-64 use a lazy sliding executor window and yield only in stable sequence.
+  - Workers execute only the in-memory provider call. The controller owns raw storage,
+    attempt JSONL, specifications, deterministic operators, patches, and manifests.
+  - Preserve explicit barriers: all specs and controller writes, then operators, then all
+    semantics and writes, then frozen-source eligibility and alternates.
+  - Reject Claude jobs greater than one clearly; preserve its default serial path. Dry-run
+    remains call-free/write-free for Qwen jobs=4.
+  - Gemini found the original dispatcher bounded pending futures but not completed buffered
+    outcomes. Luna reproduced the defect and changed the invariant to
+    `pending + ready <= max_workers`, with lazy 64-job stress coverage. Re-review was clean.
+  - Retain the separate legacy dry-run planning loop temporarily to preserve its exact text
+    and zero-write behavior; Gemini classed consolidation as non-blocking cleanup.
+- **Conclusions overturned**: the initial claim that limiting pending futures alone made
+  dispatch bounded. A slow early sequence allowed an unbounded completed-result buffer;
+  the combined pending-plus-ready bound is now the tested contract.
+- **Open questions left**: Task 6 dedicated smoke/concurrency probes and summary reporting;
+  live endpoint/server compatibility and measured production concurrency remain untested.
+- **Cost / effort**: no network, Lambda, model, or live calls. Fresh controller verification:
+  66 targeted and 530 full tests passed; jobs=4 dry-run planned 150 calls, executed zero,
+  and left the inference path absent.
+
 ### codex agent 2 - 2026-08-20 (Qwen pipeline Task 4 checkpoint)
 
 - **Model / surface**: `GPT-5 Codex` via Codex desktop, orchestrating GPT-5.6 Luna
@@ -933,6 +967,7 @@ Round 1 ruled on the oracle contract; round 2 revised round 1 on evidence from r
 | `docs/miner/qwen-inference-records.md` | codex agent 2 + GPT-5.6 Luna | Field-level observability contract: nullability, timing provenance, status ownership, denominators, resume semantics, raw storage, and secret policy |
 | `miner/qwen.py` | codex agent 2 + GPT-5.6 Luna | Structured OpenAI-compatible vLLM streaming client with incremental SSE decoding, reasoning separation, bounded retries, and one evidence record per attempt |
 | `miner/generate.py` Qwen routing | codex agent 2 + GPT-5.6 Luna | Additive provider routing with experiment isolation, controller-owned evidence writes, frozen alternate inputs, deterministic identities/seeds, and unchanged legacy Claude behavior |
+| `miner/generation_jobs.py` | codex agent 2 + GPT-5.6 Luna | Bounded lazy inference dispatch with stable sequence output, inline jobs=1, explicit error outcomes, and a hard pending-plus-buffered window |
 
 ---
 
