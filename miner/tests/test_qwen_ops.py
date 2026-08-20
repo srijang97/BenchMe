@@ -26,6 +26,12 @@ SCRIPT_NAMES = (
     "restart_vllm_gh200.sh",
     "collect_evidence_vllm_gh200.sh",
 )
+EVIDENCE_SCRIPT_NAMES = (
+    "build_vllm_gh200.sh",
+    "run_vllm_gh200.sh",
+    "preflight_vllm_gh200.sh",
+    "collect_evidence_vllm_gh200.sh",
+)
 
 
 def _script(name: str) -> str:
@@ -80,6 +86,61 @@ def test_runbook_uses_noninteractive_privileged_script_invocations():
         assert match, line
         expected = f"sudo -n bash /opt/benchme/ops/qwen/{match.group(1)}"
         assert expected in line, line
+
+
+def test_evidence_scripts_require_numeric_sudo_gid_before_mutation():
+    for name in EVIDENCE_SCRIPT_NAMES:
+        source = _script(name)
+        validation = 'if [[ ! "${SUDO_GID:-}" =~ ^[0-9]+$ ]]; then'
+
+        assert validation in source, name
+        validation_at = source.index(validation)
+        assert validation_at < source.index("umask 077"), name
+        assert validation_at < source.index("mkdir -p", validation_at), name
+        assert "sudo -n bash" in source[validation_at : source.index("fi", validation_at) + 2], name
+
+
+def test_evidence_permissions_are_group_scoped_and_logs_stay_private():
+    for name in EVIDENCE_SCRIPT_NAMES:
+        source = _script(name)
+        allowlisted_variables = (
+            ("RUNTIME_FILE", "DISK_FILE")
+            if name == "collect_evidence_vllm_gh200.sh"
+            else ("EVIDENCE_FILE",)
+        )
+
+        for fragment in (
+            'chown root:"$SUDO_GID" "$EVIDENCE_DIR"',
+            'chmod 0750 "$EVIDENCE_DIR"',
+        ):
+            assert fragment in source, (name, fragment)
+
+        for variable in allowlisted_variables:
+            chown = f'chown root:"$SUDO_GID" "${variable}"'
+            chmod = f'chmod 0640 "${variable}"'
+            reserve = f'reserve_file "${variable}"'
+            assert chown in source, (name, chown)
+            assert chmod in source, (name, chmod)
+            assert source.index(reserve) < source.index(chmod), name
+
+    build = _script("build_vllm_gh200.sh")
+    assert 'chmod 0600 "$BUILD_LOG"' in build
+    assert 'chmod 0640 "$BUILD_LOG"' not in build
+
+
+def test_runbook_documents_group_scoped_evidence_retrieval():
+    text = RUNBOOK.read_text(encoding="utf-8")
+
+    for fragment in (
+        "SUDO_GID",
+        "root:<SUDO_GID>",
+        "0750",
+        "0640",
+        "0600",
+        "group-scoped",
+        "Do not copy `.log` files",
+    ):
+        assert fragment in text, fragment
 
 
 def test_build_script_has_exact_pins_checkout_attestation_and_build_recipe():

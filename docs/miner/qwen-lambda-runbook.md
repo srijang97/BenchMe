@@ -74,11 +74,18 @@ Privilege contract: every installed operations script refuses to run unless
 its effective UID is root, before it changes shell or host state. Invoke each
 script over SSH exactly as the documented `sudo -n bash` command;
 `sudo -n` fails closed instead of opening an interactive password prompt. Root
-is required because the scripts create restrictive evidence files under
-`/opt/benchme/qwen-evidence`, clone and own the pinned vLLM source under
-`/opt/benchme`, and create/use the root-owned Hugging Face cache at
-`/opt/benchme/hf-cache`. The SSH tunnel and the read-only endpoint queries
-remain separate, non-script operations and are not sudo commands.
+is required because the scripts clone and own the pinned vLLM source under
+`/opt/benchme`, create/use the root-owned Hugging Face cache at
+`/opt/benchme/hf-cache`, and write evidence under
+`/opt/benchme/qwen-evidence`. The evidence-writing scripts require the numeric
+`SUDO_GID` supplied by `sudo`; they create the directory as `root:<SUDO_GID>`
+with mode `0750`, and each allowlisted `.txt` as `root:<SUDO_GID>` with mode
+`0640`. This is group-scoped read access for the invoking `ubuntu` operator;
+the build `.log` remains `root:root` mode `0600` and is not allowlisted. The
+restart script executes the run script without clearing the sudo environment,
+so the original `SUDO_GID` is inherited. The SSH tunnel and the read-only
+endpoint queries remain separate, non-script operations and are not sudo
+commands.
 
 ## Build the pinned image
 
@@ -222,6 +229,13 @@ digest when available, named-container state, GPU memory, and bounded disk
 measurements. It uses formatted Docker fields only; it never dumps Docker
 environment, command secrets, SSH material, tokens, credential-bearing URLs,
 or public host data.
+
+The evidence directory is `root:<SUDO_GID>` mode `0750`. The allowlisted
+`build-*.txt`, `preflight-*.txt`, `server-*.txt`, `runtime-*.txt`, and
+`disk-*.txt` files are `root:<SUDO_GID>` mode `0640`, allowing the invoking
+operator's primary group to traverse and read them. Build `.log` files remain
+private at `root:root` mode `0600` and are deliberately excluded from the
+allowlist.
 
 Copy only the following allowlisted evidence prefixes into the already-created
 local experiment run directory. Set `$RunDir` to that directory; it must be

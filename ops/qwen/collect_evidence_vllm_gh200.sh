@@ -4,6 +4,10 @@ if (( EUID != 0 )); then
   printf 'ERROR: run as root: sudo -n bash %s\n' "$0" >&2
   exit 1
 fi
+if [[ ! "${SUDO_GID:-}" =~ ^[0-9]+$ ]]; then
+  printf 'ERROR: numeric SUDO_GID required; run via sudo -n bash %s\n' "$0" >&2
+  exit 1
+fi
 umask 077
 
 readonly CONTAINER_NAME="benchme-qwen38"
@@ -40,12 +44,17 @@ record_disk() {
 }
 
 mkdir -p "$EVIDENCE_DIR"
-chmod 700 "$EVIDENCE_DIR"
+chown root:"$SUDO_GID" "$EVIDENCE_DIR"
+chmod 0750 "$EVIDENCE_DIR"
 STAMP="$(date -u '+%Y%m%dT%H%M%SZ')"
 RUNTIME_FILE="$EVIDENCE_DIR/runtime-$STAMP.txt"
 DISK_FILE="$EVIDENCE_DIR/disk-$STAMP.txt"
 reserve_file "$RUNTIME_FILE"
+chown root:"$SUDO_GID" "$RUNTIME_FILE"
+chmod 0640 "$RUNTIME_FILE"
 reserve_file "$DISK_FILE"
+chown root:"$SUDO_GID" "$DISK_FILE"
+chmod 0640 "$DISK_FILE"
 
 STARTED_AT="$(utc_now)"
 STATUS="failed"
