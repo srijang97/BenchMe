@@ -41,6 +41,61 @@ model-independent.
 
 ## Session register
 
+### codex agent 2 - 2026-08-20 (Qwen pilot readiness checkpoint)
+
+- **Checkpoint**: `2026-08-20T14:06:02Z`.
+- **Model / surface**: GPT-5 Codex via Codex desktop; documentation checkpoint.
+- **Scope**: Record the Qwen resume-repair verification, v5 preregistration, production
+  runbook gate, and final independent-review status before the pilot.
+- **Inputs read**: `miner/generate.py`, `miner/tests/test_generate.py`, the v5
+  predictions and runbook commits, Qwen development evidence, and Luna/Gemini/Opus
+  review results. No live endpoint or Lambda call was made.
+- **Artifacts produced**: one newest-first entry here and one append-only checkpoint
+  at the end of `docs/miner/qwen-development-ledger.md`; no push, PR, merge, or commit.
+- **Decisions made**:
+  - Resume repair commit `6b85cadbed46d2258d771ce7a0aa7a6d19ecd933` changes exactly
+    `miner/generate.py` and `miner/tests/test_generate.py`. Qwen resume is
+    persisted-record-wins: persisted logical units are final regardless of status,
+    only missing units are filled, malformed persisted records fail before a run or
+    provider call, operator records require the exact `patch_path`, and recovery of
+    persisted `apparatus`/`error` requires separate authorization.
+  - TDD/verification recorded: Luna RED `15 failed / 2 passed / 51 deselected`;
+    GREEN `18 passed / 51 deselected`; 69 generator tests passed; controller 69
+    passed; controller project suite `miner/tests+screener/tests` was `687 passed / 1
+    skipped` with a short Windows basetemp. The initial long-basetemp failure was a
+    Windows path-length issue; the individual test passed with the short root.
+    Gemini routine review was `APPROVE` with no findings.
+  - v5 preregistration commit `b7fb505f6052919d14ed436aab77983e42d38398` is
+    `docs/miner/2026-08-19-qwen-pilot-predictions.md`, committed whole-file
+    SHA-256 `32377ee3cad3151338c72fe59ca47071d39ecd907c76bfdfba4301e82535560d`,
+    frozen tail 7914 bytes with SHA-256
+    `c5412c14756bbc92ec31c57fbaa8ce91c869be522ca0f1b50e8faab5e286207b`, against
+    code baseline `6b85cad`. It records the nonthinking-only arm, retired thinking
+    arm, and accurate prediction/denominator status.
+  - Production runbook commit `fdb8ab03fa7970bf1afda9463264c5d3deb3c62c` is
+    `docs/miner/qwen-lambda-runbook.md`, 28984 bytes with SHA-256
+    `6d5754f35a03a048a7d7e610d4f3b178b8d6ea60888a91d6b114d6a98a29c1f1`. It records
+    serial `jobs=1` canary/spec-resume/operator/semantic/alternate stages,
+    persisted-record-wins, exact identity audit, filesystem monitoring at no more
+    than once per five minutes with no endpoint polling, the 30-minute no-row
+    threshold, about 28 GPU-hours/`$64` expected worst case, hard 32-hour/`$73`
+    limits, at most 60 minutes interstage idle, and the
+    `2026-08-23T12:56:34Z` deadline.
+  - Opus's initial `REQUEST CHANGES` findings on stale six-call/both-arm wording,
+    the tail-hash boundary, baseline/untracked gate, and calls-row provider mismatch
+    were corrected; final Opus review is `APPROVE` with no remaining blockers.
+  - The dry-run remains exact: 30 capsules, 30 specs, 254 operator, 120 semantic,
+    36 alternate, and 186 provider calls; zero calls/writes and the pilot directory
+    absent.
+  - Explicit current status: no pilot or concurrency call has occurred; Lambda
+    remains warm; the next exact gate is preflight, then one specification canary
+    only. No push, PR, or merge occurred.
+- **Conclusions overturned**: Earlier review concerns listed above are superseded by
+  the final Opus `APPROVE`; no unresolved blocker remains.
+- **Open questions left**: Complete preflight and review the single spec canary before
+  authorizing any resume or later family stage.
+- **Cost / effort**: No live-call cost; Lambda remains warm pending the explicit gate.
+
 ### codex agent 2 - 2026-08-20 (Qwen v4 smoke closure audit)
 
 - **Checkpoint**: 2026-08-20T12:56:34Z.

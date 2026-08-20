@@ -835,3 +835,57 @@ Fable binding verdict: SELECT_NONTHINKING_AND_CLOSE_SMOKE.
 Combined smoke request elapsed time was approximately 1228724 ms, or about 20.48
 minutes, for an approximate GH200 run-time cost of $0.78 at $2.29/hour. No prompt,
 recipe, schema, tokenizer, sampling, seed, model identity, or prediction changed.
+
+## Checkpoint 2026-08-20T14:06:02Z — codex agent 2 pilot readiness closure
+
+This append-only checkpoint records the final pre-pilot documentation and verification
+state. No live Qwen call, Lambda connection, push, PR, merge, or commit was made for
+this checkpoint.
+
+### Resume repair and verification
+
+Commit `6b85cadbed46d2258d771ce7a0aa7a6d19ecd933` changed exactly
+`miner/generate.py` and `miner/tests/test_generate.py`. The Qwen resume contract is
+persisted-record-wins: every persisted logical unit is final regardless of status;
+resume fills only units missing from artifacts; malformed persisted records fail
+before a run or provider call; operator records use the exact `patch_path`; and
+recovery of persisted `apparatus` or `error` requires separate authorization.
+
+Verification was TDD-first: Luna RED was `15 failed / 2 passed / 51 deselected`,
+GREEN was `18 passed / 51 deselected`, 69 generator tests passed, and the controller
+subset passed 69. The controller project suite `miner/tests+screener/tests` passed
+`687 passed / 1 skipped` with a short Windows basetemp. The initial long-basetemp
+failure was Windows path-length; the individual test passed with the short root.
+Gemini routine review was `APPROVE` with no findings.
+
+### Frozen preregistration and runbook
+
+The v5 preregistration is commit `b7fb505f6052919d14ed436aab77983e42d38398`, file
+`docs/miner/2026-08-19-qwen-pilot-predictions.md`, committed whole-file SHA-256
+`32377ee3cad3151338c72fe59ca47071d39ecd907c76bfdfba4301e82535560d`; its frozen
+tail is 7914 bytes with SHA-256
+`c5412c14756bbc92ec31c57fbaa8ce91c869be522ca0f1b50e8faab5e286207b`. It is based
+on code baseline `6b85cad`, selects nonthinking only, retires thinking, and records
+the predictions and denominators accurately.
+
+The production runbook is commit `fdb8ab03fa7970bf1afda9463264c5d3deb3c62c`, file
+`docs/miner/qwen-lambda-runbook.md`, 28984 bytes with SHA-256
+`6d5754f35a03a048a7d7e610d4f3b178b8d6ea60888a91d6b114d6a98a29c1f1`. Its gate is
+serial `jobs=1` canary/spec-resume/operator/semantic/alternate; it defines
+persisted-record-wins, exact identity auditing, filesystem monitoring no more often
+than every five minutes without endpoint polling, intervention after 30 minutes
+without a new row, about 28 GPU-hours/`$64` expected worst case, hard 32-hour/`$73`
+limits, at most 60 minutes interstage idle, and the deadline
+`2026-08-23T12:56:34Z`.
+
+Opus's initial `REQUEST CHANGES` findings on stale six-call/both-arm wording,
+tail-hash boundary, baseline/untracked gate, and calls-row provider mismatch were
+corrected. Final Opus review is `APPROVE` with no remaining blockers.
+
+### Current gate status
+
+The dry-run remains exact: 30 capsules, 30 specs, 254 operator, 120 semantic, 36
+alternate, and 186 provider calls, with zero calls/writes and the pilot directory
+absent. No pilot or concurrency call has occurred. Lambda remains warm. The next
+exact gate is preflight, followed by one specification canary only; no later family
+stage is authorized yet.
