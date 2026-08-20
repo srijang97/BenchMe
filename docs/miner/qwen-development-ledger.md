@@ -643,3 +643,103 @@ Next gate: run the v3 nonthinking exact three-family longest smoke; only if it i
 run the v3 thinking exact three-family longest smoke. Any v3 failure, nonzero exit,
 non-stop result, schema issue, OOM, or evidence issue halts the sequence and returns
 to Fable before any third ID scheme. No pilot or concurrency run is authorized.
+
+## Checkpoint 2026-08-20T12:17:56Z — v3 halted; v4 pre-call audit
+
+The v3 nonthinking smoke ID qwen38-longest-nonthinking-v3 was consumed by one
+three-family longest run with run_id=9fc4fa66-35b6-4262-b9ae-774b19bf8310.
+The v3 thinking ID qwen38-longest-thinking-v3 never started and is retired unused.
+All v3 outputs remain smoke-only and are excluded from quality and pilot denominators.
+
+### Persisted v3 evidence
+
+| artifact | exact path | bytes | SHA-256 |
+|---|---|---:|---|
+| calls | miner/out/inference/qwen38-longest-nonthinking-v3/runs/9fc4fa66-35b6-4262-b9ae-774b19bf8310/calls.jsonl | 275377 | 878ea1fc3e8fcc551fbdcdce27aec2033d996e004ec3002f2bbd834805a63f43 |
+| run metadata | miner/out/inference/qwen38-longest-nonthinking-v3/runs/9fc4fa66-35b6-4262-b9ae-774b19bf8310/run.json | 384 | 381554f0712181af25bdcb7685e58ce7957e76ca5be8c9acab1d0a984a424c7c |
+| probe | miner/out/inference/qwen38-longest-nonthinking-v3/probes/concurrency-9fc4fa66-35b6-4262-b9ae-774b19bf8310/probe.json | 12831 | f2da0b23682fd1d431986d61e727f7ed498496320dea2d2a4c191d54198c8da2 |
+| selected panel | miner/out/inference/qwen38-longest-nonthinking-v3/probes/concurrency-9fc4fa66-35b6-4262-b9ae-774b19bf8310/selected.json | 1220 | 433c22599f70142e9a1e0b29c0f10caea50cb6f1ffbe218c8e44c06bfa6804a4 |
+
+The three persisted raw files are intentionally not quoted. Their smoke-only
+evidence is:
+
+| family | bytes | SHA-256 |
+|---|---:|---|
+| spec | 622 | a9874692d55fcbd0984e82657522b6be3d47f66de78e11752d82218e8977c16f |
+| semantic | 126304 | edcc247850b7ec4e044dcb7fe89f836248997848340a963309acf0174bf3a7fb |
+| alternate | 135159 | 37886146983b10d32ade6ff98b2b3cdbbb937e702cde3c80a0a08cefac516fac |
+
+### Exact v3 row facts
+
+| family | timestamp | request ID | HTTP request ID | prompt SHA-256 | prompt tokens | completion tokens | total tokens | elapsed ms | client TTFT ms | queue ms | decode ms | mean ITL ms | tokens per second |
+|---|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| spec | 2026-08-20T12:20:51.782857+01:00 | 30b9ed97-d5f9-46f1-a1e1-a14a0d6a709b | fa112a20-ed0c-4233-906e-f07801cf2085 | c980a4f72a07fa926777dddb4cf5d543ae7cba96e80e1af119ad6049599f540c | 38904 | 125 | 39029 | 6985.2586 | 5320.3231 | 25.4046 | 2248.8492 | 18.1359 | 20.5599 |
+| semantic | 2026-08-20T12:20:58.771082+01:00 | 6dd1ad8c-f1cc-4669-aa2e-273cad2bfc3e | 3e86bee6-c329-4474-9fd1-6198d5c24de7 | 688914bc2508c8a5e937f13e91129c4334a7c18e027eb36246c2c597ff978a1d | 39112 | 36489 | 75601 | 677653.9712 | 4772.2720 | 2.9094 | 673513.0344 | 18.4585 | 53.8813 |
+| alternate | 2026-08-20T12:32:16.434063+01:00 | fde85dfe-9141-48a0-abdb-5fd32537a6a2 | 32b988f6-d129-416d-bb97-54c7accdfc99 | 5a39856b4d8148532c67a1905d342204d7d4240c895115968e841b52d7cce83c | 28956 | 29617 | 58573 | 542387.5952 | 3786.9276 | 1.4446 | 539134.3678 | 18.2042 | 54.6567 |
+
+All three rows have attempt=1, retry_count=0, http_status=200, outcome=completed,
+finish_reason=stop, validation_ok=true, inference_reason=null,
+reasoning_content=null, reasoning_tokens=null, and persisted failure="unknown".
+The controller exited 0 with stop=null, and all outcomes were completed with
+failure="unknown". Exactly three calls were made in the order spec -> semantic ->
+alternate.
+
+The run metadata correctly records the loopback base URL
+http://127.0.0.1:18000/v1 and derived endpoint
+http://127.0.0.1:18000/v1/chat/completions. No external host or IP is recorded here.
+
+### Binding halt and defects
+
+Defect 1 is a provider-success observability defect: provider success had
+failure=null, but qwen_probe mechanically rewrote it to the string unknown in
+persisted rows and the summary, contradicting the records contract. The mechanical
+interpretation is null, meaning no failure, but no retroactive edit is authorized.
+Fable ruled HALT_AND_PREREGISTER_V4. The v3 outputs are quality-excluded smoke
+evidence, not apparatus or invalid model verdicts.
+
+Defect 2 is a probe-label defect: run.json falsely records probe=concurrency, and
+the probe directory is concurrency-9fc4fa66-35b6-4262-b9ae-774b19bf8310 for a
+longest run. The immutable record is recoverable from probe.json fields
+selected_families and selected_payload_sha256, together with the calls shapes.
+No retroactive edit is authorized.
+
+The semantic call produced 36489 output tokens at about 53.9 tokens per second over
+about 677.7 seconds, or about 11.3 minutes. The alternate call produced 29617 output
+tokens at about 54.7 tokens per second over about 542.4 seconds, or about 9.0 minutes.
+Both were valid stop and schema outputs, not output_limit results. Total request
+elapsed time was approximately 1227027 ms, or about 20.45 minutes, for an approximate
+GH200 run-time cost of $0.78 at $2.29/hour. Thinking xhigh may exceed the frozen
+900-second timeout; this is a measured risk and does not authorize adapting the timeout
+or max_tokens.
+
+### Repairs, reviews, and v4 mapping
+
+The reviewed repairs and preregistration are:
+
+- f6b9da23c5bfb2b4890c7ca11cd8894f5e39a0d7: failure-null repair. TDD RED was
+  3 failed / 1 passed / 33 deselected; GREEN was 4 passed / 33 deselected;
+  owned was 37 passed; full was 667 passed / 1 skipped / 1 deliberate deselection;
+  controller was 4 passed / 33 deselected; Gemini approved.
+- 35025142d022fc5ed507581ec2a2e676aa7e633f: truthful probe label and directory.
+  TDD RED was 3 failed / 1 passed / 35 deselected; GREEN was
+  4 passed / 35 deselected; owned was 39 passed; full was
+  669 passed / 1 skipped / 1 deliberate deselection; controller was
+  4 passed / 35 deselected; Gemini approved and Opus authorized.
+- 7e321eef370d61176078108d8937cbbaefc299d7: v4 preregistration. The predictions
+  segment remains 7914 bytes with SHA-256
+  c5412c14756bbc92ec31c57fbaa8ce91c869be522ca0f1b50e8faab5e286207b; Opus approved.
+
+The v3-to-v4 mapping is:
+
+- qwen38-longest-nonthinking-v3 (consumed three rows) ->
+  qwen38-longest-nonthinking-v4
+- qwen38-longest-thinking-v3 (never started; retired unused) ->
+  qwen38-longest-thinking-v4
+
+Both v4 directories were absent at this checkpoint, and no v4 call has occurred. No
+recipes, prompts, eligibility, token budget, tokenizer artifact, schema, sampling,
+seed, model identity, or prediction changed.
+
+Next exact gate: run v4 nonthinking with exactly three calls; only if it is clean run
+v4 thinking with exactly three calls. Any non-clean result, timeout, or evidence issue
+returns to Fable before v5. No pilot or concurrency run is authorized.

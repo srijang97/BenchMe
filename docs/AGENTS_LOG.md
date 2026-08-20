@@ -41,6 +41,56 @@ model-independent.
 
 ## Session register
 
+### codex agent 2 - 2026-08-20 (Qwen v3 halt and v4 pre-call audit)
+
+- **Checkpoint**: 2026-08-20T12:17:56Z.
+- **Model / surface**: GPT-5 Codex via Codex desktop; documentation-only audit.
+- **Scope**: Append the mandatory v3 halt evidence and v4 pre-call boundary without
+  changing prior ledger observations, the artifact index, or runtime data.
+- **Inputs read**: the current docs/miner/qwen-development-ledger.md and
+  docs/AGENTS_LOG.md; founder-supplied v3 smoke evidence; and the supplied repair,
+  review, and v4 preregistration facts.
+- **Artifacts produced**: one append-only checkpoint in
+  docs/miner/qwen-development-ledger.md and this newest-first entry; no commit.
+- **Decisions made**:
+  - qwen38-longest-nonthinking-v3 consumed three smoke rows under
+    run_id=9fc4fa66-35b6-4262-b9ae-774b19bf8310; its exact calls path is
+    miner/out/inference/qwen38-longest-nonthinking-v3/runs/9fc4fa66-35b6-4262-b9ae-774b19bf8310/calls.jsonl,
+    275377 bytes, SHA-256
+    878ea1fc3e8fcc551fbdcdce27aec2033d996e004ec3002f2bbd834805a63f43.
+  - The corresponding run.json is 384 bytes with SHA-256
+    381554f0712181af25bdcb7685e58ce7957e76ca5be8c9acab1d0a984a424c7c;
+    probe.json is 12831 bytes with SHA-256
+    f2da0b23682fd1d431986d61e727f7ed498496320dea2d2a4c191d54198c8da2; and
+    selected.json is 1220 bytes with SHA-256
+    433c22599f70142e9a1e0b29c0f10caea50cb6f1ffbe218c8e44c06bfa6804a4.
+  - The raw smoke files are recorded by family only as spec 622 bytes with SHA-256
+    a9874692d55fcbd0984e82657522b6be3d47f66de78e11752d82218e8977c16f, semantic
+    126304 bytes with SHA-256
+    edcc247850b7ec4e044dcb7fe89f836248997848340a963309acf0174bf3a7fb, and
+    alternate 135159 bytes with SHA-256
+    37886146983b10d32ade6ff98b2b3cdbbb937e702cde3c80a0a08cefac516fac; their
+    contents are not quoted.
+  - Thinking-v3 never started and is retired unused. Fable binding verdict is
+    HALT_AND_PREREGISTER_V4; all v3 outputs are smoke-only and quality-excluded.
+  - The provider-success failure=null value was mechanically rewritten to the
+    string unknown, and the longest run was mislabeled as concurrency in immutable
+    metadata. Both defects remain unrepaired in historical output; the evidence is
+    not reclassified as a model verdict.
+- **Conclusions overturned**: none; v3 remains a halted smoke-only record.
+- **Repair / review evidence**: f6b9da23c5bfb2b4890c7ca11cd8894f5e39a0d7
+  failure-null repair, Gemini approved; 35025142d022fc5ed507581ec2a2e676aa7e633f
+  truthful probe label and directory, Gemini approved and Opus authorized; and
+  7e321eef370d61176078108d8937cbbaefc299d7 v4 preregistration, Opus approved.
+  The recorded RED/GREEN/owned/full/controller counts are in the ledger checkpoint.
+- **Open questions left**: both v4 directories were absent and no v4 call occurred at
+  the checkpoint. Next gate is exactly three v4 nonthinking calls, followed by exactly
+  three v4 thinking calls only if clean. Any non-clean result, timeout, or evidence
+  issue returns to Fable before v5. No pilot or concurrency is authorized.
+- **Cost / effort**: measured request elapsed time was approximately 1227027 ms, with
+  approximate GH200 run-time cost $0.78 at $2.29/hour; no network, runtime, or raw
+  contents were accessed by this documentation audit.
+
 ### codex agent 2 - 2026-08-20 (Qwen v3 live-smoke checkpoint)
 
 - **Checkpoint**: `2026-08-20T11:05:35Z`.
