@@ -1417,6 +1417,7 @@ def _run_qwen_generation(
             "sha": context.sha,
             "family": "semantic",
             "provenance": f"semantic:{angle}",
+            "sample_index": semantic_index,
             "patch_path": None,
             "patch_sha256": None,
             "model": None,

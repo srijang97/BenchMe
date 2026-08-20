@@ -41,6 +41,29 @@ model-independent.
 
 ## Session register
 
+### codex agent 2 - 2026-08-20 (Task 2 independent-review fix)
+
+- **Scope**: Address the one Important review finding on the Task 2 Qwen
+  streaming persistence change: semantic `not_minable:no_python_code_paths`
+  rows lacked `sample_index`, causing resume validation to reject them.
+- **Finding verified**: the new no-code-path resume test was RED with
+  `ValueError: malformed manifest identity` before the production change.
+- **Fix**: added `"sample_index": semantic_index` to the controller-persisted
+  no-code-path semantic manifest row and added
+  `test_qwen_no_code_paths_resume_skips_persisted_semantic_rows`. Resume now
+  skips all saved semantic logical rows without provider calls or manifest
+  duplication.
+- **Evidence**: focused review-fix test `1 passed in 0.25s`; all five focused
+  Task 2 tests `5 passed in 0.97s`; full generator suite `75 passed in 5.64s`;
+  generator/report regressions `103 passed in 5.99s`; dispatch/storage
+  regressions `59 passed in 0.95s`; `git diff --check` exited 0.
+- **Correction**: this entry supersedes the prior Task 2 entry's statement
+  that no concerns remained; the omitted sample index was a real resume defect.
+  The review-fix self-review found no remaining concerns. No live call, Lambda
+  contact, historical mutation, pilot, push, PR, merge, or Task 3 work occurred.
+- **Commit**: separate fix commit pending; exact SHA will be recorded in the
+  existing ignored Task 2 report.
+
 ### codex agent 2 - 2026-08-20 (Task 2 Qwen per-outcome persistence)
 
 - **Checkpoint**: Task 2 implementation at the approved BASE `e52a5d2`; branch

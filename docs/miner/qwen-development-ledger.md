@@ -1175,3 +1175,25 @@ call, Lambda contact, historical-artifact mutation, pilot, push, PR, or merge
 occurred. The exact commit SHA and full RED/GREEN transcript are in the
 ignored Task 2 report at
 `.superpowers/sdd/2026-08-20-qwen-thinking-optimization/task-2-report.md`.
+
+## Checkpoint 2026-08-20T21:36:23+01:00 — Task 2 independent-review fix
+
+The independent Task 2 review found one Important resume defect: semantic
+`not_minable:no_python_code_paths` manifest rows omitted `sample_index`, even
+though `_qwen_persisted_logical_records` requires a positive sample index for
+semantic and alternate rows. The prior Task 2 checkpoint's no-concerns claim is
+superseded by this correction.
+
+TDD evidence: the new deterministic no-code-path resume test was RED with
+`ValueError: malformed manifest identity` before the production change. The
+minimal fix adds `sample_index: semantic_index` to that row. GREEN was `1 passed
+in 0.25s`; the new test plus the four original Task 2 tests passed `5 passed in
+0.97s`; the full generator suite passed `75 passed in 5.64s`; generator/report
+regressions passed `103 passed in 5.99s`; dispatch/storage regressions passed
+`59 passed in 0.95s`; `git diff --check` exited 0.
+
+The resume test confirms all four saved no-code-path logical rows are skipped,
+the fake Qwen client receives zero calls, and the manifest remains
+byte-identical. No live call, Lambda contact, historical mutation, pilot, push,
+PR, merge, or Task 3 work occurred. A separate fix commit and exact SHA will be
+recorded in the existing ignored Task 2 report.

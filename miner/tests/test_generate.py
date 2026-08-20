@@ -970,6 +970,49 @@ def test_qwen_persists_each_yielded_outcome_before_stage_interruption(tmp_path, 
     assert len(call_rows) == 2
 
 
+def test_qwen_no_code_paths_resume_skips_persisted_semantic_rows(tmp_path, monkeypatch):
+    caps_file, sha = _prepare_qwen_capsule(tmp_path, monkeypatch)
+    monkeypatch.setattr(generate.qwen, "QwenClient", _FakeQwenClient)
+    monkeypatch.setattr(
+        generate.record,
+        "read_all",
+        lambda kind: {sha: {"sha": sha, "files": ["tests/test_only.py"]}},
+    )
+    _FakeQwenClient.calls = []
+
+    kwargs = {
+        "pilot": False,
+        "family": "semantic",
+        "limit": 1,
+        "capsules_path": str(caps_file),
+        "provider": "qwen",
+        "recipe": str(_qwen_recipe_path()),
+        "experiment_id": "qwen-no-code-resume",
+    }
+    generate.run_generation(**kwargs)
+
+    manifest = (
+        tmp_path
+        / "inference"
+        / "qwen-no-code-resume"
+        / "patches"
+        / "manifest.jsonl"
+    )
+    before = manifest.read_bytes()
+    rows = [json.loads(line) for line in before.splitlines()]
+    assert len(rows) == len(prompts.ANGLES)
+    assert {row["validation_reason"] for row in rows} == {
+        "not_minable:no_python_code_paths"
+    }
+
+    _FakeQwenClient.calls = []
+    generate.run_generation(resume=True, **kwargs)
+
+    assert _FakeQwenClient.calls == []
+    assert manifest.read_bytes() == before
+    assert {row["sample_index"] for row in rows} == set(range(1, len(prompts.ANGLES) + 1))
+
+
 def _run_claude_no_change(tmp_path, monkeypatch, *, family, experiment_id):
     caps_file, sha = _prepare_qwen_capsule(tmp_path, monkeypatch)
     _monkeypatch_out(tmp_path, monkeypatch)
