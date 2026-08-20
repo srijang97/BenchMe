@@ -1101,3 +1101,32 @@ tests pass `687 passed, 1 skipped`; the ignored local Pydantic fixture is linked
 the existing checkout and is not modified. No implementation, live model call,
 server restart, push, PR, merge, or production-readiness claim occurred. The next
 gate is founder review of the committed specification.
+
+## Checkpoint 2026-08-20T19:46:56Z — codex agent 2 Qwen thinking implementation plan
+
+The founder approved the written specification at commit `2329d87`. The resulting
+implementation plan is
+`docs/superpowers/plans/2026-08-20-qwen-thinking-optimization.md` and contains eight
+dependency-ordered tasks: provider-neutral `no_change`, per-yield Qwen persistence,
+versioned recipes/prompt hashes, exact reasoning/content telemetry, corrected vLLM
+ops, recipe-set tokenizer evidence, bounded diagnostics/paired smoke, and the final
+reviewed live operator gate.
+
+GPT-5.6 Luna xhigh completed a read-only implementation map. The controller accepted
+four concrete corrections from that audit: the `no_change` repair covers legacy
+Claude generator and `genreport` sites as well as Qwen; new Qwen provenance/token
+fields propagate through `generate.py`; calibration quality checks reuse frozen
+contexts and existing splice/syntax/drift functions in memory without production
+artifact writes; and the historical exact-three-subcommand parser test is amended by
+the new runner task. The sidecar made no edit, test run, endpoint call, or server
+action.
+
+Plan self-review maps every design requirement to a task, finds no placeholders,
+and confirms cross-task helper/type names. Historical recipes, tokenizer evidence,
+manifests, and retired IDs remain immutable. The tripwire, 12-call diagnostic, and
+paired 9+9 smoke remain `jobs=1` with no `thinking_token_budget`; no live call occurs
+until Tasks 1-7 and whole-branch review pass.
+
+No implementation, Lambda mutation, endpoint call, push, PR, merge, pilot, or
+concurrency run occurred. The next action is to commit the plan, initialize its
+Subagent-Driven Development ledger, and dispatch Task 1 to GPT-5.6 Luna xhigh.

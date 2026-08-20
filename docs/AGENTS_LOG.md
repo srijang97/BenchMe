@@ -41,6 +41,31 @@ model-independent.
 
 ## Session register
 
+### codex agent 2 - 2026-08-20 (Qwen thinking implementation plan)
+
+- **Checkpoint**: `2026-08-20T19:46:56Z`; branch
+  `codex/qwen-thinking-optimization`, input specification commit `2329d87`.
+- **Scope**: Convert the founder-approved Qwen thinking optimization design into
+  eight dependency-ordered, tests-first tasks and prepare Subagent-Driven
+  Development. No implementation or live model/server action occurred.
+- **Plan structure**: provider-neutral `no_change`; per-yield persistence; v2
+  recipes and prompt-stack provenance; exact reasoning/content telemetry; corrected
+  vLLM launch; multi-recipe tokenizer evidence; bounded 12-call diagnostic and
+  paired 9+9 smoke; final review plus controller-operated live gate.
+- **Independent mapping**: GPT-5.6 Luna xhigh performed a read-only file/function
+  audit. Its findings added legacy Claude generation/reporting sites, Qwen result
+  propagation fields, in-memory smoke quality evaluation, and the existing parser
+  contract test to the plan. No sidecar edits or calls were accepted.
+- **Self-review**: all specification requirements map to a task; placeholder scan is
+  clean; public helper signatures and cross-task names are consistent; historical
+  recipes/artifacts remain immutable. Live work is explicitly gated behind all code
+  reviews and full-suite verification.
+- **Artifact**:
+  `docs/superpowers/plans/2026-08-20-qwen-thinking-optimization.md`.
+- **Next action**: commit this plan, initialize its SDD ledger, and dispatch Task 1
+  to GPT-5.6 Luna xhigh. No push, PR, merge, Lambda restart, endpoint call, or
+  experiment is part of this checkpoint.
+
 ### codex agent 2 - 2026-08-20 (Qwen thinking optimization design)
 
 - **Checkpoint**: `2026-08-20T19:31:11Z`; branch
