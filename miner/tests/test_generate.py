@@ -20,6 +20,7 @@ import prompts
 import llm
 import pytest
 import validate_response
+import qwen_report
 def test_alternate_builder_never_given_reference_diff():
     """Prove that build_alternate_prompt does NOT accept a reference diff parameter."""
     sig = inspect.signature(prompts.build_alternate_prompt)
@@ -1017,7 +1018,7 @@ def test_frozen_alternate_source_is_read_only_and_pairs_prompt_hashes(tmp_path, 
     assert frozen.read_bytes() == original
 
 
-def test_qwen_resume_skips_only_clean_same_experiment_records_and_gets_new_run(tmp_path, monkeypatch):
+def test_qwen_resume_skips_persisted_same_experiment_records_and_gets_new_run(tmp_path, monkeypatch):
     caps_file, _sha = _prepare_qwen_capsule(tmp_path, monkeypatch)
     monkeypatch.setattr(generate.qwen, "QwenClient", _FakeQwenClient)
 
@@ -1052,7 +1053,7 @@ def test_qwen_resume_skips_only_clean_same_experiment_records_and_gets_new_run(t
     "failure_kind, failure_reason",
     [("error", "connection_reset"), ("apparatus", "output_limit"), ("invalid", "unparseable")],
 )
-def test_qwen_resume_does_not_treat_error_apparatus_or_invalid_as_done(
+def test_qwen_resume_treats_error_apparatus_or_invalid_as_done(
     tmp_path, monkeypatch, failure_kind, failure_reason
 ):
     caps_file, _sha = _prepare_qwen_capsule(tmp_path, monkeypatch)
@@ -1075,18 +1076,12 @@ def test_qwen_resume_does_not_treat_error_apparatus_or_invalid_as_done(
     generate.run_generation(resume=True, **kwargs)
 
     assert first_run_calls == 4
-    assert len(_FailingQwenClient.calls) == 8
-    calls_path = next(
-        (tmp_path / "inference" / "qwen-failure-resume" / "runs").glob("*/calls.jsonl")
-    )
-    attempts = [json.loads(line) for line in calls_path.read_text(encoding="utf-8").splitlines()]
-    assert attempts
-    assert attempts[-1]["downstream_manifest_path"] is None
-    assert attempts[-1]["downstream_manifest_key"] is None
+    assert len(_FailingQwenClient.calls) == 4
     manifest = tmp_path / "inference" / "qwen-failure-resume" / "patches" / "manifest.jsonl"
     manifest_rows = [json.loads(line) for line in manifest.read_text(encoding="utf-8").splitlines()]
-    assert manifest_rows[-1]["failure"] == failure_kind
-    assert manifest_rows[-1]["inference_reason"] == failure_reason
+    assert len(manifest_rows) == 4
+    assert {row["failure"] for row in manifest_rows} == {failure_kind}
+    assert {row["inference_reason"] for row in manifest_rows} == {failure_reason}
 
 
 def test_missing_or_unclear_frozen_alternate_is_visibly_excluded(tmp_path, monkeypatch, capsys):
@@ -1125,7 +1120,7 @@ def test_missing_or_unclear_frozen_alternate_is_visibly_excluded(tmp_path, monke
     assert "Excluded" in capsys.readouterr().out
 
 
-def test_qwen_resume_uses_latest_logical_record_not_any_historical_success(tmp_path):
+def test_qwen_resume_counts_any_persisted_logical_record_not_only_latest_success(tmp_path):
     run = mock.Mock(experiment_id="qwen-latest")
     specs_root = tmp_path / "specs"
     specs_root.mkdir()
@@ -1152,7 +1147,464 @@ def test_qwen_resume_uses_latest_logical_record_not_any_historical_success(tmp_p
     ]
     manifest.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
 
-    assert generate._qwen_clean_logical_records(run, specs_root, manifest) == set()
+    assert generate._qwen_clean_logical_records(run, specs_root, manifest) == {
+        ("a" * 40, "semantic", 1)
+    }
+
+
+def _qwen_manifest_row(sha, experiment_id, family, *, sample_index=None, status=None, patch_path=None):
+    row = {
+        "sha": sha,
+        "family": family,
+        "provider": "qwen",
+        "experiment_id": experiment_id,
+        "validation_reason": status,
+        "patch_path": patch_path,
+    }
+    if sample_index is not None:
+        row["sample_index"] = sample_index
+    return row
+
+
+def _write_qwen_manifest(path, rows):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("".join(json.dumps(row, sort_keys=True) + "\n" for row in rows), encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    "family, statuses",
+    [
+        ("spec", ["unclear"]),
+        ("semantic", ["invalid", "splice_error", "not_minable", "apparatus"]),
+        ("alternate", ["apparatus", "invalid"]),
+    ],
+)
+def test_qwen_resume_presence_skips_every_persisted_status_and_preserves_artifacts(
+    tmp_path, monkeypatch, family, statuses
+):
+    caps_file, sha = _prepare_qwen_capsule(tmp_path, monkeypatch)
+    monkeypatch.setattr(generate.qwen, "QwenClient", _FakeQwenClient)
+    experiment_id = "qwen-presence-" + family
+    root = tmp_path / "inference" / experiment_id
+    specs_root = root / "specs"
+    manifest = root / "patches" / "manifest.jsonl"
+
+    if family == "spec":
+        specs_root.mkdir(parents=True)
+        spec_file = specs_root / f"{sha[:12]}.json"
+        spec_file.write_text(
+            json.dumps(
+                {
+                    "sha": sha,
+                    "provider": "qwen",
+                    "experiment_id": experiment_id,
+                    "spec": "ambiguous",
+                    "unclear": True,
+                    "failure": None,
+                },
+                sort_keys=True,
+            ),
+            encoding="utf-8",
+        )
+        before = spec_file.read_bytes()
+    else:
+        if family == "alternate":
+            frozen = tmp_path / "frozen.json"
+            _write_frozen_specs(frozen, [sha])
+        rows = [
+            _qwen_manifest_row(
+                sha,
+                experiment_id,
+                family,
+                sample_index=index,
+                status=status,
+                patch_path=None,
+            )
+            for index, status in enumerate(statuses, 1)
+        ]
+        _write_qwen_manifest(manifest, rows)
+        before = manifest.read_bytes()
+
+    kwargs = {
+        "pilot": False,
+        "family": family,
+        "limit": 1,
+        "capsules_path": str(caps_file),
+        "provider": "qwen",
+        "recipe": str(_qwen_recipe_path()),
+        "experiment_id": experiment_id,
+        "resume": True,
+    }
+    if family == "alternate":
+        kwargs["alternate_specs"] = str(frozen)
+
+    _FakeQwenClient.calls = []
+    generate.run_generation(**kwargs)
+
+    assert _FakeQwenClient.calls == []
+    if family == "spec":
+        assert spec_file.read_bytes() == before
+    else:
+        assert manifest.read_bytes() == before
+
+
+def test_qwen_resume_partial_semantic_panel_calls_only_missing_samples(tmp_path, monkeypatch):
+    caps_file, sha = _prepare_qwen_capsule(tmp_path, monkeypatch)
+    monkeypatch.setattr(generate.qwen, "QwenClient", _FakeQwenClient)
+    experiment_id = "qwen-partial-semantic"
+    manifest = tmp_path / "inference" / experiment_id / "patches" / "manifest.jsonl"
+    _write_qwen_manifest(
+        manifest,
+        [
+            _qwen_manifest_row(sha, experiment_id, "semantic", sample_index=1, status="invalid"),
+            _qwen_manifest_row(sha, experiment_id, "semantic", sample_index=3, status="splice_error"),
+        ],
+    )
+
+    _FakeQwenClient.calls = []
+    generate.run_generation(
+        pilot=False,
+        family="semantic",
+        limit=1,
+        capsules_path=str(caps_file),
+        provider="qwen",
+        recipe=str(_qwen_recipe_path()),
+        experiment_id=experiment_id,
+        resume=True,
+    )
+
+    assert len(_FakeQwenClient.calls) == 2
+    assert {
+        prompts.ANGLES.index(call["angle"]) + 1 for call in _FakeQwenClient.calls
+    } == {2, 4}
+    rows = [json.loads(line) for line in manifest.read_text(encoding="utf-8").splitlines()]
+    assert len(rows) == 4
+    assert {row["sample_index"] for row in rows} == {1, 2, 3, 4}
+
+
+def test_qwen_resume_partial_alternate_panel_calls_only_missing_sample(tmp_path, monkeypatch):
+    caps_file, sha = _prepare_qwen_capsule(tmp_path, monkeypatch)
+    monkeypatch.setattr(generate.qwen, "QwenClient", _FakeQwenClient)
+    frozen = tmp_path / "frozen.json"
+    _write_frozen_specs(frozen, [sha])
+    experiment_id = "qwen-partial-alternate"
+    manifest = tmp_path / "inference" / experiment_id / "patches" / "manifest.jsonl"
+    _write_qwen_manifest(
+        manifest,
+        [_qwen_manifest_row(sha, experiment_id, "alternate", sample_index=1, status="apparatus")],
+    )
+
+    _FakeQwenClient.calls = []
+    generate.run_generation(
+        pilot=False,
+        family="alternate",
+        limit=1,
+        capsules_path=str(caps_file),
+        provider="qwen",
+        recipe=str(_qwen_recipe_path()),
+        experiment_id=experiment_id,
+        alternate_specs=str(frozen),
+        resume=True,
+    )
+
+    assert len(_FakeQwenClient.calls) == 1
+    assert _FakeQwenClient.calls[0]["angle"] == "alternate:2"
+    rows = [json.loads(line) for line in manifest.read_text(encoding="utf-8").splitlines()]
+    assert len(rows) == 2
+    assert {row["sample_index"] for row in rows} == {1, 2}
+
+
+def test_qwen_resume_operator_is_idempotent_and_preserves_patch_bytes(tmp_path, monkeypatch):
+    caps_file, sha = _prepare_qwen_capsule(tmp_path, monkeypatch)
+    monkeypatch.setattr(generate.qwen, "QwenClient", _FakeQwenClient)
+    kwargs = {
+        "pilot": False,
+        "family": "operator",
+        "limit": 1,
+        "capsules_path": str(caps_file),
+        "provider": "qwen",
+        "recipe": str(_qwen_recipe_path()),
+        "experiment_id": "qwen-operator-idempotent",
+    }
+    generate.run_generation(**kwargs)
+    root = tmp_path / "inference" / kwargs["experiment_id"]
+    manifest = root / "patches" / "manifest.jsonl"
+    before_manifest = manifest.read_bytes()
+    before_patches = {
+        path.name: path.read_bytes() for path in (root / "patches" / sha[:12]).glob("operator-*.patch")
+    }
+
+    generate.run_generation(resume=True, **kwargs)
+
+    assert len(manifest.read_bytes().splitlines()) == 6
+    assert manifest.read_bytes() == before_manifest
+    assert {
+        path.name: path.read_bytes() for path in (root / "patches" / sha[:12]).glob("operator-*.patch")
+    } == before_patches
+
+
+def test_qwen_resume_operator_partial_manifest_appends_only_missing_patch_paths(tmp_path, monkeypatch):
+    caps_file, sha = _prepare_qwen_capsule(tmp_path, monkeypatch)
+    monkeypatch.setattr(generate.qwen, "QwenClient", _FakeQwenClient)
+    kwargs = {
+        "pilot": False,
+        "family": "operator",
+        "limit": 1,
+        "capsules_path": str(caps_file),
+        "provider": "qwen",
+        "recipe": str(_qwen_recipe_path()),
+        "experiment_id": "qwen-operator-partial",
+    }
+    generate.run_generation(**kwargs)
+    root = tmp_path / "inference" / kwargs["experiment_id"]
+    manifest = root / "patches" / "manifest.jsonl"
+    original_rows = [json.loads(line) for line in manifest.read_text(encoding="utf-8").splitlines()]
+    manifest.write_text(json.dumps(original_rows[0], sort_keys=True) + "\n", encoding="utf-8")
+
+    generate.run_generation(resume=True, **kwargs)
+
+    rows = [json.loads(line) for line in manifest.read_text(encoding="utf-8").splitlines()]
+    assert len(rows) == 6
+    assert [row["patch_path"] for row in rows[1:]] == [
+        row["patch_path"] for row in original_rows[1:]
+    ]
+
+
+@pytest.mark.parametrize("kind", ["manifest", "spec"])
+def test_qwen_resume_corrupt_persisted_json_aborts_before_provider_call(tmp_path, monkeypatch, kind):
+    caps_file, sha = _prepare_qwen_capsule(tmp_path, monkeypatch)
+    monkeypatch.setattr(generate.qwen, "QwenClient", _FakeQwenClient)
+    experiment_id = "qwen-corrupt-" + kind
+    root = tmp_path / "inference" / experiment_id
+    if kind == "manifest":
+        manifest = root / "patches" / "manifest.jsonl"
+        manifest.parent.mkdir(parents=True)
+        manifest.write_text("{not-json\n", encoding="utf-8")
+        family = "semantic"
+    else:
+        specs = root / "specs"
+        specs.mkdir(parents=True)
+        (specs / f"{sha[:12]}.json").write_text("{not-json\n", encoding="utf-8")
+        family = "spec"
+
+    _FakeQwenClient.calls = []
+    with pytest.raises(ValueError, match="malformed"):
+        generate.run_generation(
+            pilot=False,
+            family=family,
+            limit=1,
+            capsules_path=str(caps_file),
+            provider="qwen",
+            recipe=str(_qwen_recipe_path()),
+            experiment_id=experiment_id,
+            resume=True,
+        )
+    assert _FakeQwenClient.calls == []
+
+
+@pytest.mark.parametrize("kind", ["manifest", "spec"])
+def test_qwen_resume_scoped_record_with_malformed_identity_aborts_before_provider_call(
+    tmp_path, monkeypatch, kind
+):
+    caps_file, sha = _prepare_qwen_capsule(tmp_path, monkeypatch)
+    monkeypatch.setattr(generate.qwen, "QwenClient", _FakeQwenClient)
+    experiment_id = "qwen-malformed-identity-" + kind
+    root = tmp_path / "inference" / experiment_id
+    if kind == "manifest":
+        manifest = root / "patches" / "manifest.jsonl"
+        _write_qwen_manifest(
+            manifest,
+            [
+                {
+                    "provider": "qwen",
+                    "experiment_id": experiment_id,
+                    "family": "semantic",
+                    "sample_index": 1,
+                }
+            ],
+        )
+        family = "semantic"
+    else:
+        specs = root / "specs"
+        specs.mkdir(parents=True)
+        (specs / f"{sha[:12]}.json").write_text(
+            json.dumps({"provider": "qwen", "experiment_id": experiment_id, "spec": "x"}),
+            encoding="utf-8",
+        )
+        family = "spec"
+
+    _FakeQwenClient.calls = []
+    with pytest.raises(ValueError, match="identity"):
+        generate.run_generation(
+            pilot=False,
+            family=family,
+            limit=1,
+            capsules_path=str(caps_file),
+            provider="qwen",
+            recipe=str(_qwen_recipe_path()),
+            experiment_id=experiment_id,
+            resume=True,
+        )
+    assert _FakeQwenClient.calls == []
+
+
+def test_qwen_resume_mismatched_provider_or_experiment_does_not_count_as_presence(tmp_path, monkeypatch):
+    caps_file, sha = _prepare_qwen_capsule(tmp_path, monkeypatch)
+    monkeypatch.setattr(generate.qwen, "QwenClient", _FakeQwenClient)
+    experiment_id = "qwen-mismatch"
+    manifest = tmp_path / "inference" / experiment_id / "patches" / "manifest.jsonl"
+    _write_qwen_manifest(
+        manifest,
+        [
+            _qwen_manifest_row(sha, "other-experiment", "semantic", sample_index=1, status="invalid"),
+            {**_qwen_manifest_row(sha, experiment_id, "semantic", sample_index=2, status="invalid"), "provider": "claude"},
+        ],
+    )
+    _FakeQwenClient.calls = []
+
+    generate.run_generation(
+        pilot=False,
+        family="semantic",
+        limit=1,
+        capsules_path=str(caps_file),
+        provider="qwen",
+        recipe=str(_qwen_recipe_path()),
+        experiment_id=experiment_id,
+        resume=True,
+    )
+
+    assert len(_FakeQwenClient.calls) == 4
+
+
+def test_qwen_resume_full_minimal_checkpoint_loads_report_without_ambiguous_manifest_identity(
+    tmp_path, monkeypatch
+):
+    caps_file, sha = _prepare_qwen_capsule(tmp_path, monkeypatch)
+    monkeypatch.setattr(generate.qwen, "QwenClient", _FakeQwenClient)
+    frozen = tmp_path / "frozen.json"
+    _write_frozen_specs(frozen, [sha])
+    experiment_id = "qwen-resume-report"
+    kwargs = {
+        "pilot": False,
+        "limit": 1,
+        "capsules_path": str(caps_file),
+        "provider": "qwen",
+        "recipe": str(_qwen_recipe_path()),
+        "experiment_id": experiment_id,
+        "alternate_specs": str(frozen),
+    }
+    generate.run_generation(family="spec", **kwargs)
+    generate.run_generation(family=None, resume=True, **kwargs)
+
+    root = tmp_path / "inference" / experiment_id
+    ledger = qwen_report.load_experiment(root)
+    report = qwen_report.summarize(ledger)
+    manifest_rows = [json.loads(line) for line in (root / "patches" / "manifest.jsonl").read_text().splitlines()]
+    keyed = {}
+    for row in manifest_rows:
+        key = row.get("manifest_key")
+        request_id = row.get("request_id")
+        if key is not None and request_id is not None:
+            assert key not in keyed or keyed[key] == request_id
+            keyed[key] = request_id
+    assert len(ledger.specs) == 1
+    assert len([row for row in manifest_rows if row["family"] == "operator"]) == 6
+    assert report["families"]["semantic"]["format"]["d"] == 4
+    assert report["families"]["alternate"]["format"]["d"] == 2
+
+
+def test_qwen_resume_full_30_capsule_checkpoint_has_exact_logical_counts(tmp_path, monkeypatch):
+    """Exercise the production-sized in-memory panel without live Qwen calls."""
+    shas = [f"{index:012x}" + "a" * 28 for index in range(1, 31)]
+    capsules_file = tmp_path / "thirty-capsules.json"
+    capsules_file.write_text(
+        json.dumps({"header": {}, "capsules": [_capsule(sha) for sha in shas]}),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        generate.record,
+        "read_all",
+        lambda kind: {
+            sha: {"sha": sha, "files": ["foo.py", "tests/test_foo.py"]}
+            for sha in shas
+        },
+    )
+    monkeypatch.setattr(generate, "get_file_content", lambda repo, commit, path: _SRC)
+    monkeypatch.setattr(generate.validate, "make_patch", lambda *args: _REF_DIFF)
+    monkeypatch.setattr(generate.regions, "changed_lines", lambda *args, **kwargs: [2])
+    monkeypatch.setattr(
+        generate.regions,
+        "enclosing_regions",
+        lambda src, lines: [generate.regions.Region(1, 3, "function", "target")],
+    )
+    monkeypatch.setenv("BENCHME_QWEN_BASE_URL", "http://qwen.test/v1")
+    monkeypatch.setattr(experiment, "DEFAULT_OUTPUT_ROOT", tmp_path / "inference")
+    op_calls = {"count": 0}
+
+    def fixed_operator_panel(source, path, lines, cap=12):
+        position = op_calls["count"] % len(shas)
+        op_calls["count"] += 1
+        count = 9 if position < 14 else 8
+        return [
+            mutate_operator.Mutant(
+                "synthetic",
+                path,
+                2,
+                index,
+                f"synthetic-{index}",
+                source.replace("x + 1", f"x + {index + 2}"),
+            )
+            for index in range(count)
+        ]
+
+    monkeypatch.setattr(generate.mutate_operator, "mutants_for", fixed_operator_panel)
+    frozen = tmp_path / "frozen.json"
+    _write_frozen_specs(frozen, shas[:18])
+    experiment_id = "qwen-resume-30-capsules"
+    kwargs = {
+        "pilot": False,
+        "limit": None,
+        "capsules_path": str(capsules_file),
+        "provider": "qwen",
+        "recipe": str(_qwen_recipe_path()),
+        "experiment_id": experiment_id,
+        "alternate_specs": str(frozen),
+        "jobs": 4,
+    }
+
+    monkeypatch.setattr(generate.qwen, "QwenClient", _FakeQwenClient)
+    _FakeQwenClient.calls = []
+    monkeypatch.setattr(generate, "SESSION_LIMIT_PREFIX", "{")
+    with pytest.raises(generate.SessionLimitReached):
+        generate.run_generation(family=None, **kwargs)
+    assert len(_FakeQwenClient.calls) == 30
+
+    _FakeQwenClient.calls = []
+    monkeypatch.setattr(generate, "SESSION_LIMIT_PREFIX", "You've hit your session limit")
+    generate.run_generation(family=None, resume=True, **kwargs)
+    assert len(_FakeQwenClient.calls) == 120 + 36
+
+    root = tmp_path / "inference" / experiment_id
+    ledger = qwen_report.load_experiment(root)
+    report = qwen_report.summarize(ledger)
+    manifest_rows = [
+        json.loads(line)
+        for line in (root / "patches" / "manifest.jsonl").read_text(encoding="utf-8").splitlines()
+    ]
+    keyed = {}
+    for row in manifest_rows:
+        key = row.get("manifest_key")
+        request_id = row.get("request_id")
+        if key is not None and request_id is not None:
+            assert key not in keyed or keyed[key] == request_id
+            keyed[key] = request_id
+    assert len(ledger.specs) == 30
+    assert len(manifest_rows) == 254 + 120 + 36
+    assert len(keyed) == 120 + 36
+    assert len([row for row in manifest_rows if row["family"] == "operator"]) == 254
+    assert report["families"]["spec"]["format"] == {"n": 30, "d": 30, "rate": 1.0}
+    assert report["families"]["semantic"]["format"] == {"n": 120, "d": 120, "rate": 1.0}
+    assert report["families"]["alternate"]["format"] == {"n": 36, "d": 36, "rate": 1.0}
 
 
 def test_qwen_run_records_frozen_source_hash_and_provenance(tmp_path, monkeypatch):

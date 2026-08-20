@@ -658,43 +658,74 @@ def _qwen_record_attempts(run, call, downstream=None):
     return rows
 
 
-def _qwen_clean_logical_records(run, specs_root, manifest_path):
-    clean = set()
-    for spec_file in Path(specs_root).glob("*.json"):
+def _qwen_persisted_logical_records(experiment_id, specs_root, manifest_path):
+    """Return every persisted Qwen logical key for one exact experiment.
+
+    Resume is fail-closed: malformed JSON, JSONL, or scoped identity is a
+    ledger error, never an absent record. Presence is deliberately independent
+    of status, validation, patch existence, or the historical latest-record
+    value. This function is called only by the resume path.
+    """
+    persisted = set()
+    specs_path = Path(specs_root)
+    for spec_file in sorted(specs_path.glob("*.json"), key=lambda path: path.name):
         try:
             data = json.loads(spec_file.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+        except (OSError, UnicodeError, ValueError) as exc:
+            raise ValueError(f"malformed spec JSON: {spec_file}: {exc}") from exc
+        if not isinstance(data, dict):
+            raise ValueError(f"malformed spec record: {spec_file} is not an object")
+        if data.get("provider") != "qwen" or data.get("experiment_id") != experiment_id:
             continue
-        if (
-            data.get("provider") == "qwen"
-            and data.get("experiment_id") == run.experiment_id
-            and data.get("failure") is None
-            and data.get("unclear") is False
-            and isinstance(data.get("spec"), str)
-            and data["spec"].strip()
-        ):
-            clean.add((data.get("sha"), "spec", 1))
-    path = Path(manifest_path)
-    latest = {}
-    if path.exists():
-        with open(path, encoding="utf-8") as handle:
-            for line in handle:
-                if not line.strip():
-                    continue
-                try:
-                    data = json.loads(line)
-                except ValueError:
-                    continue
-                if (
-                    data.get("provider") == "qwen"
-                    and data.get("experiment_id") == run.experiment_id
-                ):
-                    key = (data.get("sha"), data.get("family"), data.get("sample_index", 1))
-                    latest[key] = data
-    for key, data in latest.items():
-        if data.get("validation_reason") is None and data.get("patch_path"):
-            clean.add(key)
-    return clean
+        sha = data.get("sha")
+        if not _FULL_CAPSULE_SHA.fullmatch(sha or "") or spec_file.stem != sha[:12]:
+            raise ValueError(f"malformed spec identity: {spec_file}")
+        persisted.add((sha, "spec", 1))
+
+    manifest = Path(manifest_path)
+    if not manifest.exists():
+        return persisted
+    try:
+        lines = manifest.read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeError) as exc:
+        raise ValueError(f"malformed manifest JSONL: {manifest}: {exc}") from exc
+    for line_number, line in enumerate(lines, 1):
+        if not line.strip():
+            continue
+        try:
+            data = json.loads(line)
+        except ValueError as exc:
+            raise ValueError(
+                f"malformed manifest JSONL: {manifest}:{line_number}: {exc}"
+            ) from exc
+        if not isinstance(data, dict):
+            raise ValueError(
+                f"malformed manifest record: {manifest}:{line_number} is not an object"
+            )
+        if data.get("provider") != "qwen" or data.get("experiment_id") != experiment_id:
+            continue
+        sha = data.get("sha")
+        family = data.get("family")
+        if not _FULL_CAPSULE_SHA.fullmatch(sha or ""):
+            raise ValueError(f"malformed manifest identity: {manifest}:{line_number}")
+        if family not in {"semantic", "alternate", "operator"}:
+            raise ValueError(f"malformed manifest identity: {manifest}:{line_number}")
+        if family == "operator":
+            patch_path = data.get("patch_path")
+            if not isinstance(patch_path, str) or not patch_path:
+                raise ValueError(f"malformed manifest identity: {manifest}:{line_number}")
+            persisted.add((sha, family, patch_path))
+            continue
+        sample_index = data.get("sample_index")
+        if isinstance(sample_index, bool) or not isinstance(sample_index, int) or sample_index <= 0:
+            raise ValueError(f"malformed manifest identity: {manifest}:{line_number}")
+        persisted.add((sha, family, sample_index))
+    return persisted
+
+
+def _qwen_clean_logical_records(run, specs_root, manifest_path):
+    """Compatibility wrapper for the resume presence index."""
+    return _qwen_persisted_logical_records(run.experiment_id, specs_root, manifest_path)
 
 
 def _git_run_metadata():
@@ -985,6 +1016,14 @@ def _run_qwen_generation(
     """Run the Qwen pipeline with explicit controller-owned stage barriers."""
 
     frozen_source = _load_frozen_alternate_source(alternate_specs) if alternate_specs else None
+    patches_root = patches_root_for(capsules_path, experiment_id)
+    specs_root = specs_root_for(capsules_path, experiment_id)
+    manifest_path = manifest_path_for(capsules_path, experiment_id)
+    qwen_clean = (
+        _qwen_persisted_logical_records(experiment_id, specs_root, manifest_path)
+        if resume
+        else set()
+    )
     qwen_run = _start_qwen_run(
         recipe,
         experiment_id,
@@ -992,9 +1031,6 @@ def _run_qwen_generation(
         frozen_source=frozen_source,
         jobs=jobs,
     )
-    patches_root = patches_root_for(capsules_path, experiment_id)
-    specs_root = specs_root_for(capsules_path, experiment_id)
-    manifest_path = manifest_path_for(capsules_path, experiment_id)
     patches_rel = (
         Path(ROOT.name)
         / record.OUT.name
@@ -1002,11 +1038,6 @@ def _run_qwen_generation(
         / experiment_id
         / "patches"
     ).as_posix()
-    qwen_clean = (
-        _qwen_clean_logical_records(qwen_run, specs_root, manifest_path)
-        if resume
-        else set()
-    )
     contexts = _prepare_qwen_contexts(capsules, validated_records, frozen_source, family)
     context_by_sha = {context.sha: context for context in contexts}
     metadata_by_sequence = {}
@@ -1119,8 +1150,11 @@ def _run_qwen_generation(
     # ------------------------------------------------------------------
     if family in (None, "operator"):
         for context in contexts:
-            out_dir = patches_root / context.sha[:12]
             for operator_index, mutant in enumerate(context.operator_mutants, 1):
+                patch_name = f"operator-{operator_index:02d}.patch"
+                patch_path = f"{patches_rel}/{context.sha[:12]}/{patch_name}"
+                if (context.sha, "operator", patch_path) in qwen_clean:
+                    continue
                 parent_sources, skipped = readable_parent_paths(
                     record.REPO, context.parent, [mutant.path]
                 )
@@ -1129,8 +1163,8 @@ def _run_qwen_generation(
                 patch_text = make_unified_diff(
                     parent_sources[mutant.path], mutant.source, mutant.path
                 )
+                out_dir = patches_root / context.sha[:12]
                 out_dir.mkdir(parents=True, exist_ok=True)
-                patch_name = f"operator-{operator_index:02d}.patch"
                 patch_file = out_dir / patch_name
                 with open(patch_file, "w", encoding="utf-8") as handle:
                     handle.write(patch_text)
@@ -1138,7 +1172,7 @@ def _run_qwen_generation(
                     "sha": context.sha,
                     "family": "operator",
                     "provenance": f"operator:{mutant.category}:{mutant.description}",
-                    "patch_path": f"{patches_rel}/{context.sha[:12]}/{patch_name}",
+                    "patch_path": patch_path,
                     "patch_sha256": hashlib.sha256(patch_text.encode("utf-8")).hexdigest(),
                     "model": None,
                     "angle": None,
@@ -1195,6 +1229,8 @@ def _run_qwen_generation(
     semantic_outcomes = run_stage(semantic_jobs)
     for kind, context, semantic_index, angle, job in semantic_order:
         if kind == "not_minable":
+            if (context.sha, "semantic", semantic_index) in qwen_clean:
+                continue
             manifest_record = {
                 "sha": context.sha,
                 "family": "semantic",
@@ -1583,7 +1619,7 @@ def run_generation(pilot=True, family=None, limit=None, dry_run=False,
                  len(capsules), before))
     clean_fams = clean_families(manifest_path) if resume and provider == "claude" else {}
     qwen_clean = (
-        _qwen_clean_logical_records(qwen_run, specs_root, manifest_path)
+        _qwen_persisted_logical_records(experiment_id, specs_root, manifest_path)
         if resume and provider == "qwen"
         else set()
     )
