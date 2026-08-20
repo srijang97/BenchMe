@@ -115,7 +115,7 @@ def _dispatch(
     with ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix="benchme-inference") as executor:
         def fill_window() -> None:
             nonlocal previous_sequence
-            while len(pending) < max_workers:
+            while len(pending) + len(ready) < max_workers:
                 try:
                     job = next(iterator)
                 except StopIteration:
@@ -132,9 +132,13 @@ def _dispatch(
                 job = pending.pop(future)
                 ready[job.sequence] = CallOutcome(job, future.result())
                 fill_window()
+            yielded_ready = False
             while submission_order and submission_order[0] in ready:
                 sequence = submission_order.popleft()
+                yielded_ready = True
                 yield ready.pop(sequence)
+            if yielded_ready:
+                fill_window()
 
 
 __all__ = ["CallJob", "CallOutcome", "dispatch"]

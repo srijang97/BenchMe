@@ -1056,7 +1056,7 @@ def _run_qwen_generation(
     for job in spec_jobs:
         context = context_by_sha[job.capsule_sha]
         result = spec_outcomes[job.sequence].result
-        call_info = _qwen_call_info(job, metadata_by_sequence[job.sequence], result)
+        call_info = _qwen_call_info(job, metadata_by_sequence.pop(job.sequence), result)
         qwen_failure = failure_kind_for(result)
         validation = (
             validate_response.validate(result.text, "spec")
@@ -1221,7 +1221,7 @@ def _run_qwen_generation(
             continue
 
         result = semantic_outcomes[job.sequence].result
-        call_info = _qwen_call_info(job, metadata_by_sequence[job.sequence], result)
+        call_info = _qwen_call_info(job, metadata_by_sequence.pop(job.sequence), result)
         qwen_failure = failure_kind_for(result)
         validation_reason = None
         data = {}
@@ -1349,7 +1349,7 @@ def _run_qwen_generation(
     alternate_outcomes = run_stage(alternate_jobs)
     for context, alternate_index, job in alternate_order:
         result = alternate_outcomes[job.sequence].result
-        call_info = _qwen_call_info(job, metadata_by_sequence[job.sequence], result)
+        call_info = _qwen_call_info(job, metadata_by_sequence.pop(job.sequence), result)
         qwen_failure = failure_kind_for(result)
         validation_reason = None
         data = {}

@@ -140,10 +140,24 @@ def test_dispatch_uses_a_sliding_window_and_never_submits_the_whole_iterable():
     assert yielded == list(range(7))
 
 
-def test_completed_later_jobs_are_buffered_and_refilled_while_first_job_waits():
+def test_ready_results_do_not_refill_while_first_job_waits_then_refill_after_ordered_yield():
     first_started = Event()
     later_started = {sequence: Event() for sequence in range(1, 5)}
+    beyond_initial_window_requested = Event()
     release_first = Event()
+    first_yielded = Event()
+    consumed = []
+    yielded = []
+    state_lock = Lock()
+    max_unyielded = 0
+
+    def jobs():
+        for sequence in range(5):
+            with state_lock:
+                consumed.append(sequence)
+            if sequence == 3:
+                beyond_initial_window_requested.set()
+            yield _job(sequence)
 
     def invoke(job):
         if job.sequence == 0:
@@ -154,23 +168,101 @@ def test_completed_later_jobs_are_buffered_and_refilled_while_first_job_waits():
         return _result(job.prompt)
 
     outcomes = []
+
+    def run_dispatch():
+        nonlocal max_unyielded
+        for outcome in generation_jobs.dispatch(jobs(), invoke, 3):
+            with state_lock:
+                yielded.append(outcome.job.sequence)
+                max_unyielded = max(max_unyielded, len(consumed) - len(yielded))
+            if outcome.job.sequence == 0:
+                first_yielded.set()
+            outcomes.append(outcome)
+
     thread = Thread(
-        target=lambda: outcomes.extend(
-            generation_jobs.dispatch([_job(sequence) for sequence in range(5)], invoke, 3)
-        ),
+        target=run_dispatch,
         daemon=True,
     )
     thread.start()
     assert first_started.wait(1.0)
     assert later_started[1].wait(1.0)
     assert later_started[2].wait(1.0)
-    assert later_started[3].wait(1.0), "dispatcher blocked on the earliest future"
-    assert later_started[4].wait(1.0), "dispatcher lost completed results while refilling"
+    blocked_phase_overflow = beyond_initial_window_requested.wait(0.25)
+    with state_lock:
+        consumed_while_blocked = list(consumed)
+    assert consumed_while_blocked == [0, 1, 2]
 
     release_first.set()
+    assert first_yielded.wait(1.0)
+    assert later_started[3].wait(1.0), "dispatcher did not refill after ordered yield"
+    assert later_started[4].wait(1.0), "dispatcher did not refill the bounded window"
     thread.join(3.0)
     assert not thread.is_alive(), "dispatcher deadlocked behind an earlier sequence"
+    assert blocked_phase_overflow is False
+    assert max_unyielded <= 3
     assert [outcome.job.sequence for outcome in outcomes] == list(range(5))
+
+
+def test_slow_earliest_job_keeps_lazy_consumption_and_buffer_bounded():
+    max_workers = 4
+    total_jobs = 64
+    first_started = Event()
+    initial_later_started = {sequence: Event() for sequence in range(1, max_workers)}
+    release_first = Event()
+    beyond_initial_window_requested = Event()
+    consumed = 0
+    submitted = 0
+    yielded = 0
+    max_unyielded = 0
+    state_lock = Lock()
+    outcomes = []
+
+    def jobs():
+        nonlocal consumed, max_unyielded
+        for sequence in range(total_jobs):
+            with state_lock:
+                consumed += 1
+                max_unyielded = max(max_unyielded, consumed - yielded)
+            if sequence == max_workers:
+                beyond_initial_window_requested.set()
+            yield _job(sequence)
+
+    def invoke(job):
+        nonlocal submitted, max_unyielded
+        with state_lock:
+            submitted += 1
+            max_unyielded = max(max_unyielded, submitted - yielded)
+        if job.sequence == 0:
+            first_started.set()
+            assert release_first.wait(3.0)
+        elif job.sequence < max_workers:
+            initial_later_started[job.sequence].set()
+        return _result(job.prompt)
+
+    def run_dispatch():
+        nonlocal yielded, max_unyielded
+        for outcome in generation_jobs.dispatch(jobs(), invoke, max_workers):
+            with state_lock:
+                yielded += 1
+                max_unyielded = max(max_unyielded, consumed - yielded, submitted - yielded)
+            outcomes.append(outcome)
+
+    thread = Thread(target=run_dispatch, daemon=True)
+    thread.start()
+    assert first_started.wait(1.0)
+    for event in initial_later_started.values():
+        assert event.wait(1.0)
+    blocked_phase_overflow = beyond_initial_window_requested.wait(0.25)
+    release_first.set()
+    thread.join(5.0)
+
+    assert not thread.is_alive(), "bounded dispatcher did not terminate under stress"
+    assert blocked_phase_overflow is False
+    assert max_unyielded <= max_workers
+    assert consumed == total_jobs
+    assert submitted == total_jobs
+    assert yielded == total_jobs
+    assert [outcome.job.sequence for outcome in outcomes] == list(range(total_jobs))
 
 
 def test_worker_exception_becomes_non_terminal_error_and_later_jobs_still_run():
