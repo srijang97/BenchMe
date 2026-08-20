@@ -8,6 +8,7 @@ only optional subprocess check.
 from __future__ import annotations
 
 import json
+import copy
 import re
 import shutil
 import subprocess
@@ -59,18 +60,74 @@ def _run_collector_runtime_probe(payload: object) -> subprocess.CompletedProcess
     )
 
 
+EXPECTED_MODEL_ARGS = [
+    "Qwen/Qwen3.8-27B",
+    "--revision",
+    "1d4bf0f2ff6012fd82039f2fa52739d0dd7c60c0",
+    "--served-model-name",
+    "benchme-qwen3.8-27b-bf16",
+    "--host",
+    "0.0.0.0",
+    "--port",
+    "8000",
+    "--dtype",
+    "bfloat16",
+    "--language-model-only",
+    "--max-model-len",
+    "131072",
+    "--max-num-seqs",
+    "8",
+    "--gpu-memory-utilization",
+    "0.92",
+    "--enable-prefix-caching",
+    "--reasoning-parser",
+    "qwen3",
+    "--enable-per-request-metrics",
+]
+EXPECTED_RUNTIME_ARGS = ["serve", *EXPECTED_MODEL_ARGS]
+EXPECTED_IMAGE_ID = "sha256:" + "0" * 64
+EXPECTED_REPO_DIGEST = "benchme/vllm-gh200@sha256:" + "1" * 64
+
+
 def _safe_runtime_inspect() -> dict[str, object]:
     return {
-        "Id": "container-id-123",
-        "State": {"Status": "running", "StartedAt": "2026-08-20T20:00:00Z"},
-        "Config": {
-            "Image": "benchme/vllm-gh200:0.27.1-6e448d0",
-            "Entrypoint": ["/usr/local/bin/vllm"],
-            "Cmd": ["serve", "--reasoning-parser", "qwen3"],
-            "Env": [],
+        "container": {
+            "Id": "container-id-123",
+            "Name": "/benchme-qwen38",
+            "Image": EXPECTED_IMAGE_ID,
+            "State": {"Status": "running", "StartedAt": "2026-08-20T20:00:00Z"},
+            "Config": {
+                "Image": "benchme/vllm-gh200:0.27.1-6e448d0",
+                "Entrypoint": ["/usr/local/bin/vllm", "serve"],
+                "Cmd": copy.deepcopy(EXPECTED_MODEL_ARGS),
+                "Env": ["PATH=/usr/local/bin"],
+            },
+            "HostConfig": {
+                "IpcMode": "host",
+                "Binds": ["/opt/benchme/hf-cache:/root/.cache/huggingface"],
+                "PortBindings": {
+                    "8000/tcp": [{"HostIp": "127.0.0.1", "HostPort": "8000"}]
+                },
+                "DeviceRequests": [
+                    {
+                        "Driver": "nvidia",
+                        "Count": -1,
+                        "DeviceIDs": None,
+                        "Capabilities": [["gpu"]],
+                        "Options": {},
+                    }
+                ],
+            },
+            "Path": "/usr/local/bin/vllm",
+            "Args": copy.deepcopy(EXPECTED_RUNTIME_ARGS),
         },
-        "Path": "/usr/local/bin/vllm",
-        "Args": ["serve", "--reasoning-parser", "qwen3"],
+        "image": {
+            "Id": EXPECTED_IMAGE_ID,
+            "Architecture": "arm64",
+            "Os": "linux",
+            "RepoTags": ["benchme/vllm-gh200:0.27.1-6e448d0"],
+            "RepoDigests": [EXPECTED_REPO_DIGEST],
+        },
     }
 
 
@@ -466,40 +523,35 @@ def test_collector_runtime_attestation_accepts_safe_running_container():
     assert attestation["container_id"] == "container-id-123"
     assert attestation["started_at"] == "2026-08-20T20:00:00Z"
     assert attestation["launch_arguments"] == [
-        "/usr/local/bin/vllm",
-        "serve",
-        "--reasoning-parser",
-        "qwen3",
+        "vllm",
+        *EXPECTED_RUNTIME_ARGS,
     ]
+    assert attestation["image_id"] == EXPECTED_IMAGE_ID
+    assert attestation["repo_digest"] == EXPECTED_REPO_DIGEST
+    assert attestation["docker_options"] == {
+        "gpus": "all",
+        "ipc": "host",
+        "publish": "127.0.0.1:8000:8000",
+        "volume": "/opt/benchme/hf-cache:/root/.cache/huggingface",
+    }
 
 
 def test_collector_runtime_attestation_rejects_unsafe_true_runtime_args():
     payload = _safe_runtime_inspect()
-    payload["Args"] = [
-        "serve",
-        "--reasoning-parser",
-        "qwen3",
+    payload["container"]["Args"] = [
+        *EXPECTED_RUNTIME_ARGS,
         "--structured-outputs-config.enable_in_reasoning=True",
     ]
 
     result = _run_collector_runtime_probe(payload)
 
     assert result.returncode != 0
-    assert "unsafe" in result.stderr.lower()
-    assert "enable_in_reasoning" in result.stderr
+    assert "unsafe structured-output argument" in result.stderr
 
 
 def test_collector_runtime_attestation_rejects_absent_runtime_evidence():
     result = _run_collector_runtime_probe(
-        {
-            "State": {"Status": "running"},
-            "Config": {
-                "Image": "benchme/vllm-gh200:0.27.1-6e448d0",
-                "Cmd": ["serve", "--reasoning-parser", "qwen3"],
-            },
-            "Path": "/usr/local/bin/vllm",
-            "Args": ["serve", "--reasoning-parser", "qwen3"],
-        }
+        {"container": None, "image": _safe_runtime_inspect()["image"]}
     )
 
     assert result.returncode != 0
@@ -513,8 +565,113 @@ def test_collector_records_false_only_after_runtime_attestation():
     assert 'record structured_outputs_enable_in_reasoning "unavailable"' in source
     assert 'record structured_outputs_enable_in_reasoning "false"' in source
     assert source.index('record structured_outputs_enable_in_reasoning "false"') > source.index(
-        "CONTAINER_INSPECT_JSON="
+        "RUNTIME_ATTESTATION="
     )
+
+
+@pytest.mark.parametrize(
+    ("label", "mutator", "expected_error"),
+    [
+        ("model", lambda payload: payload["container"]["Args"].__setitem__(0, "Other/model"), "command mismatch"),
+        ("revision", lambda payload: payload["container"]["Args"].__setitem__(2, "other-revision"), "command mismatch"),
+        ("served model", lambda payload: payload["container"]["Args"].__setitem__(4, "other-alias"), "command mismatch"),
+        ("host bind", lambda payload: payload["container"]["Args"].__setitem__(6, "127.0.0.2"), "command mismatch"),
+        ("port bind", lambda payload: payload["container"]["Args"].__setitem__(8, "9000"), "command mismatch"),
+        ("dtype", lambda payload: payload["container"]["Args"].__setitem__(10, "float16"), "command mismatch"),
+        ("language-only", lambda payload: payload["container"]["Args"].__setitem__(11, "--multimodal"), "command mismatch"),
+        ("max model length", lambda payload: payload["container"]["Args"].__setitem__(13, "65536"), "command mismatch"),
+        ("max sequences", lambda payload: payload["container"]["Args"].__setitem__(15, "4"), "command mismatch"),
+        ("GPU utilization", lambda payload: payload["container"]["Args"].__setitem__(17, "0.91"), "command mismatch"),
+        ("prefix caching", lambda payload: payload["container"]["Args"].__setitem__(18, "--no-prefix-caching"), "command mismatch"),
+        ("reasoning parser", lambda payload: payload["container"]["Args"].__setitem__(20, "qwen2"), "command mismatch"),
+        ("metrics", lambda payload: payload["container"]["Args"].__setitem__(21, "--no-metrics"), "command mismatch"),
+        (
+            "configured command",
+            lambda payload: payload["container"]["Config"]["Cmd"].__setitem__(13, "65536"),
+            "command mismatch",
+        ),
+        ("IPC", lambda payload: payload["container"]["HostConfig"].__setitem__("IpcMode", "private"), "Docker option mismatch"),
+        (
+            "volume",
+            lambda payload: payload["container"]["HostConfig"].__setitem__(
+                "Binds", ["/tmp/cache:/root/.cache/huggingface"]
+            ),
+            "Docker option mismatch",
+        ),
+        (
+            "private bind",
+            lambda payload: payload["container"]["HostConfig"]["PortBindings"]["8000/tcp"][0].__setitem__(
+                "HostIp", "0.0.0.0"
+            ),
+            "Docker option mismatch",
+        ),
+        (
+            "GPU allocation",
+            lambda payload: payload["container"]["HostConfig"]["DeviceRequests"][0].__setitem__(
+                "Count", 1
+            ),
+            "Docker option mismatch",
+        ),
+    ],
+)
+def test_collector_runtime_attestation_rejects_pinned_drift(label: str, mutator, expected_error: str):
+    payload = _safe_runtime_inspect()
+    mutator(payload)
+
+    result = _run_collector_runtime_probe(payload)
+
+    assert result.returncode != 0, label
+    assert expected_error in result.stderr, label
+
+
+@pytest.mark.parametrize(
+    ("label", "mutator", "expected_error"),
+    [
+        ("container name", lambda payload: payload["container"].__setitem__("Name", "/other"), "identity mismatch"),
+        ("container image ID", lambda payload: payload["container"].__setitem__("Image", "sha256:" + "2" * 64), "container image ID mismatch"),
+        ("authoritative image ID", lambda payload: payload["image"].__setitem__("Id", "sha256:" + "3" * 64), "container image ID mismatch"),
+        (
+            "authoritative image digest",
+            lambda payload: payload["image"].__setitem__(
+                "RepoDigests", ["other/image@sha256:" + "4" * 64]
+            ),
+            "authoritative image digest evidence unavailable",
+        ),
+    ],
+)
+def test_collector_runtime_attestation_rejects_identity_drift(label: str, mutator, expected_error: str):
+    payload = _safe_runtime_inspect()
+    mutator(payload)
+
+    result = _run_collector_runtime_probe(payload)
+
+    assert result.returncode != 0, label
+    assert expected_error in result.stderr, label
+
+
+def test_collector_runtime_attestation_rejects_unexpected_extra_argument_without_echoing_it():
+    payload = _safe_runtime_inspect()
+    payload["container"]["Args"].append("--unexpected-switch=value")
+
+    result = _run_collector_runtime_probe(payload)
+
+    assert result.returncode != 0
+    assert "unexpected runtime argument" in result.stderr
+    assert "unexpected-switch" not in result.stderr
+    assert "unexpected-switch" not in result.stdout
+
+
+def test_collector_runtime_attestation_rejects_secret_argument_without_echoing_secret():
+    payload = _safe_runtime_inspect()
+    secret = "--api-key=sk-secret-value"
+    payload["container"]["Args"].append(secret)
+
+    result = _run_collector_runtime_probe(payload)
+
+    assert result.returncode != 0
+    assert "unexpected runtime argument" in result.stderr
+    assert secret not in result.stderr
+    assert secret not in result.stdout
 
 
 def test_runbook_documents_false_structured_outputs_recovery_contract():
@@ -532,6 +689,29 @@ def test_runbook_documents_false_structured_outputs_recovery_contract():
         "sudo -n bash /opt/benchme/ops/qwen/preflight_vllm_gh200.sh",
         "sudo -n bash /opt/benchme/ops/qwen/run_vllm_gh200.sh",
         "Do not patch or upgrade vLLM during this experiment",
+    ):
+        assert fragment in text, fragment
+
+
+def test_runbook_documents_runtime_identity_and_sanitized_command_evidence():
+    text = RUNBOOK.read_text(encoding="utf-8")
+
+    for fragment in (
+        "runtime_launch_arguments",
+        "container image ID",
+        "RepoDigests",
+        "Qwen/Qwen3.8-27B",
+        "--served-model-name benchme-qwen3.8-27b-bf16",
+        "--dtype bfloat16",
+        "--max-model-len 131072",
+        "--max-num-seqs 8",
+        "--gpu-memory-utilization 0.92",
+        "--publish 127.0.0.1:8000:8000",
+        "--ipc=host",
+        "--gpus all",
+        "--enable-per-request-metrics",
+        "unexpected runtime argument",
+        "never echoes rejected command arguments",
     ):
         assert fragment in text, fragment
 

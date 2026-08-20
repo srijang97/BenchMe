@@ -41,6 +41,38 @@ model-independent.
 
 ## Session register
 
+### codex agent 2 - 2026-08-20 (Task 5 second review fix: full runtime identity and command)
+
+- **Scope**: Address the second Important Task 5 review finding: prove exact
+  named-container/image identity, validate the complete frozen Docker/runtime
+  command, reject unexpected or secret-bearing arguments, and record only a
+  sanitized allowlisted representation.
+- **Inputs read**: the complete review finding, current Task 5 collector/tests,
+  runbook, Agent Log, Qwen development ledger, and the approved pinned launch
+  contract. The fix stayed on BASE
+  `113fa07a24383515bc0c4b00cbea993d531a12ea` in the isolated checkout.
+- **TDD evidence**: the expanded runtime drift matrix RED was
+  `26 failed, 1 passed, 32 deselected in 1.43s`; focused GREEN was
+  `27 passed, 32 deselected in 1.25s`. The new runbook contract test was RED at
+  `1 failed in 0.21s` and GREEN at `1 passed in 0.03s`. Final pre-commit
+  verification passed `60 passed in 2.40s` for Qwen ops and `148 passed in
+  5.55s` for relevant regressions; all three Git Bash syntax checks and
+  `git diff --check` exited `0`.
+- **Decision made**: compare container `.Image` to authoritative image
+  inspect `.Id`, require exact name `/benchme-qwen38`, validate image tags,
+  architecture, OS, and available repository digests, require the complete
+  model/runtime argument vector plus IPC, volume, private port binding, and
+  GPU allocation, reject any extra or secret-bearing argument without echoing
+  it, and record only fixed allowlisted command/options data.
+- **Review finding addressed**: same-tag drift, wrong image identity, command
+  drift, Docker-option drift, structured-output overrides, unexpected args, and
+  secret-bearing args now fail before runtime arguments are recorded.
+- **Review / concerns**: no SSH, Lambda/container action, model call,
+  historical mutation, push, PR, merge, or Task 6 work occurred. Delegated
+  re-review is unavailable in this Codex tool surface; no delegated approval is
+  claimed.
+- **Commit**: separate fix commit with hash recorded in the Task 5 report.
+
 ### codex agent 2 - 2026-08-20 (Task 5 review fix: runtime evidence attestation)
 
 - **Scope**: Address the Important independent-review finding on Task 5:

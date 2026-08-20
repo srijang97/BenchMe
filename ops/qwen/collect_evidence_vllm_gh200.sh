@@ -89,10 +89,12 @@ record driver_version "$(sudo nvidia-smi --query-gpu=driver_version --format=csv
 record cuda_version "$(nvcc --version 2>&1 || printf 'unavailable')"
 record docker_version "$(sudo docker version --format '{{.Server.Version}}')"
 
-sudo docker image inspect "$IMAGE" >/dev/null || die "pinned image is not available: $IMAGE"
-record image_id "$(sudo docker image inspect --format '{{.Id}}' "$IMAGE")"
-record repo_digest "$(sudo docker image inspect --format '{{join .RepoDigests ","}}' "$IMAGE" 2>/dev/null || printf 'unavailable')"
-record image_arch "$(sudo docker image inspect --format '{{.Architecture}}' "$IMAGE")"
+if ! IMAGE_INSPECT_JSON="$(sudo docker image inspect --format '{{json .}}' "$IMAGE" 2>/dev/null)"; then
+  runtime_evidence_unavailable "pinned image identity evidence unavailable"
+fi
+if [[ -z "$IMAGE_INSPECT_JSON" ]]; then
+  runtime_evidence_unavailable "pinned image identity evidence empty"
+fi
 
 if ! CONTAINER_INSPECT_JSON="$(sudo docker container inspect --format '{{json .}}' "$CONTAINER_NAME" 2>/dev/null)"; then
   runtime_evidence_unavailable "named container runtime evidence unavailable: $CONTAINER_NAME"
@@ -102,11 +104,46 @@ if [[ -z "$CONTAINER_INSPECT_JSON" ]]; then
 fi
 
 if ! RUNTIME_ATTESTATION="$(
-  printf '%s\n' "$CONTAINER_INSPECT_JSON" | python3 -c '
+  printf '{"container":%s,"image":%s}\n' "$CONTAINER_INSPECT_JSON" "$IMAGE_INSPECT_JSON" | python3 -c '
 import json
+import re
 import sys
 
-EXPECTED_IMAGE = "benchme/vllm-gh200:0.27.1-6e448d0"
+EXPECTED_IMAGE_TAG = "benchme/vllm-gh200:0.27.1-6e448d0"
+EXPECTED_CONTAINER_NAME = "/benchme-qwen38"
+EXPECTED_MODEL_ARGS = [
+    "Qwen/Qwen3.8-27B",
+    "--revision",
+    "1d4bf0f2ff6012fd82039f2fa52739d0dd7c60c0",
+    "--served-model-name",
+    "benchme-qwen3.8-27b-bf16",
+    "--host",
+    "0.0.0.0",
+    "--port",
+    "8000",
+    "--dtype",
+    "bfloat16",
+    "--language-model-only",
+    "--max-model-len",
+    "131072",
+    "--max-num-seqs",
+    "8",
+    "--gpu-memory-utilization",
+    "0.92",
+    "--enable-prefix-caching",
+    "--reasoning-parser",
+    "qwen3",
+    "--enable-per-request-metrics",
+]
+EXPECTED_RUNTIME_ARGS = ["serve", *EXPECTED_MODEL_ARGS]
+EXPECTED_DOCKER_OPTIONS = {
+    "gpus": "all",
+    "ipc": "host",
+    "publish": "127.0.0.1:8000:8000",
+    "volume": "/opt/benchme/hf-cache:/root/.cache/huggingface",
+}
+IMAGE_ID_PATTERN = re.compile(r"^sha256:[0-9a-f]{64}$")
+REPO_DIGEST_PATTERN = re.compile(r"^benchme/vllm-gh200@sha256:[0-9a-f]{64}$")
 
 
 def fail(reason):
@@ -116,109 +153,122 @@ def fail(reason):
 
 try:
     document = json.load(sys.stdin)
-except (json.JSONDecodeError, TypeError) as exc:
-    fail(f"invalid docker inspect JSON: {exc}")
+except (json.JSONDecodeError, TypeError):
+    fail("inspect bundle is invalid")
 
 if not isinstance(document, dict):
-    fail("inspect document is not an object")
+    fail("inspect bundle is unavailable")
+container = document.get("container")
+image_inspect = document.get("image")
+if not isinstance(container, dict) or not isinstance(image_inspect, dict):
+    fail("inspect bundle is incomplete")
 
-state = document.get("State")
-config = document.get("Config")
-if not isinstance(state, dict) or state.get("Status") != "running":
-    fail(f"container state is not running: {state!r}")
-if not isinstance(config, dict):
-    fail("container config is unavailable")
-image = config.get("Image")
-if image != EXPECTED_IMAGE:
-    fail(f"container image disagrees: {image!r}")
-container_id = document.get("Id")
-started_at = state.get("StartedAt")
+if container.get("Name") != EXPECTED_CONTAINER_NAME:
+    fail("container identity mismatch")
+container_id = container.get("Id")
 if not isinstance(container_id, str) or not container_id:
     fail("container ID is unavailable")
+state = container.get("State")
+if not isinstance(state, dict) or state.get("Status") != "running":
+    fail("container state is not running")
+started_at = state.get("StartedAt")
 if not isinstance(started_at, str) or not started_at:
     fail("container start time is unavailable")
 
-path = document.get("Path")
-args = document.get("Args")
+image_id = image_inspect.get("Id")
+if not isinstance(image_id, str) or not IMAGE_ID_PATTERN.fullmatch(image_id):
+    fail("authoritative image ID evidence unavailable")
+repo_tags = image_inspect.get("RepoTags")
+if not isinstance(repo_tags, list) or EXPECTED_IMAGE_TAG not in repo_tags:
+    fail("authoritative image tag identity mismatch")
+repo_digests = image_inspect.get("RepoDigests")
+if not isinstance(repo_digests, list) or any(
+    not isinstance(item, str) or not REPO_DIGEST_PATTERN.fullmatch(item)
+    for item in repo_digests
+):
+    fail("authoritative image digest evidence unavailable")
+if image_inspect.get("Architecture") != "arm64" or image_inspect.get("Os") != "linux":
+    fail("authoritative image platform mismatch")
+if container.get("Image") != image_id:
+    fail("container image ID mismatch")
+
+config = container.get("Config")
+host_config = container.get("HostConfig")
+if not isinstance(config, dict) or not isinstance(host_config, dict):
+    fail("container runtime config is incomplete")
+if config.get("Image") != EXPECTED_IMAGE_TAG:
+    fail("container image tag mismatch")
+
+path = container.get("Path")
+args = container.get("Args")
+entrypoint = config.get("Entrypoint")
 config_cmd = config.get("Cmd")
-if not isinstance(path, str) or not path:
-    fail("resolved container path is unavailable")
+if not isinstance(path, str) or path.rsplit("/", 1)[-1] != "vllm":
+    fail("runtime entrypoint mismatch")
+if not isinstance(entrypoint, list) or len(entrypoint) != 2:
+    fail("configured entrypoint mismatch")
+if entrypoint[0].rsplit("/", 1)[-1] != "vllm" or entrypoint[1] != "serve":
+    fail("configured entrypoint mismatch")
 if not isinstance(args, list) or any(not isinstance(item, str) for item in args):
     fail("resolved container arguments are unavailable")
 if not isinstance(config_cmd, list) or any(not isinstance(item, str) for item in config_cmd):
     fail("configured container arguments are unavailable")
 
+for item in [*args, *config_cmd]:
+    lowered = item.lower()
+    if "enable_in_reasoning=true" in lowered:
+        fail("unsafe structured-output argument")
+    if "structured-outputs-config" in lowered or "enable_in_reasoning" in lowered:
+        fail("structured-output override present")
+if len(args) != len(EXPECTED_RUNTIME_ARGS) or len(config_cmd) != len(EXPECTED_MODEL_ARGS):
+    fail("unexpected runtime argument")
+if args != EXPECTED_RUNTIME_ARGS or config_cmd != EXPECTED_MODEL_ARGS:
+    fail("command mismatch")
+
 env = config.get("Env")
 if not isinstance(env, list) or any(not isinstance(item, str) for item in env):
     fail("container environment is unavailable")
 for item in env:
-    key, separator, value = item.partition("=")
+    key, separator, _ = item.partition("=")
     if not separator:
-        fail(f"malformed container environment entry: {item!r}")
+        fail("malformed container environment entry")
     upper_key = key.upper()
     if "STRUCTURED_OUTPUTS" in upper_key or "ENABLE_IN_REASONING" in upper_key:
-        if value.strip().lower() != "false":
-            fail(f"unsafe structured-output environment override: {key}")
+        fail("structured-output environment override")
 
-
-def inspect_arguments(label, values):
-    source = "pinned_default"
-    index = 0
-    while index < len(values):
-        value = values[index]
-        lowered = value.lower()
-        if lowered.startswith("--structured-outputs-config.enable_in_reasoning="):
-            setting = value.split("=", 1)[1].strip().lower()
-            if setting == "true":
-                fail(f"unsafe enable_in_reasoning=True in {label} arguments")
-            if setting != "false":
-                fail(f"unknown enable_in_reasoning value in {label} arguments")
-            source = "explicit_false"
-        elif lowered == "--structured-outputs-config.enable-in-reasoning" or lowered.startswith(
-            "--structured-outputs-config.enable-in-reasoning="
-        ):
-            fail(f"unsupported structured-output child form in {label} arguments")
-        elif lowered == "--structured-outputs-config":
-            if index + 1 >= len(values):
-                fail(f"missing structured-output config in {label} arguments")
-            try:
-                structured = json.loads(values[index + 1])
-            except (json.JSONDecodeError, TypeError) as exc:
-                fail(f"invalid structured-output config in {label} arguments: {exc}")
-            if not isinstance(structured, dict):
-                fail(f"structured-output config in {label} arguments is not an object")
-            if "enable_in_reasoning" in structured:
-                setting = structured["enable_in_reasoning"]
-                if setting is True:
-                    fail(f"unsafe enable_in_reasoning=True in {label} config")
-                if setting is not False:
-                    fail(f"unknown enable_in_reasoning value in {label} config")
-                source = "explicit_false"
-            index += 1
-        elif "structured-outputs-config" in lowered or "enable_in_reasoning" in lowered:
-            fail(f"unrecognized structured-output setting in {label} arguments")
-        index += 1
-    return source
-
-
-config_source = inspect_arguments("Config.Cmd", config_cmd)
-resolved_source = inspect_arguments("runtime", args)
-if config_source == "pinned_default" and resolved_source == "explicit_false":
-    config_source = resolved_source
-if config_source == "explicit_false" and resolved_source == "pinned_default":
-    resolved_source = config_source
-if config_source != resolved_source:
-    fail("configured and resolved structured-output settings disagree")
+if host_config.get("IpcMode") != "host":
+    fail("Docker option mismatch")
+if host_config.get("Binds") != ["/opt/benchme/hf-cache:/root/.cache/huggingface"]:
+    fail("Docker option mismatch")
+if host_config.get("PortBindings") != {
+    "8000/tcp": [{"HostIp": "127.0.0.1", "HostPort": "8000"}]
+}:
+    fail("Docker option mismatch")
+if host_config.get("DeviceRequests") != [
+    {
+        "Driver": "nvidia",
+        "Count": -1,
+        "DeviceIDs": None,
+        "Capabilities": [["gpu"]],
+        "Options": {},
+    }
+]:
+    fail("Docker option mismatch")
 
 print(json.dumps({
     "container_id": container_id,
-    "state": state["Status"],
+    "container_name": EXPECTED_CONTAINER_NAME,
+    "state": "running",
     "started_at": started_at,
-    "image": config["Image"],
-    "launch_arguments": [path, *args],
-    "configured_arguments": config_cmd,
+    "image": EXPECTED_IMAGE_TAG,
+    "image_id": image_id,
+    "repo_digest": ",".join(repo_digests) if repo_digests else "unavailable",
+    "image_arch": "arm64",
+    "launch_arguments": ["vllm", *EXPECTED_RUNTIME_ARGS],
+    "configured_arguments": EXPECTED_MODEL_ARGS,
+    "docker_options": EXPECTED_DOCKER_OPTIONS,
     "structured_outputs_enable_in_reasoning": False,
-    "structured_outputs_source": config_source,
+    "structured_outputs_source": "pinned_default",
 }, sort_keys=True, separators=(",", ":")))
 '
 )"; then
@@ -256,13 +306,26 @@ fi
 if ! RUNTIME_IMAGE="$(extract_runtime_field image)"; then
   runtime_evidence_unavailable "named container runtime image attestation unavailable"
 fi
+if ! RUNTIME_IMAGE_ID="$(extract_runtime_field image_id)"; then
+  runtime_evidence_unavailable "authoritative image ID attestation unavailable"
+fi
+if ! RUNTIME_REPO_DIGEST="$(extract_runtime_field repo_digest)"; then
+  runtime_evidence_unavailable "authoritative image digest attestation unavailable"
+fi
+if ! RUNTIME_IMAGE_ARCH="$(extract_runtime_field image_arch)"; then
+  runtime_evidence_unavailable "authoritative image architecture attestation unavailable"
+fi
 
 record runtime_evidence_status "verified"
 record runtime_launch_arguments "$RUNTIME_ATTESTATION"
 record structured_outputs_enable_in_reasoning "false"
+record image_id "$RUNTIME_IMAGE_ID"
+record repo_digest "$RUNTIME_REPO_DIGEST"
+record image_arch "$RUNTIME_IMAGE_ARCH"
 record container_state "$RUNTIME_STATE"
 record container_id "$RUNTIME_CONTAINER_ID"
 record container_image "$RUNTIME_IMAGE"
+record container_image_id "$RUNTIME_IMAGE_ID"
 record container_started_at "$RUNTIME_STARTED_AT"
 record host_publish "127.0.0.1:8000:8000"
 record container_listen "0.0.0.0:8000"

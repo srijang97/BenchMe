@@ -1339,6 +1339,39 @@ dispatch capability; no delegated approval is claimed. The exact-message
 commit and complete report are recorded at
 `.superpowers/sdd/2026-08-20-qwen-thinking-optimization/task-5-report.md`.
 
+## Checkpoint 2026-08-20 — Task 5 second review fix: full runtime identity and command
+
+The second Task 5 re-review returned REQUEST CHANGES with one Important
+finding: runtime evidence validated only a tag and partial argument shapes. The
+collector could therefore attest a same-tag container with drifted model,
+revision, dtype, parser, limits, bind, metrics, or secret-bearing arguments.
+This fix is based on `113fa07a24383515bc0c4b00cbea993d531a12ea` and is a
+separate commit.
+
+Strict fix-loop TDD evidence:
+
+- The expanded full-command/identity/drift/redaction matrix was RED at
+  `26 failed, 1 passed, 32 deselected in 1.43s`.
+- Focused GREEN was `27 passed, 32 deselected in 1.25s`.
+- The new runbook evidence-contract test was RED at `1 failed in 0.21s` and
+  GREEN at `1 passed in 0.03s`.
+- Final pre-commit verification passed `60 passed in 2.40s` for
+  `miner/tests/test_qwen_ops.py` and `148 passed in 5.55s` for relevant
+  regressions. Git Bash syntax checks and `git diff --check` exited `0`.
+
+The collector now requires exact `/benchme-qwen38` identity, compares the
+container image ID with authoritative `docker image inspect` ID evidence,
+validates tag/architecture/OS/repository-digest semantics, checks the complete
+model/revision/served-name/host/port/BF16/language-only/length/sequences/GPU
+utilization/prefix-cache/reasoning-parser/metrics vector, and checks exact
+IPC, cache volume, loopback port binding, and `--gpus all` Docker options. It
+rejects any extra or secret-bearing argument without echoing rejected values,
+and records only a fixed sanitized command/options representation.
+
+No SSH, Lambda/container action, model call, historical mutation, push, PR,
+merge, or Task 6 work occurred. Complete evidence and the separate commit hash
+are recorded in the Task 5 report.
+
 ## Checkpoint 2026-08-20 — Task 5 independent-review fix: runtime evidence
 
 The independent Task 5 review returned REQUEST CHANGES with one Important

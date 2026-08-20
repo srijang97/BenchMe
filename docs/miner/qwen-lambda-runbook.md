@@ -588,6 +588,26 @@ attestation, and exits nonzero. It never dumps unrelated environment values,
 command secrets, SSH material, tokens, credential-bearing URLs, or public host
 data.
 
+The identity check is not tag-only: the container image ID from inspect
+(`.Image`) must equal
+the authoritative image inspect `.Id`; the image inspect `RepoTags` must include
+the pinned tag, and every available `RepoDigests` value must have the pinned
+repository and SHA-256 form. If no repository digest is available, the
+evidence records `repo_digest=unavailable` rather than treating the tag as an
+immutable identity. The allowlisted command representation covers the complete
+frozen launch:
+
+```text
+Qwen/Qwen3.8-27B --revision 1d4bf0f2ff6012fd82039f2fa52739d0dd7c60c0 --served-model-name benchme-qwen3.8-27b-bf16 --host 0.0.0.0 --port 8000 --dtype bfloat16 --language-model-only --max-model-len 131072 --max-num-seqs 8 --gpu-memory-utilization 0.92 --enable-prefix-caching --reasoning-parser qwen3 --enable-per-request-metrics
+--gpus all --ipc=host --publish 127.0.0.1:8000:8000
+```
+
+Any mismatch is classified as `command mismatch`, `Docker option mismatch`, or
+`unexpected runtime argument`; the collector never echoes rejected command
+arguments. The collector never echoes rejected command arguments. Only the
+sanitized allowlisted representation is written as
+`runtime_launch_arguments`.
+
 The evidence directory is `root:<SUDO_GID>` mode `0750`. The allowlisted
 `build-*.txt`, `preflight-*.txt`, `server-*.txt`, `runtime-*.txt`, and
 `disk-*.txt` files are `root:<SUDO_GID>` mode `0640`, allowing the invoking
