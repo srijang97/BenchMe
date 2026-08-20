@@ -41,6 +41,42 @@ model-independent.
 
 ## Session register
 
+### codex agent 2 - 2026-08-20 (Task 3 versioned Qwen thinking recipes)
+
+- **Scope**: Implement Task 3 from the approved Qwen thinking optimization plan:
+  versioned v2 recipes, explicit prompt-stack/server behavior, and additive
+  provenance through Qwen attempts, manifests, and calls JSONL.
+- **Inputs read**: the complete Task 3 brief, approved Qwen thinking optimization
+  specification and plan, current inference/Qwen/generator code and tests, the
+  legacy recipe files, `docs/AGENTS_LOG.md`, and
+  `docs/miner/qwen-development-ledger.md`.
+- **Artifacts produced**: versioned v2 recipe loader support; five v2 recipe JSON
+  files; ordered recipe-set artifact; Qwen message-stack/provenance propagation;
+  tests in the three owned test modules; and the ignored Task 3 report.
+- **TDD evidence**: inference RED was `8 failed, 10 passed in 0.24s`; Qwen RED
+  was `3 failed, 37 passed in 0.17s`; generator provenance RED was `1 failed in
+  0.23s`. GREEN was `19 passed in 0.10s` for inference, `40 passed in 0.11s`
+  for Qwen, `1 passed in 0.23s` for the focused generator test, and `134 passed
+  in 6.30s` for the combined scoped suites. The exact commands and transcripts
+  are in `.superpowers/sdd/2026-08-20-qwen-thinking-optimization/task-3-report.md`.
+- **Decisions made**: legacy recipes remain unversioned on disk, load as
+  `schema_version=1`, retain their original canonical hashes, and keep their
+  request bodies byte-identical; v2 hashes the original payload before runtime
+  defaults, rejects unsafe structured reasoning, invalid Qwen efforts, blank
+  system instructions, and any thinking-token budget; self-check text is a
+  separate system message; and user prompt bytes/hashes remain independent.
+- **Recipe hashes**: legacy non-thinking
+  `5be63326db5a072b6c6d317e0978b24d38229318252e5367b1e031ee4adeba80`, legacy
+  thinking `c1e31e432af1567452051a644845bf50c0bb44bf8343612995134968b902afff`;
+  v2 hashes are recorded in the recipe-set artifact and Task 3 report.
+- **Conclusions overturned**: none.
+- **Review / concerns**: manual scoped review found no remaining Task 3 defect;
+  the required subagent/reviewer tools were not exposed in this session, so no
+  independent delegated review was performed. No live model/tokenizer call,
+  Lambda/server contact, historical mutation, pilot, push, PR, or merge occurred.
+- **Commit**: exact Task 3 commit is recorded in the Task 3 report after final
+  verification.
+
 ### codex agent 2 - 2026-08-20 (Task 2 independent-review fix)
 
 - **Scope**: Address the one Important review finding on the Task 2 Qwen

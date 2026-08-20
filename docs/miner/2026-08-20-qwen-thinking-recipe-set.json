@@ -1,0 +1,30 @@
+{
+  "schema_version": 2,
+  "profiles": [
+    {
+      "profile_id": "thinking-xhigh-baseline-v2",
+      "recipe_path": "miner/recipes/qwen3.8-27b-bf16-thinking-xhigh-v2.json",
+      "recipe_canonical_sha256": "aabb84ed3992ee5fcc2effb230c18efa846ad8856cdb56fc0771925182f77697"
+    },
+    {
+      "profile_id": "thinking-xhigh-selfcheck-v2",
+      "recipe_path": "miner/recipes/qwen3.8-27b-bf16-thinking-xhigh-selfcheck-v2.json",
+      "recipe_canonical_sha256": "2c06520759445bfd6b2409474dbb47735197b51cd7cda45aec4c544d7255b599"
+    },
+    {
+      "profile_id": "thinking-medium-baseline-v2",
+      "recipe_path": "miner/recipes/qwen3.8-27b-bf16-thinking-medium-v2.json",
+      "recipe_canonical_sha256": "05614edff0e9e76ed8e8a664463d51473c43e686071e4a78354bb7dbfdca0152"
+    },
+    {
+      "profile_id": "thinking-medium-selfcheck-v2",
+      "recipe_path": "miner/recipes/qwen3.8-27b-bf16-thinking-medium-selfcheck-v2.json",
+      "recipe_canonical_sha256": "7aee35bf38512277435504d28f78b52e78e7bdab83266155dadca96f1ee0a972"
+    }
+  ],
+  "nonthinking_control": {
+    "profile_id": "nonthinking-v2",
+    "recipe_path": "miner/recipes/qwen3.8-27b-bf16-nonthinking-v2.json",
+    "recipe_canonical_sha256": "09140fe22a70161f95d17a32d732c9024e0796ab3a9832cbc18ba59d6c3933ed"
+  }
+}

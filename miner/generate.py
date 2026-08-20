@@ -506,7 +506,7 @@ def _qwen_schema_kind(family):
     return {"spec": "spec", "semantic": "mutant", "alternate": "alternate"}[family]
 
 
-def _qwen_result_fields(run, result, request_id):
+def _qwen_result_fields(run, result, request_id, prompt=None):
     provenance = getattr(result, "provenance", None)
     identity = run.recipe.identity
     usage = getattr(result, "usage", None)
@@ -515,7 +515,7 @@ def _qwen_result_fields(run, result, request_id):
     model_repository = getattr(provenance, "model_repository", None) or identity["model_repository"]
     model_revision = getattr(provenance, "model_revision", None) or identity["model_revision"]
     telemetry_ref = getattr(provenance, "telemetry_ref", None)
-    return {
+    fields = {
         "experiment_id": run.experiment_id,
         "run_id": run.run_id,
         "request_id": request_id,
@@ -537,11 +537,13 @@ def _qwen_result_fields(run, result, request_id):
         "client_ttft_ms": getattr(timing, "client_ttft_ms", None),
         "server_ttft_ms": getattr(timing, "server_ttft_ms", None),
     }
+    fields.update(qwen.recipe_message_provenance(run.recipe, prompt))
+    return fields
 
 
 def _qwen_config_fields(run):
     identity = run.recipe.identity
-    return {
+    fields = {
         "experiment_id": run.experiment_id,
         "run_id": run.run_id,
         "request_id": None,
@@ -562,6 +564,8 @@ def _qwen_config_fields(run):
         "client_ttft_ms": None,
         "server_ttft_ms": None,
     }
+    fields.update(qwen.recipe_message_provenance(run.recipe))
+    return fields
 
 
 def _qwen_call(run, prompt_text, family, sample_index, capsule_sha, angle=None):
@@ -590,6 +594,7 @@ def _qwen_call(run, prompt_text, family, sample_index, capsule_sha, angle=None):
     )
     return {
         "result": result,
+        "prompt": prompt_text,
         "request_id": request_id,
         "prompt_sha256": prompt_hash,
         "schema_sha256": schema_hash,
@@ -614,6 +619,7 @@ def _qwen_manifest_link(run, sha, family, sample_index, manifest_path):
 
 def _qwen_record_attempts(run, call, downstream=None):
     result = call["result"]
+    recipe_fields = qwen.recipe_message_provenance(run.recipe, call.get("prompt"))
     attempts = list(getattr(result, "attempts", ()) or ())
     if not attempts:
         attempts = [{}]
@@ -640,6 +646,7 @@ def _qwen_record_attempts(run, call, downstream=None):
                 "prompt_sha256": call["prompt_sha256"],
                 "schema_sha256": call["schema_sha256"],
                 "recipe_hash": run.recipe.recipe_hash,
+                **recipe_fields,
                 "seed": call["seed"],
                 "sample_index": call["sample_index"],
                 "schema_kind": call["schema_kind"],
@@ -1002,7 +1009,7 @@ def _invoke_qwen_job(run, metadata_by_sequence, job):
 
 
 def _qwen_call_info(job, metadata, result):
-    return {**metadata, "result": result}
+    return {**metadata, "prompt": job.prompt, "result": result}
 
 
 def _qwen_session_limit(result):
@@ -1059,7 +1066,9 @@ def _persist_qwen_spec_outcome(outcome, context, metadata, run, specs_root):
             "validation_reason": None,
             "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
         }
-    spec_data.update(_qwen_result_fields(run, result, call_info["request_id"]))
+    spec_data.update(
+        _qwen_result_fields(run, result, call_info["request_id"], call_info["prompt"])
+    )
     _qwen_record_attempts(run, call_info)
     specs_root.mkdir(parents=True, exist_ok=True)
     spec_file = specs_root / f"{context.sha[:12]}.json"
@@ -1148,7 +1157,9 @@ def _persist_qwen_semantic_outcome(
         "raw_text": result.text if validation_reason is not None else None,
         "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
     }
-    manifest_record.update(_qwen_result_fields(run, result, call_info["request_id"]))
+    manifest_record.update(
+        _qwen_result_fields(run, result, call_info["request_id"], call_info["prompt"])
+    )
     manifest_record["sample_index"] = job.sample_index
     manifest_record.update(
         _qwen_manifest_link(run, context.sha, "semantic", job.sample_index, manifest_path)
@@ -1216,7 +1227,9 @@ def _persist_qwen_alternate_outcome(
         "raw_text": result.text if validation_reason is not None else None,
         "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
     }
-    manifest_record.update(_qwen_result_fields(run, result, call_info["request_id"]))
+    manifest_record.update(
+        _qwen_result_fields(run, result, call_info["request_id"], call_info["prompt"])
+    )
     manifest_record["frozen_alternate_source_sha256"] = frozen_source.file_sha256
     manifest_record["frozen_alternate_source_provenance"] = frozen_source.provenance
     manifest_record["sample_index"] = job.sample_index
@@ -1839,7 +1852,11 @@ def run_generation(pilot=True, family=None, limit=None, dry_run=False,
                     }
 
                 if provider == "qwen":
-                    sdata.update(_qwen_result_fields(qwen_run, res, call_info["request_id"]))
+                    sdata.update(
+                        _qwen_result_fields(
+                            qwen_run, res, call_info["request_id"], call_info["prompt"]
+                        )
+                    )
                     _qwen_record_attempts(qwen_run, call_info)
 
                 specs_root.mkdir(parents=True, exist_ok=True)
@@ -2099,7 +2116,9 @@ def run_generation(pilot=True, family=None, limit=None, dry_run=False,
                     }
                     if provider == "qwen":
                         manifest_rec.update(
-                            _qwen_result_fields(qwen_run, res, call_info["request_id"])
+                            _qwen_result_fields(
+                                qwen_run, res, call_info["request_id"], call_info["prompt"]
+                            )
                         )
                         manifest_rec["sample_index"] = sem_idx
                         manifest_rec.update(
@@ -2258,7 +2277,9 @@ def run_generation(pilot=True, family=None, limit=None, dry_run=False,
                         }
                         if provider == "qwen":
                             manifest_rec.update(
-                                _qwen_result_fields(qwen_run, res, call_info["request_id"])
+                                _qwen_result_fields(
+                                    qwen_run, res, call_info["request_id"], call_info["prompt"]
+                                )
                             )
                             manifest_rec["frozen_alternate_source_sha256"] = (
                                 frozen_source.file_sha256

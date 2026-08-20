@@ -1233,6 +1233,11 @@ def test_qwen_rows_are_observable_and_do_not_use_sonnet(tmp_path, monkeypatch):
         "queue_ms",
         "client_ttft_ms",
         "server_ttft_ms",
+        "recipe_schema_version",
+        "system_instruction_sha256",
+        "message_stack_sha256",
+        "structured_outputs_enable_in_reasoning",
+        "preserve_thinking",
     ):
         assert field in row
     assert row["validation_reason"] == "no_change"
@@ -1242,6 +1247,14 @@ def test_qwen_rows_are_observable_and_do_not_use_sonnet(tmp_path, monkeypatch):
     calls_path = next((tmp_path / "inference" / "qwen-observable" / "runs").glob("*/calls.jsonl"))
     attempts = [json.loads(line) for line in calls_path.read_text(encoding="utf-8").splitlines()]
     assert attempts and attempts[0]["raw_path"]
+    assert {
+        "recipe_schema_version",
+        "system_instruction_sha256",
+        "message_stack_sha256",
+        "structured_outputs_enable_in_reasoning",
+        "preserve_thinking",
+    } <= set(attempts[0])
+    assert attempts[0]["recipe_schema_version"] == 1
     assert attempts[0]["downstream_manifest_path"] is None
     assert attempts[0]["downstream_manifest_key"] is None
     raw_dir = calls_path.parent / "raw"

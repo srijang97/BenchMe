@@ -79,6 +79,31 @@ def _recipe(*, thinking=False):
     )
 
 
+def _v2_recipe(*, thinking=True, system_instruction=None, reasoning_effort=None):
+    base = _recipe(thinking=thinking)
+    return inference.InferenceRecipe(
+        identity=base.identity,
+        engine=base.engine,
+        server={
+            **base.server,
+            "structured_outputs_enable_in_reasoning": False,
+            "return_token_ids": True,
+        },
+        prompt={
+            "preserve_thinking": thinking,
+            "system_instruction": system_instruction,
+        },
+        sampling={
+            **base.sampling,
+            "reasoning_effort": reasoning_effort if thinking else None,
+        },
+        retry=base.retry,
+        cost=base.cost,
+        recipe_hash=RECIPE_SHA,
+        schema_version=2,
+    )
+
+
 class FakeClock:
     def __init__(self, *values):
         self.values = deque(values)
@@ -337,6 +362,8 @@ def _assert_attempt_has_design_fields(attempt):
         "inference_reason", "validation_ok", "validation_reason", "raw_response_sha256",
         "raw_response_text", "raw_path", "downstream_manifest_path", "downstream_manifest_key",
         "reasoning_content_compatibility", "reasoning_content",
+        "recipe_schema_version", "system_instruction_sha256", "message_stack_sha256",
+        "structured_outputs_enable_in_reasoning", "preserve_thinking",
     }
     assert expected <= set(attempt)
 
@@ -417,6 +444,70 @@ def test_thinking_reasoning_is_separate_from_content_and_compatibility_is_record
     assert request.data == json.dumps(
         _expected_body(thinking=True), ensure_ascii=False, sort_keys=True, separators=(",", ":")
     ).encode("utf-8")
+
+
+def test_v2_request_body_has_explicit_thinking_prompt_stack_options():
+    client = qwen.QwenClient(
+        recipe=_v2_recipe(thinking=True, reasoning_effort="xhigh"),
+        endpoint="https://qwen.test/v1/chat/completions",
+    )
+
+    body = json.loads(client._request_body(PROMPT, SPEC_SCHEMA, 123456))
+
+    assert body["messages"] == [{"role": "user", "content": PROMPT}]
+    assert body["chat_template_kwargs"] == {
+        "enable_thinking": True,
+        "preserve_thinking": True,
+    }
+    assert body["reasoning_effort"] == "xhigh"
+    assert body["return_token_ids"] is True
+
+
+def test_v2_self_check_is_a_hashed_system_message_without_changing_user_prompt():
+    instruction = (
+        "Use the private reasoning channel to solve and verify the task. Before emitting final JSON, "
+        "check that every required field is non-empty and substantive; any returned code contains no "
+        "line-number gutters, diff or change markers, or Markdown fences unless explicitly requested; "
+        "file and region headers exactly follow the user's contract; and the final response contains only "
+        "the schema-constrained JSON."
+    )
+    payload = '{"spec":"answer","unclear":false}'
+    opener = FakeOpener([_response([
+        _sse_event(_chunk(content=payload)),
+        _sse_event(_terminal()),
+        _sse_event("[DONE]"),
+    ])])
+    client = qwen.QwenClient(
+        recipe=_v2_recipe(thinking=True, system_instruction=instruction, reasoning_effort="xhigh"),
+        endpoint="https://qwen.test/v1/chat/completions",
+        opener=opener,
+        monotonic=FakeClock(10.0, 10.25, 11.5),
+        utc_now=lambda: "2026-08-20T12:00:01+00:00",
+        sleeper=lambda _seconds: None,
+        http_request_id_factory=lambda: "http-request-1",
+    )
+
+    result = _complete(client, prompt_sha256=None)
+    body = json.loads(opener.calls[0][0].data)
+    messages = body["messages"]
+
+    assert messages == [
+        {"role": "system", "content": instruction},
+        {"role": "user", "content": PROMPT},
+    ]
+    assert body["chat_template_kwargs"] == {
+        "enable_thinking": True,
+        "preserve_thinking": True,
+    }
+    assert body["reasoning_effort"] == "xhigh"
+    assert body["return_token_ids"] is True
+    assert result.attempts[0]["prompt_sha256"] == hashlib.sha256(PROMPT.encode("utf-8")).hexdigest()
+    assert result.attempts[0]["system_instruction_sha256"] == hashlib.sha256(
+        instruction.encode("utf-8")
+    ).hexdigest()
+    assert result.attempts[0]["message_stack_sha256"] == hashlib.sha256(
+        inference.canonical_json_bytes(messages)
+    ).hexdigest()
 
 
 def test_fragmented_sse_handles_crlf_lf_unicode_quotes_backslashes_and_triple_backticks():

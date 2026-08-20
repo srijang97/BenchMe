@@ -93,6 +93,42 @@ class _StreamTransportFailure(Exception):
         self.error = error
 
 
+def recipe_messages(recipe: InferenceRecipe, prompt: str) -> list[dict[str, str]]:
+    messages: list[dict[str, str]] = []
+    if recipe.schema_version == 2:
+        instruction = recipe.prompt["system_instruction"]
+        if instruction is not None:
+            messages.append({"role": "system", "content": instruction})
+    messages.append({"role": "user", "content": prompt})
+    return messages
+
+
+def recipe_message_provenance(
+    recipe: InferenceRecipe, prompt: Optional[str] = None
+) -> dict[str, Any]:
+    v2 = recipe.schema_version == 2
+    instruction = recipe.prompt["system_instruction"] if v2 else None
+    messages = recipe_messages(recipe, prompt) if prompt is not None else None
+    return {
+        "recipe_schema_version": recipe.schema_version,
+        "system_instruction_sha256": (
+            hashlib.sha256(instruction.encode("utf-8")).hexdigest()
+            if instruction is not None
+            else None
+        ),
+        "message_stack_sha256": (
+            hashlib.sha256(canonical_json_bytes(messages)).hexdigest()
+            if messages is not None
+            else None
+        ),
+        "structured_outputs_enable_in_reasoning": (
+            recipe.server["structured_outputs_enable_in_reasoning"] if v2 else None
+        ),
+        "preserve_thinking": recipe.prompt["preserve_thinking"] if v2 else None,
+        "return_token_ids": recipe.server["return_token_ids"] if v2 else None,
+    }
+
+
 def _iter_response_chunks(response: Any, chunk_size: int = 8192) -> Iterable[bytes]:
     while True:
         chunk = response.read(chunk_size)
@@ -299,13 +335,23 @@ class QwenClient:
         self.sleeper = sleeper or time.sleep
         self.http_request_id_factory = http_request_id_factory or (lambda: str(uuid.uuid4()))
 
+    def _messages(self, prompt: str) -> list[dict[str, str]]:
+        return recipe_messages(self.recipe, prompt)
+
+    def _message_provenance(self, prompt: str) -> dict[str, Any]:
+        provenance = recipe_message_provenance(self.recipe, prompt)
+        return {
+            "system_instruction_sha256": provenance["system_instruction_sha256"],
+            "message_stack_sha256": provenance["message_stack_sha256"],
+        }
+
     def _request_body(self, prompt: str, schema: Mapping[str, Any], seed: int) -> bytes:
         if isinstance(seed, bool) or not isinstance(seed, int):
             raise ValueError("seed must be an explicit integer")
         sampling = self.recipe.sampling
         body: dict[str, Any] = {
             "model": self.recipe.identity["served_model_alias"],
-            "messages": [{"role": "user", "content": prompt}],
+            "messages": self._messages(prompt),
             "n": 1,
             "stream": True,
             "stream_options": {"include_usage": True},
@@ -324,10 +370,13 @@ class QwenClient:
             "presence_penalty": sampling["presence_penalty"],
             "repetition_penalty": sampling["repetition_penalty"],
             "max_tokens": sampling["max_tokens"],
-            "chat_template_kwargs": {
-                "enable_thinking": sampling["enable_thinking"],
-            },
+            "chat_template_kwargs": {"enable_thinking": sampling["enable_thinking"]},
         }
+        if self.recipe.schema_version == 2:
+            body["chat_template_kwargs"]["preserve_thinking"] = self.recipe.prompt[
+                "preserve_thinking"
+            ]
+            body["return_token_ids"] = self.recipe.server["return_token_ids"]
         if sampling["reasoning_effort"] is not None:
             body["reasoning_effort"] = sampling["reasoning_effort"]
         return json.dumps(
@@ -360,6 +409,8 @@ class QwenClient:
         identity = self.recipe.identity
         engine = self.recipe.engine
         server = self.recipe.server
+        message_fields = self._message_provenance(prompt)
+        v2 = self.recipe.schema_version == 2
         return {
             "schema_version": 1,
             "experiment_id": experiment_id,
@@ -371,6 +422,7 @@ class QwenClient:
             "prompt_sha256": prompt_sha256,
             "schema_sha256": schema_sha256,
             "recipe_hash": self.recipe.recipe_hash,
+            "recipe_schema_version": self.recipe.schema_version,
             "capsule_sha": capsule_sha,
             "family": family,
             "angle": angle,
@@ -397,6 +449,13 @@ class QwenClient:
             "repetition_penalty": sampling["repetition_penalty"],
             "max_tokens": sampling["max_tokens"],
             "reasoning_effort": sampling["reasoning_effort"],
+            "system_instruction_sha256": message_fields["system_instruction_sha256"],
+            "message_stack_sha256": message_fields["message_stack_sha256"],
+            "structured_outputs_enable_in_reasoning": (
+                server["structured_outputs_enable_in_reasoning"] if v2 else None
+            ),
+            "preserve_thinking": self.recipe.prompt["preserve_thinking"] if v2 else None,
+            "return_token_ids": server["return_token_ids"] if v2 else None,
             "seed": seed,
             "prompt_tokens": None,
             "reasoning_tokens": None,

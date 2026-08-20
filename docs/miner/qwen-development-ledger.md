@@ -1197,3 +1197,47 @@ the fake Qwen client receives zero calls, and the manifest remains
 byte-identical. No live call, Lambda contact, historical mutation, pilot, push,
 PR, merge, or Task 3 work occurred. A separate fix commit and exact SHA will be
 recorded in the existing ignored Task 2 report.
+
+## Checkpoint 2026-08-20 — Task 3 versioned v2 recipe and prompt-stack provenance
+
+Task 3 was implemented in the isolated `codex/qwen-thinking-optimization`
+checkout from BASE `dd39bce`. The exact Task 3 brief, approved design/plan,
+current owned code/tests, legacy recipes, Agent Log, and this ledger were read
+before editing. No live model/tokenizer request, Lambda/server contact,
+historical-artifact mutation, pilot, push, PR, or merge occurred.
+
+Strict RED/GREEN evidence:
+
+- `python -m pytest -q miner/tests/test_inference.py` RED: `8 failed, 10 passed
+  in 0.24s`; GREEN: `19 passed in 0.10s`.
+- `python -m pytest -q miner/tests/test_qwen.py` RED: `3 failed, 37 passed in
+  0.17s`; GREEN: `40 passed in 0.11s`.
+- `python -m pytest -q
+  miner/tests/test_generate.py::test_qwen_rows_are_observable_and_do_not_use_sonnet`
+  RED: `1 failed in 0.23s`; GREEN: `1 passed in 0.23s`.
+- Combined scoped GREEN: `python -m pytest -q miner/tests/test_inference.py
+  miner/tests/test_qwen.py miner/tests/test_generate.py` → `134 passed in 6.30s`.
+
+The implementation preserves the legacy recipe payloads and hashes, adds an
+exact v2 loader path, freezes the five v2 recipe payloads, and records the exact
+ordered profile set. Qwen v2 sends the explicit system/user message stack,
+`preserve_thinking`, and `return_token_ids`; legacy bodies remain unchanged.
+`system_instruction_sha256`, `message_stack_sha256`,
+`structured_outputs_enable_in_reasoning`, `preserve_thinking`,
+`return_token_ids`, and `recipe_schema_version` are present through result/config
+helpers, controller manifests, and calls JSONL.
+
+Recipe hashes:
+
+| profile | canonical SHA-256 |
+|---|---|
+| `thinking-xhigh-baseline-v2` | `aabb84ed3992ee5fcc2effb230c18efa846ad8856cdb56fc0771925182f77697` |
+| `thinking-xhigh-selfcheck-v2` | `2c06520759445bfd6b2409474dbb47735197b51cd7cda45aec4c544d7255b599` |
+| `thinking-medium-baseline-v2` | `05614edff0e9e76ed8e8a664463d51473c43e686071e4a78354bb7dbfdca0152` |
+| `thinking-medium-selfcheck-v2` | `7aee35bf38512277435504d28f78b52e78e7bdab83266155dadca96f1ee0a972` |
+| `nonthinking-v2` | `09140fe22a70161f95d17a32d732c9024e0796ab3a9832cbc18ba59d6c3933ed` |
+
+Manual scoped review found no remaining Task 3 issue. Independent delegated
+review was unavailable because the current Codex session exposes no subagent
+dispatch tools; this limitation is carried into the Task 3 report. The exact
+commit SHA and final verification transcript are recorded there.

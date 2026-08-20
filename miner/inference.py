@@ -96,6 +96,12 @@ class InferenceRecipe:
     retry: Mapping[str, Any]
     cost: Mapping[str, Any]
     recipe_hash: str
+    schema_version: int = 1
+    prompt: Mapping[str, Any] = field(
+        default_factory=lambda: MappingProxyType(
+            {"preserve_thinking": None, "system_instruction": None}
+        )
+    )
 
     def __getitem__(self, key: str) -> Any:
         try:
@@ -140,9 +146,12 @@ def _invalid_recipe(message: str) -> None:
 
 
 def _require_object(value: Any, name: str) -> dict:
+    return _require_object_with_fields(value, name, _RECIPE_FIELDS[name])
+
+
+def _require_object_with_fields(value: Any, name: str, expected: set[str]) -> dict:
     if not isinstance(value, dict):
         _invalid_recipe(f'{name} must be an object')
-    expected = _RECIPE_FIELDS[name]
     actual = set(value)
     missing = expected - actual
     extra = actual - expected
@@ -206,6 +215,14 @@ def _reject_duplicate_keys(pairs: Any) -> dict:
     return result
 
 
+def _contains_key(value: Any, target: str) -> bool:
+    if isinstance(value, dict):
+        return target in value or any(_contains_key(child, target) for child in value.values())
+    if isinstance(value, list):
+        return any(_contains_key(child, target) for child in value)
+    return False
+
+
 def load_recipe(path: Any) -> InferenceRecipe:
     recipe_path = Path(path)
     try:
@@ -218,7 +235,17 @@ def load_recipe(path: Any) -> InferenceRecipe:
     if not isinstance(payload, dict):
         _invalid_recipe('top level must be an object')
 
-    expected_sections = set(_RECIPE_FIELDS)
+    recipe_hash = canonical_sha256(payload)
+    schema_marker = payload.get('schema_version')
+    is_v2 = 'schema_version' in payload
+    if is_v2:
+        if isinstance(schema_marker, bool) or schema_marker != 2:
+            _invalid_recipe('schema_version must be 2 for versioned recipes')
+        if _contains_key(payload, 'thinking_token_budget'):
+            _invalid_recipe('thinking_token_budget is not supported')
+        expected_sections = set(_RECIPE_FIELDS) | {'schema_version', 'prompt'}
+    else:
+        expected_sections = set(_RECIPE_FIELDS)
     actual_sections = set(payload)
     missing_sections = expected_sections - actual_sections
     extra_sections = actual_sections - expected_sections
@@ -240,13 +267,21 @@ def load_recipe(path: Any) -> InferenceRecipe:
     _require_nonempty_string(engine['name'], 'engine.name')
     _require_nonempty_string(engine['version'], 'engine.version')
 
-    server = _require_object(payload['server'], 'server')
+    server_expected = set(_RECIPE_FIELDS['server'])
+    if is_v2:
+        server_expected |= {'structured_outputs_enable_in_reasoning', 'return_token_ids'}
+    server = _require_object_with_fields(payload['server'], 'server', server_expected)
     if server['base_url_env'] != 'BENCHME_QWEN_BASE_URL':
         _invalid_recipe('server.base_url_env must be BENCHME_QWEN_BASE_URL')
     if server['api'] != 'openai-compatible':
         _invalid_recipe('server.api must be openai-compatible')
     if server['structured_output'] != 'json_schema':
         _invalid_recipe('server.structured_output must be json_schema')
+    if is_v2:
+        if server['structured_outputs_enable_in_reasoning'] is not False:
+            _invalid_recipe('server.structured_outputs_enable_in_reasoning must be false')
+        if server['return_token_ids'] is not True:
+            _invalid_recipe('server.return_token_ids must be true')
 
     sampling = _require_object(payload['sampling'], 'sampling')
     _require_number(sampling['temperature'], 'sampling.temperature', minimum=0.0)
@@ -260,6 +295,22 @@ def load_recipe(path: Any) -> InferenceRecipe:
         _invalid_recipe('sampling.enable_thinking must be a boolean')
     if sampling['reasoning_effort'] is not None:
         _require_nonempty_string(sampling['reasoning_effort'], 'sampling.reasoning_effort')
+    if is_v2:
+        allowed_efforts = {'xhigh', 'medium', 'low'}
+        if sampling['enable_thinking'] and sampling['reasoning_effort'] not in allowed_efforts:
+            _invalid_recipe('sampling.reasoning_effort must be xhigh, medium, or low for thinking')
+        if not sampling['enable_thinking'] and sampling['reasoning_effort'] is not None:
+            _invalid_recipe('sampling.reasoning_effort must be null for non-thinking')
+
+    prompt = {'preserve_thinking': None, 'system_instruction': None}
+    if is_v2:
+        prompt = _require_object_with_fields(
+            payload['prompt'], 'prompt', {'preserve_thinking', 'system_instruction'}
+        )
+        if not isinstance(prompt['preserve_thinking'], bool):
+            _invalid_recipe('prompt.preserve_thinking must be a boolean')
+        if prompt['system_instruction'] is not None:
+            _require_nonempty_string(prompt['system_instruction'], 'prompt.system_instruction')
 
     retry = _require_object(payload['retry'], 'retry')
     _require_positive_int(retry['max_attempts'], 'retry.max_attempts')
@@ -280,5 +331,7 @@ def load_recipe(path: Any) -> InferenceRecipe:
         sampling=frozen_sections['sampling'],
         retry=frozen_sections['retry'],
         cost=frozen_sections['cost'],
-        recipe_hash=canonical_sha256(payload),
+        recipe_hash=recipe_hash,
+        schema_version=2 if is_v2 else 1,
+        prompt=_freeze(prompt),
     )

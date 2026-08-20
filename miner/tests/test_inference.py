@@ -88,6 +88,29 @@ def _valid_recipe_payload():
     }
 
 
+def _valid_v2_recipe_payload(*, thinking=True, system_instruction=None):
+    payload = _valid_recipe_payload()
+    payload['schema_version'] = 2
+    payload['server'] = {
+        **payload['server'],
+        'structured_outputs_enable_in_reasoning': False,
+        'return_token_ids': True,
+    }
+    payload['prompt'] = {
+        'preserve_thinking': thinking,
+        'system_instruction': system_instruction,
+    }
+    payload['sampling']['enable_thinking'] = thinking
+    payload['sampling']['reasoning_effort'] = 'xhigh' if thinking else None
+    if thinking:
+        payload['sampling'].update({
+            'temperature': 1.0,
+            'top_p': 0.95,
+            'presence_penalty': 0.0,
+        })
+    return payload
+
+
 def test_load_recipe_returns_a_frozen_recipe_with_canonical_hash(tmp_path):
     payload = _valid_recipe_payload()
     path = tmp_path / 'recipe.json'
@@ -104,6 +127,85 @@ def test_load_recipe_returns_a_frozen_recipe_with_canonical_hash(tmp_path):
         recipe.sampling = {}
     with pytest.raises(TypeError):
         recipe.sampling['temperature'] = 0.1
+
+
+def test_legacy_recipe_version_and_hash_are_preserved():
+    path = Path(__file__).resolve().parents[1] / 'recipes' / 'qwen3.8-27b-bf16-nonthinking.json'
+
+    recipe = inference.load_recipe(path)
+
+    assert recipe.schema_version == 1
+    assert recipe.recipe_hash == '5be63326db5a072b6c6d317e0978b24d38229318252e5367b1e031ee4adeba80'
+
+
+def test_v2_recipe_loads_explicit_prompt_and_server_contract(tmp_path):
+    payload = _valid_v2_recipe_payload()
+    path = tmp_path / 'recipe-v2.json'
+    path.write_text(json.dumps(payload, indent=2), encoding='utf-8')
+
+    recipe = inference.load_recipe(path)
+
+    assert recipe.schema_version == 2
+    assert recipe.server['structured_outputs_enable_in_reasoning'] is False
+    assert recipe.prompt['preserve_thinking'] is True
+    assert recipe.prompt['system_instruction'] is None
+    assert recipe.server['return_token_ids'] is True
+    assert recipe.recipe_hash == inference.canonical_sha256(payload)
+
+
+@pytest.mark.parametrize(
+    ('change', 'message'),
+    [
+        (lambda payload: payload.update(schema_version=1), 'schema_version'),
+        (lambda payload: payload['server'].update(structured_outputs_enable_in_reasoning=True), 'structured'),
+        (lambda payload: payload['sampling'].update(reasoning_effort='high'), 'reasoning_effort'),
+        (lambda payload: payload['sampling'].update(reasoning_effort=None), 'reasoning_effort'),
+        (lambda payload: payload['sampling'].update(enable_thinking=False, reasoning_effort='xhigh'), 'reasoning_effort'),
+        (lambda payload: payload['prompt'].update(system_instruction='   '), 'system_instruction'),
+        (lambda payload: payload['sampling'].update(thinking_token_budget=1), 'thinking_token_budget'),
+    ],
+)
+def test_v2_recipe_rejects_unsafe_or_invalid_contracts(tmp_path, change, message):
+    payload = _valid_v2_recipe_payload()
+    change(payload)
+    path = tmp_path / 'invalid-v2.json'
+    path.write_text(json.dumps(payload), encoding='utf-8')
+
+    with pytest.raises(ValueError, match=message):
+        inference.load_recipe(path)
+
+
+def test_v2_recipe_set_has_exact_order_paths_and_canonical_hashes():
+    root = Path(__file__).resolve().parents[2]
+    artifact = json.loads(
+        (root / 'docs' / 'miner' / '2026-08-20-qwen-thinking-recipe-set.json').read_text(
+            encoding='utf-8'
+        )
+    )
+    expected = [
+        ('thinking-xhigh-baseline-v2', 'qwen3.8-27b-bf16-thinking-xhigh-v2.json',
+         'aabb84ed3992ee5fcc2effb230c18efa846ad8856cdb56fc0771925182f77697'),
+        ('thinking-xhigh-selfcheck-v2', 'qwen3.8-27b-bf16-thinking-xhigh-selfcheck-v2.json',
+         '2c06520759445bfd6b2409474dbb47735197b51cd7cda45aec4c544d7255b599'),
+        ('thinking-medium-baseline-v2', 'qwen3.8-27b-bf16-thinking-medium-v2.json',
+         '05614edff0e9e76ed8e8a664463d51473c43e686071e4a78354bb7dbfdca0152'),
+        ('thinking-medium-selfcheck-v2', 'qwen3.8-27b-bf16-thinking-medium-selfcheck-v2.json',
+         '7aee35bf38512277435504d28f78b52e78e7bdab83266155dadca96f1ee0a972'),
+    ]
+
+    assert artifact['schema_version'] == 2
+    assert [item['profile_id'] for item in artifact['profiles']] == [item[0] for item in expected]
+    for item, (_profile_id, filename, recipe_hash) in zip(artifact['profiles'], expected):
+        assert item['recipe_path'] == f'miner/recipes/{filename}'
+        assert item['recipe_canonical_sha256'] == recipe_hash
+        assert inference.load_recipe(root / item['recipe_path']).recipe_hash == recipe_hash
+
+    control = artifact['nonthinking_control']
+    assert control == {
+        'profile_id': 'nonthinking-v2',
+        'recipe_path': 'miner/recipes/qwen3.8-27b-bf16-nonthinking-v2.json',
+        'recipe_canonical_sha256': '09140fe22a70161f95d17a32d732c9024e0796ab3a9832cbc18ba59d6c3933ed',
+    }
 
 
 def test_load_recipe_rejects_sampling_probabilities_outside_unit_interval(tmp_path):
