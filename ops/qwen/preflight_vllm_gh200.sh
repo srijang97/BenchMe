@@ -1,0 +1,91 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+
+readonly CONTAINER_NAME="benchme-qwen38"
+readonly IMAGE="benchme/vllm-gh200:0.27.1-6e448d0"
+readonly VLLM_TAG="v0.27.1"
+readonly VLLM_COMMIT="6e448d0ea9bf3d88d898b65449ca6dc2aec170ac"
+readonly MODEL_REVISION="1d4bf0f2ff6012fd82039f2fa52739d0dd7c60c0"
+readonly EVIDENCE_DIR="/opt/benchme/qwen-evidence"
+
+die() {
+  printf 'ERROR: %s\n' "$*" >&2
+  exit 1
+}
+
+utc_now() {
+  date -u '+%Y-%m-%dT%H:%M:%SZ'
+}
+
+reserve_file() {
+  local path="$1"
+  if [[ -e "$path" ]]; then
+    die "refusing to overwrite existing evidence file: $path"
+  fi
+  (set -o noclobber; : > "$path") 2>/dev/null || die "could not reserve evidence file: $path"
+}
+
+record() {
+  printf '%s=%q\n' "$1" "$2" >> "$EVIDENCE_FILE"
+}
+
+mkdir -p "$EVIDENCE_DIR"
+chmod 700 "$EVIDENCE_DIR"
+STAMP="$(date -u '+%Y%m%dT%H%M%SZ')"
+EVIDENCE_FILE="$EVIDENCE_DIR/preflight-$STAMP.txt"
+reserve_file "$EVIDENCE_FILE"
+
+STARTED_AT="$(utc_now)"
+STATUS="failed"
+finish() {
+  local rc=$?
+  set +e
+  record ended_at_utc "$(utc_now)"
+  record status "$STATUS"
+  exit "$rc"
+}
+trap finish EXIT
+
+RECIPE_SHA256="$(sha256sum "$0" | awk '{print $1}')"
+record started_at_utc "$STARTED_AT"
+record recipe_sha256 "$RECIPE_SHA256"
+record image "$IMAGE"
+record source_tag "$VLLM_TAG"
+record source_commit "$VLLM_COMMIT"
+record model_revision "$MODEL_REVISION"
+record arch "$(uname -m)"
+record kernel "$(uname -srv)"
+record driver_version "$(sudo nvidia-smi --query-gpu=driver_version --format=csv,noheader | tr -d '[:space:]')"
+record cuda_version "$(nvcc --version 2>&1 || printf 'unavailable')"
+record docker_version "$(sudo docker version --format '{{.Server.Version}}')"
+
+sudo docker image inspect "$IMAGE" >/dev/null || die "pinned image is not available: $IMAGE"
+IMAGE_ARCH="$(sudo docker image inspect --format '{{.Architecture}}' "$IMAGE")"
+[[ "$IMAGE_ARCH" == "arm64" ]] || die "pinned image architecture is not arm64: $IMAGE_ARCH"
+record image_id "$(sudo docker image inspect --format '{{.Id}}' "$IMAGE")"
+record repo_digest "$(sudo docker image inspect --format '{{join .RepoDigests ","}}' "$IMAGE" 2>/dev/null || printf 'unavailable')"
+record image_arch "$IMAGE_ARCH"
+
+# This is a read-only CLI compatibility gate; it must run before model start.
+HELP_OUTPUT="$(
+  sudo docker run --rm --gpus all --platform linux/arm64 --entrypoint vllm "$IMAGE" serve --help 2>&1
+)"
+for REQUIRED_FLAG in \
+  "--language-model-only" \
+  "--reasoning-parser" \
+  "--enable-per-request-metrics" \
+  "--structured-outputs-config.enable_in_reasoning"; do
+  grep -Fq -- "$REQUIRED_FLAG" <<< "$HELP_OUTPUT" || die "pinned image does not advertise required flag: $REQUIRED_FLAG"
+done
+
+if sudo docker container inspect "$CONTAINER_NAME" >/dev/null 2>&1; then
+  record container_state "$(sudo docker container inspect --format '{{.State.Status}}' "$CONTAINER_NAME")"
+  record container_id "$(sudo docker container inspect --format '{{.Id}}' "$CONTAINER_NAME")"
+else
+  record container_state "absent"
+  record container_id "unavailable"
+fi
+
+STATUS="success"
+printf 'preflight passed for %s\n' "$IMAGE"

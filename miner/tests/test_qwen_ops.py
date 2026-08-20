@@ -1,0 +1,303 @@
+"""Static, hermetic contract tests for the private Qwen GH200 operations bundle.
+
+These tests never execute an operations script and never contact Docker, SSH,
+Lambda, a model endpoint, or the network.  A local ``bash -n`` parse is the
+only optional subprocess check.
+"""
+
+from __future__ import annotations
+
+import re
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+
+ROOT = Path(__file__).resolve().parents[2]
+OPS = ROOT / "ops" / "qwen"
+RUNBOOK = ROOT / "docs" / "miner" / "qwen-lambda-runbook.md"
+SCRIPT_NAMES = (
+    "build_vllm_gh200.sh",
+    "run_vllm_gh200.sh",
+    "preflight_vllm_gh200.sh",
+    "stop_vllm_gh200.sh",
+    "restart_vllm_gh200.sh",
+    "collect_evidence_vllm_gh200.sh",
+)
+
+
+def _script(name: str) -> str:
+    return (OPS / name).read_text(encoding="utf-8")
+
+
+def _all_artifacts() -> str:
+    parts = [(OPS / name).read_text(encoding="utf-8") for name in SCRIPT_NAMES]
+    parts.append(RUNBOOK.read_text(encoding="utf-8"))
+    return "\n".join(parts)
+
+
+def test_task8_artifacts_exist_with_the_owned_file_map():
+    expected = [*(OPS / name for name in SCRIPT_NAMES), RUNBOOK]
+    missing = [str(path.relative_to(ROOT)) for path in expected if not path.is_file()]
+
+    assert not missing, f"missing Task 8 artifacts: {missing}"
+
+
+def test_every_operations_script_is_fail_closed_and_private():
+    for name in SCRIPT_NAMES:
+        source = _script(name)
+        assert source.startswith("#!/usr/bin/env bash\n")
+        assert "set -euo pipefail" in source
+        assert "umask 077" in source
+
+
+def test_build_script_has_exact_pins_checkout_attestation_and_build_recipe():
+    source = _script("build_vllm_gh200.sh")
+
+    for fragment in (
+        'VLLM_TAG="v0.27.1"',
+        'VLLM_COMMIT="6e448d0ea9bf3d88d898b65449ca6dc2aec170ac"',
+        "https://github.com/vllm-project/vllm.git",
+        'git -C "$VLLM_SOURCE_DIR" checkout --detach "$VLLM_COMMIT"',
+        'git -C "$VLLM_SOURCE_DIR" rev-parse HEAD',
+        'refs/tags/$VLLM_TAG^{commit}',
+        "DOCKER_BUILDKIT=1 sudo docker build .",
+        "--file docker/Dockerfile",
+        "--target vllm-openai",
+        "--platform linux/arm64",
+        "--tag benchme/vllm-gh200:0.27.1-6e448d0",
+        "--build-arg max_jobs=66",
+        "--build-arg nvcc_threads=2",
+        "--build-arg BUILD_BASE_IMAGE=pytorch/manylinuxaarch64-builder:cuda13.0",
+        "--build-arg 'torch_cuda_arch_list=9.0 10.0+PTX'",
+        'record source_tag "$VLLM_TAG"',
+        'record source_commit "$VLLM_COMMIT"',
+        "record image_id",
+        "record repo_digest",
+        "record started_at_utc",
+        "record ended_at_utc",
+        "record recipe_sha256",
+    ):
+        assert fragment in source, fragment
+
+    assert "CUDA_BUILDER_IMAGE=\"pytorch/manylinuxaarch64-builder:cuda13.0\"" in source
+    assert "--gpus all" in source
+    assert "580.105.08" in source
+    assert "nvcc --version" in source
+    assert "uname -m" in source
+    assert "uname -srv" in source
+    assert "docker version" in source
+    assert "CUDA 12" not in source
+    assert "cuda12" not in source.lower()
+
+
+def test_run_script_has_exact_private_bf16_qwen_recipe_and_cli_gate():
+    source = _script("run_vllm_gh200.sh")
+
+    for fragment in (
+        'CONTAINER_NAME="benchme-qwen38"',
+        'IMAGE="benchme/vllm-gh200:0.27.1-6e448d0"',
+        'MODEL="Qwen/Qwen3.8-27B"',
+        'MODEL_REVISION="1d4bf0f2ff6012fd82039f2fa52739d0dd7c60c0"',
+        'SERVED_MODEL_NAME="benchme-qwen3.8-27b-bf16"',
+        "--gpus all",
+        "--ipc=host",
+        "--publish 127.0.0.1:8000:8000",
+        "--volume /opt/benchme/hf-cache:/root/.cache/huggingface",
+        "--host 0.0.0.0 --port 8000",
+        "--dtype bfloat16",
+        "--language-model-only",
+        "--max-model-len 131072",
+        "--max-num-seqs 8",
+        "--gpu-memory-utilization 0.92",
+        "--enable-prefix-caching",
+        "--reasoning-parser qwen3",
+        "--structured-outputs-config.enable_in_reasoning=True",
+        "--enable-per-request-metrics",
+        "vllm serve --help",
+        "--entrypoint vllm",
+        "--language-model-only",
+        "--reasoning-parser",
+        "--enable-per-request-metrics",
+        "--structured-outputs-config.enable_in_reasoning",
+        "container inspect",
+        "already exists",
+        "docker stop",
+        "docker rm",
+    ):
+        assert fragment in source, fragment
+
+    for forbidden in (
+        "--quantization",
+        "--load-format",
+        "--fp8",
+        "fp8",
+        "--speculative-config",
+        "mtp",
+        "sglang",
+        "--tool-call-parser",
+        "--enable-auto-tool-choice",
+    ):
+        assert forbidden not in source.lower(), forbidden
+
+
+def test_preflight_and_evidence_scripts_are_read_only_and_redaction_safe():
+    preflight = _script("preflight_vllm_gh200.sh")
+    collect = _script("collect_evidence_vllm_gh200.sh")
+
+    for source in (preflight, collect):
+        assert "docker run" not in source.lower() or "serve --help" in source
+        assert "docker image inspect" in source
+        assert "docker container inspect" in source
+        assert "--format" in source
+        assert "Config.Env" not in source
+        assert "docker inspect --format '{{json" not in source
+        assert "printenv" not in source
+        assert "/proc/" not in source
+        assert "record started_at_utc" in source
+        assert "record ended_at_utc" in source
+        assert "record recipe_sha256" in source
+        assert "record image_id" in source
+        assert "record repo_digest" in source
+        assert "record driver_version" in source
+        assert "record cuda_version" in source
+        assert "record docker_version" in source
+        assert "record kernel" in source
+        assert "record arch" in source
+        assert "set -o noclobber" in source
+
+
+def test_lifecycle_scripts_refuse_implicit_replacement_and_remove_only_named_container():
+    stop = _script("stop_vllm_gh200.sh")
+    restart = _script("restart_vllm_gh200.sh")
+
+    assert "docker container inspect \"$CONTAINER_NAME\"" in stop
+    assert "docker stop --time 30 \"$CONTAINER_NAME\"" in stop
+    assert "docker rm \"$CONTAINER_NAME\"" not in stop
+    assert '"$SCRIPT_DIR/stop_vllm_gh200.sh"' in restart
+    assert 'sudo docker rm "$CONTAINER_NAME"' in restart
+    assert "docker rm -f" not in restart
+    assert "rm -rf" not in restart
+
+
+def test_scripts_never_copy_the_benchme_repository_or_use_public_bindings():
+    for name in SCRIPT_NAMES:
+        source = _script(name)
+        lowered = source.lower()
+        assert "scp" not in lowered
+        assert "rsync" not in lowered
+        assert "miner/" not in lowered
+        assert "benchme.git" not in lowered
+        assert "--publish 0.0.0.0" not in lowered
+
+        clone_lines = [line for line in lowered.splitlines() if "git clone" in line]
+        assert all("vllm_repository" in line for line in clone_lines)
+        if clone_lines:
+            assert "https://github.com/vllm-project/vllm.git" in lowered
+
+
+def test_runbook_has_operator_commands_and_explicit_safety_boundaries():
+    text = RUNBOOK.read_text(encoding="utf-8")
+
+    for fragment in (
+        "build_vllm_gh200.sh",
+        "run_vllm_gh200.sh",
+        "preflight_vllm_gh200.sh",
+        "stop_vllm_gh200.sh",
+        "restart_vllm_gh200.sh",
+        "collect_evidence_vllm_gh200.sh",
+        '$env:BENCHME_QWEN_BASE_URL = "http://127.0.0.1:18000/v1"',
+        'ssh -i $env:LAMBDA_SSH_KEY -N -L 18000:127.0.0.1:8000 "ubuntu@$env:LAMBDA_HOST"',
+        "/version",
+        "/v1/models",
+        "/metrics",
+        "docker logs",
+        "nvidia-smi",
+        "df -h",
+        "firewall",
+        "loopback",
+        "pytorch/manylinuxaarch64-builder:cuda13.0",
+        "580.105.08",
+        "12.8",
+        "does not force",
+        "2.29 USD/hour",
+        "ephemeral",
+        "termination loses",
+        "never copy the BenchMe repository",
+        "Do not delete the HF cache",
+        "build-*.txt",
+        "preflight-*.txt",
+        "server-*.txt",
+        "runtime-*.txt",
+        "disk-*.txt",
+        "No FP8",
+        "No quantization",
+        "No MTP",
+        "No speculative decoding",
+        "No SGLang",
+        "No tools",
+    ):
+        assert fragment in text, fragment
+
+    assert "LAMBDA_SSH_KEY" in text
+    assert "LAMBDA_HOST" in text
+    assert "scp" in text
+    assert "qwen-evidence" in text
+    assert "miner/out/inference" in text
+    assert "--rm" in text
+    assert "docker rm benchme-qwen38" in text
+
+    for line in text.splitlines():
+        if re.search(r"(?i)\b(?:curl|invoke-(?:webrequest|restmethod))\b", line):
+            assert "127.0.0.1" in line, line
+
+    evidence_copy_lines = [line for line in text.splitlines() if re.search(r"(?i)\b(?:scp|rsync)\b", line)]
+    assert evidence_copy_lines
+    assert all("qwen-evidence" in line for line in evidence_copy_lines)
+    assert all("BenchMe" not in line and "miner/" not in line for line in evidence_copy_lines)
+
+
+def test_no_literal_instance_ip_private_key_material_token_or_host_is_tracked():
+    text = _all_artifacts()
+
+    ips = re.findall(r"(?<![\w])(?:\d{1,3}\.){3}\d{1,3}(?![\w])", text)
+    assert set(ips) <= {"127.0.0.1", "0.0.0.0"}
+    assert not re.search(r"(?i)(?:id_(?:rsa|ed25519)|[A-Za-z0-9_.-]+\.pem|BEGIN [A-Z ]*PRIVATE KEY)", text)
+    assert not re.search(r"(?i)(?:hf_[A-Za-z0-9]{20,}|sk-[A-Za-z0-9]{20,}|ghp_[A-Za-z0-9]{20,}|xox[baprs]-[A-Za-z0-9]{20,})", text)
+    assert not re.search(r"(?i)Authorization\s*:\s*Bearer\s+\S+", text)
+    assert not re.search(r"(?i)ubuntu@(?:[A-Za-z0-9.-]+\.[A-Za-z]{2,}|\d{1,3}(?:\.\d{1,3}){3})", text)
+
+
+@pytest.mark.parametrize("name", SCRIPT_NAMES)
+def test_scripts_parse_with_bash_when_bash_is_available(name: str):
+    candidates = [
+        shutil.which("bash"),
+        r"C:\Program Files\Git\bin\bash.exe",
+        r"C:\Program Files\Git\usr\bin\bash.exe",
+    ]
+    bash = None
+    for candidate in candidates:
+        if not candidate:
+            continue
+        probe = subprocess.run(
+            [candidate, "-c", "exit 0"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if probe.returncode == 0:
+            bash = candidate
+            break
+    if bash is None:
+        pytest.skip("bash is not installed locally; static source checks still apply")
+
+    result = subprocess.run(
+        [bash, "-n", str(OPS / name)],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr

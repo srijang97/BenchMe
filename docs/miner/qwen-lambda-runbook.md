@@ -1,0 +1,247 @@
+# Private Qwen GH200 Lambda runbook
+
+This runbook operates the private, loopback-only Qwen3.8-27B BF16 recipe for
+BenchMe. It is deliberately limited to the six scripts in `ops/qwen/`. The
+scripts are assumed to be installed in `/opt/benchme/ops/qwen` by an
+operator-approved mechanism; this document does not prescribe copying the
+BenchMe repository to Lambda.
+
+Repository boundary: never copy the BenchMe repository to Lambda. The only
+source clone performed by the build script is the pinned vLLM source clone.
+BenchMe prompts, tests, manifests, patches, raw generations, and
+experiment records remain on the local controller.
+
+## Frozen recipe and compatibility gate
+
+The baseline is one exact serving recipe:
+
+| Item | Pin or setting |
+| --- | --- |
+| vLLM tag | `v0.27.1` |
+| vLLM commit | `6e448d0ea9bf3d88d898b65449ca6dc2aec170ac` |
+| vLLM image | `benchme/vllm-gh200:0.27.1-6e448d0` |
+| Model | `Qwen/Qwen3.8-27B` |
+| Model revision | `1d4bf0f2ff6012fd82039f2fa52739d0dd7c60c0` |
+| Precision | BF16 (`bfloat16`) |
+| Context window | `131072` |
+| Maximum sequences | `8` |
+| GPU utilization | `0.92` |
+| Cache | `/opt/benchme/hf-cache` only |
+| Lambda price | `2.29 USD/hour` |
+
+The build base-image recommendation/assumption is the official ARM64/GH200
+builder `pytorch/manylinuxaarch64-builder:cuda13.0`. The build uses
+`max_jobs=66`, `nvcc_threads=2`, and CUDA architectures `9.0 10.0+PTX`.
+There is no alternate builder in this recipe.
+
+The pinned CUDA 13.0 builder must execute with NVIDIA driver `580.105.08`.
+The host's CUDA 12.8 toolkit alone does not force a fallback to a 12.x
+builder. If the driver, builder runtime, architecture, or required vLLM CLI
+flags do not match, stop and create a new reviewed recipe; do not edit the
+command until that review exists.
+
+The host must be ARM64 (`aarch64`/`arm64`). The Docker build is explicitly
+`linux/arm64`. The image is checked for ARM64 before the server starts.
+
+The serving baseline intentionally has:
+
+- No FP8.
+- No quantization.
+- No MTP.
+- No speculative decoding.
+- No SGLang.
+- No tools, shell, MCP, or function calling exposed to the model.
+
+The process listens on `0.0.0.0:8000` only inside its private Docker network
+namespace. Docker publishes it on the host only as
+`127.0.0.1:8000:8000`. Keep the Lambda firewall/security-group policy closed
+to port 8000; a loopback Docker mapping is not a substitute for a firewall.
+
+## Operator variables
+
+Set these in the local PowerShell session without placing their values in the
+repository. Do not paste their values into commands, logs, or evidence:
+
+```powershell
+if ([string]::IsNullOrWhiteSpace($env:LAMBDA_SSH_KEY)) { throw "LAMBDA_SSH_KEY is required" }
+if ([string]::IsNullOrWhiteSpace($env:LAMBDA_HOST)) { throw "LAMBDA_HOST is required" }
+```
+
+The scripts use the `ubuntu` account on the remote instance. The SSH key and
+instance host are supplied only through `LAMBDA_SSH_KEY` and `LAMBDA_HOST`.
+
+## Build the pinned image
+
+Run this from PowerShell after the operations scripts have been installed at
+the documented remote path:
+
+```powershell
+ssh -i $env:LAMBDA_SSH_KEY "ubuntu@$env:LAMBDA_HOST" "bash /opt/benchme/ops/qwen/build_vllm_gh200.sh"
+```
+
+The build script:
+
+1. Records UTC start time, the recipe hash, host architecture/kernel/driver/
+   CUDA/Docker versions, and the source tag/commit.
+2. Clones only `https://github.com/vllm-project/vllm.git` when the pinned vLLM
+   source checkout is absent.
+3. Checks out the exact commit and verifies that `v0.27.1^{commit}` resolves
+   to the same commit before building.
+4. Runs the GPU-visible CUDA 13.0 compatibility gate before `docker build`.
+5. Builds the exact ARM64 image and records image ID and repository digest when
+   Docker provides one.
+
+The build evidence is append-only under `/opt/benchme/qwen-evidence/` and is
+created with restrictive permissions. Existing evidence is never overwritten.
+
+## Preflight and start
+
+The read-only preflight verifies the pinned image architecture, runs the
+image's `vllm serve --help` path (the temporary check uses `docker run --rm`),
+and requires all four serving flags before a
+model can download:
+
+```powershell
+ssh -i $env:LAMBDA_SSH_KEY "ubuntu@$env:LAMBDA_HOST" "bash /opt/benchme/ops/qwen/preflight_vllm_gh200.sh"
+```
+
+The four required flags are `--language-model-only`, `--reasoning-parser`,
+`--enable-per-request-metrics`, and
+`--structured-outputs-config.enable_in_reasoning`. A missing or renamed flag
+is a hard stop requiring a reviewed recipe correction.
+
+Start the named container only after preflight passes:
+
+```powershell
+ssh -i $env:LAMBDA_SSH_KEY "ubuntu@$env:LAMBDA_HOST" "bash /opt/benchme/ops/qwen/run_vllm_gh200.sh"
+```
+
+The start script refuses to replace an existing `benchme-qwen38` container.
+The safe recovery is to inspect logs, run the stop script, explicitly remove
+that one stopped container, and then retry. It never replaces a container or
+reuses a stale evidence file implicitly.
+
+## Readiness, version, model identity, and metrics
+
+The first health check is local to Lambda and does not expose a public
+service:
+
+```powershell
+ssh -i $env:LAMBDA_SSH_KEY "ubuntu@$env:LAMBDA_HOST" "curl --fail --silent --show-error http://127.0.0.1:8000/health"
+```
+
+Create the local tunnel in a separate PowerShell window:
+
+```powershell
+$env:BENCHME_QWEN_BASE_URL = "http://127.0.0.1:18000/v1"
+ssh -i $env:LAMBDA_SSH_KEY -N -L 18000:127.0.0.1:8000 "ubuntu@$env:LAMBDA_HOST"
+```
+
+With the tunnel running, these commands query only the local loopback end:
+
+```powershell
+Invoke-RestMethod "http://127.0.0.1:18000/version"
+Invoke-RestMethod "http://127.0.0.1:18000/v1/models"
+(Invoke-WebRequest "http://127.0.0.1:18000/metrics").Content
+```
+
+The `/v1/models` response must identify the served alias
+`benchme-qwen3.8-27b-bf16`. The version and metrics responses are evidence of
+the endpoint reached through the tunnel; they are not a substitute for the
+image, source, and driver attestation files.
+
+## Logs, GPU memory, and disk
+
+Use bounded log output and host-only diagnostics:
+
+```powershell
+ssh -i $env:LAMBDA_SSH_KEY "ubuntu@$env:LAMBDA_HOST" "sudo docker logs --tail 200 benchme-qwen38"
+ssh -i $env:LAMBDA_SSH_KEY "ubuntu@$env:LAMBDA_HOST" "nvidia-smi --query-gpu=name,driver_version,memory.total,memory.used,memory.free --format=csv,noheader"
+ssh -i $env:LAMBDA_SSH_KEY "ubuntu@$env:LAMBDA_HOST" "df -h /opt/benchme/hf-cache; du -sh /opt/benchme/hf-cache"
+```
+
+The cache is on the instance's ephemeral disk, not an attached persistent
+filesystem. termination loses the cache and requires a fresh
+model download on a later instance. Monitor free disk space before a cold
+start; the model is large and the cache is not a safe place for unrelated
+files.
+
+## Stop, restart, and recovery
+
+Stop keeps the named container available for bounded log inspection:
+
+```powershell
+ssh -i $env:LAMBDA_SSH_KEY "ubuntu@$env:LAMBDA_HOST" "bash /opt/benchme/ops/qwen/stop_vllm_gh200.sh"
+```
+
+Restart safely stops the named container, removes only that stopped container,
+and reruns the complete image/flag preflight before model start:
+
+```powershell
+ssh -i $env:LAMBDA_SSH_KEY "ubuntu@$env:LAMBDA_HOST" "bash /opt/benchme/ops/qwen/restart_vllm_gh200.sh"
+```
+
+For explicit rollback or cleanup after collecting evidence:
+
+```powershell
+ssh -i $env:LAMBDA_SSH_KEY "ubuntu@$env:LAMBDA_HOST" "bash /opt/benchme/ops/qwen/stop_vllm_gh200.sh"
+ssh -i $env:LAMBDA_SSH_KEY "ubuntu@$env:LAMBDA_HOST" "sudo docker rm benchme-qwen38"
+```
+
+The second command is intentionally scoped to the one known container. Do not
+run a broad Docker prune, recursive filesystem delete, or cache delete as part
+of recovery. Do not delete the HF cache by default; preserving it reduces the
+next cold-start cost and keeps the evidence of the deployed recipe intact.
+
+If the instance is no longer needed, stop the instance through the approved
+Lambda control surface immediately after stopping the container. Lambda bills
+by runtime, so billing stop discipline is part of the experiment protocol:
+never leave a GH200 running while waiting for a later analysis step.
+
+## Evidence collection and local allowlist
+
+Collect non-secret runtime, image, driver, GPU-memory, and disk evidence:
+
+```powershell
+ssh -i $env:LAMBDA_SSH_KEY "ubuntu@$env:LAMBDA_HOST" "bash /opt/benchme/ops/qwen/collect_evidence_vllm_gh200.sh"
+```
+
+The collector records UTC start/end, vLLM source tag/commit, model revision,
+recipe hash, ARM64/kernel, driver, host CUDA, Docker, image ID, repository
+digest when available, named-container state, GPU memory, and bounded disk
+measurements. It uses formatted Docker fields only; it never dumps Docker
+environment, command secrets, SSH material, tokens, credential-bearing URLs,
+or public host data.
+
+Copy only the following allowlisted evidence prefixes into the already-created
+local experiment run directory. Set `$RunDir` to that directory; it must be
+inside the relevant local `miner/out/inference/<experiment-id>/runs/<run-id>`
+tree and must not be a new source or repository copy:
+
+```powershell
+$RunDir = (Resolve-Path "miner/out/inference/<experiment-id>/runs/<run-id>").Path
+$EvidenceAllowlist = @(
+  "build-*.txt",
+  "preflight-*.txt",
+  "server-*.txt",
+  "runtime-*.txt",
+  "disk-*.txt"
+)
+foreach ($Pattern in $EvidenceAllowlist) {
+  scp -i $env:LAMBDA_SSH_KEY "ubuntu@$env:LAMBDA_HOST:/opt/benchme/qwen-evidence/$Pattern" $RunDir
+}
+```
+
+Do not copy `.log` files, arbitrary remote paths, the vLLM checkout, the HF
+cache, Docker metadata beyond the collector's formatted fields, or any shell
+environment. Evidence is an audit attachment, not a replacement for the
+controller-owned `run.json`/`calls.jsonl` records.
+
+## Cost and operational stop condition
+
+The GH200 assumption is `2.29 USD/hour`. Record cold-start/model-load time
+separately from warm inference time. A stopped container does not necessarily
+stop instance billing: after the run and evidence copy, stop the Lambda
+instance through the approved control surface. If compatibility or readiness
+fails, stop the container and instance, preserve evidence, and open a new
+reviewed recipe rather than experimenting in place.

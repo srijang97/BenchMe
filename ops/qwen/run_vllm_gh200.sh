@@ -1,0 +1,114 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+
+readonly CONTAINER_NAME="benchme-qwen38"
+readonly IMAGE="benchme/vllm-gh200:0.27.1-6e448d0"
+readonly MODEL="Qwen/Qwen3.8-27B"
+readonly MODEL_REVISION="1d4bf0f2ff6012fd82039f2fa52739d0dd7c60c0"
+readonly SERVED_MODEL_NAME="benchme-qwen3.8-27b-bf16"
+readonly VLLM_TAG="v0.27.1"
+readonly VLLM_COMMIT="6e448d0ea9bf3d88d898b65449ca6dc2aec170ac"
+readonly EVIDENCE_DIR="/opt/benchme/qwen-evidence"
+
+die() {
+  printf 'ERROR: %s\n' "$*" >&2
+  exit 1
+}
+
+utc_now() {
+  date -u '+%Y-%m-%dT%H:%M:%SZ'
+}
+
+reserve_file() {
+  local path="$1"
+  if [[ -e "$path" ]]; then
+    die "refusing to overwrite existing evidence file: $path"
+  fi
+  (set -o noclobber; : > "$path") 2>/dev/null || die "could not reserve evidence file: $path"
+}
+
+record() {
+  printf '%s=%q\n' "$1" "$2" >> "$EVIDENCE_FILE"
+}
+
+mkdir -p "$EVIDENCE_DIR"
+chmod 700 "$EVIDENCE_DIR"
+STAMP="$(date -u '+%Y%m%dT%H%M%SZ')"
+EVIDENCE_FILE="$EVIDENCE_DIR/server-$STAMP.txt"
+reserve_file "$EVIDENCE_FILE"
+
+STARTED_AT="$(utc_now)"
+STATUS="failed"
+finish() {
+  local rc=$?
+  set +e
+  record ended_at_utc "$(utc_now)"
+  record status "$STATUS"
+  exit "$rc"
+}
+trap finish EXIT
+
+RECIPE_SHA256="$(sha256sum "$0" | awk '{print $1}')"
+record started_at_utc "$STARTED_AT"
+record recipe_sha256 "$RECIPE_SHA256"
+record image "$IMAGE"
+record model "$MODEL"
+record model_revision "$MODEL_REVISION"
+record served_model_name "$SERVED_MODEL_NAME"
+record source_tag "$VLLM_TAG"
+record source_commit "$VLLM_COMMIT"
+record arch "$(uname -m)"
+record kernel "$(uname -srv)"
+record driver_version "$(sudo nvidia-smi --query-gpu=driver_version --format=csv,noheader | tr -d '[:space:]')"
+record cuda_version "$(nvcc --version 2>&1 || printf 'unavailable')"
+record docker_version "$(sudo docker version --format '{{.Server.Version}}')"
+
+sudo docker image inspect "$IMAGE" >/dev/null || die "pinned image is not available: $IMAGE"
+IMAGE_ARCH="$(sudo docker image inspect --format '{{.Architecture}}' "$IMAGE")"
+[[ "$IMAGE_ARCH" == "arm64" ]] || die "pinned image architecture is not arm64: $IMAGE_ARCH"
+
+if sudo docker container inspect "$CONTAINER_NAME" >/dev/null 2>&1; then
+  die "container already exists: $CONTAINER_NAME; run docker stop, then docker rm $CONTAINER_NAME explicitly before retrying"
+fi
+
+# The pinned image must execute the vllm serve --help path before model download/start.
+HELP_OUTPUT="$(
+  sudo docker run --rm --gpus all --platform linux/arm64 --entrypoint vllm "$IMAGE" serve --help 2>&1
+)"
+for REQUIRED_FLAG in \
+  "--language-model-only" \
+  "--reasoning-parser" \
+  "--enable-per-request-metrics" \
+  "--structured-outputs-config.enable_in_reasoning"; do
+  grep -Fq -- "$REQUIRED_FLAG" <<< "$HELP_OUTPUT" || die "pinned image does not advertise required flag: $REQUIRED_FLAG"
+done
+
+sudo install -d -m 700 /opt/benchme/hf-cache
+CONTAINER_ID="$(sudo docker run --detach --name benchme-qwen38 \
+  --gpus all --ipc=host \
+  --publish 127.0.0.1:8000:8000 \
+  --volume /opt/benchme/hf-cache:/root/.cache/huggingface \
+  benchme/vllm-gh200:0.27.1-6e448d0 \
+  Qwen/Qwen3.8-27B \
+  --revision 1d4bf0f2ff6012fd82039f2fa52739d0dd7c60c0 \
+  --served-model-name benchme-qwen3.8-27b-bf16 \
+  --host 0.0.0.0 --port 8000 \
+  --dtype bfloat16 \
+  --language-model-only \
+  --max-model-len 131072 \
+  --max-num-seqs 8 \
+  --gpu-memory-utilization 0.92 \
+  --enable-prefix-caching \
+  --reasoning-parser qwen3 \
+  --structured-outputs-config.enable_in_reasoning=True \
+  --enable-per-request-metrics)"
+
+record container_id "$CONTAINER_ID"
+record image_id "$(sudo docker image inspect --format '{{.Id}}' "$IMAGE")"
+record repo_digest "$(sudo docker image inspect --format '{{join .RepoDigests ","}}' "$IMAGE" 2>/dev/null || printf 'unavailable')"
+record host_publish "127.0.0.1:8000:8000"
+record container_listen "0.0.0.0:8000"
+record hf_cache "/opt/benchme/hf-cache"
+STATUS="started"
+printf 'started %s (%s)\n' "$CONTAINER_NAME" "$CONTAINER_ID"
