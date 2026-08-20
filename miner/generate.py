@@ -1954,9 +1954,6 @@ def run_generation(pilot=True, family=None, limit=None, dry_run=False,
                             formatted_chunks.append(rt)
                     regions_text = "\n".join(formatted_chunks)
 
-                out_dir = patches_root / sha12
-                out_dir.mkdir(parents=True, exist_ok=True)
-
                 for sem_idx, angle in enumerate(prompts.ANGLES, 1):
                     if provider == "qwen" and (sha, "semantic", sem_idx) in qwen_clean:
                         print(f"  [semantic] angle {sem_idx} already generated cleanly, skipping (resume)")
@@ -2020,6 +2017,8 @@ def run_generation(pilot=True, family=None, limit=None, dry_run=False,
                         patch_text = "".join(diff_parts)
                         if _nonempty_patch(patch_text):
                             patch_name = f"semantic-{sem_idx:02d}.patch"
+                            out_dir = patches_root / sha12
+                            out_dir.mkdir(parents=True, exist_ok=True)
                             patch_file = out_dir / patch_name
                             with open(patch_file, "w", encoding="utf-8") as pf:
                                 pf.write(patch_text)
@@ -2131,9 +2130,6 @@ def run_generation(pilot=True, family=None, limit=None, dry_run=False,
                     prompt_text = prompts.build_alternate_prompt(subject, spec_text, src_parent, path)
                     prompt_sha = prompt_sha256(prompt_text)
 
-                    out_dir = patches_root / sha12
-                    out_dir.mkdir(parents=True, exist_ok=True)
-
                     for alt_idx in range(1, 3):
                         if provider == "qwen" and (sha, "alternate", alt_idx) in qwen_clean:
                             print(f"  [alternate] position {alt_idx} already generated cleanly, skipping (resume)")
@@ -2180,6 +2176,8 @@ def run_generation(pilot=True, family=None, limit=None, dry_run=False,
                             patch_text = make_unified_diff(src_parent, data["full_file"], path)
                             if _nonempty_patch(patch_text):
                                 patch_name = f"alternate-{alt_idx:02d}.patch"
+                                out_dir = patches_root / sha12
+                                out_dir.mkdir(parents=True, exist_ok=True)
                                 patch_file = out_dir / patch_name
                                 with open(patch_file, "w", encoding="utf-8") as pf:
                                     pf.write(patch_text)

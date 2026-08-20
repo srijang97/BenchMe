@@ -936,7 +936,9 @@ def test_claude_semantic_empty_diff_is_no_change_without_patch_file(tmp_path, mo
     for row in rows:
         assert row["patch_path"] is None
         assert row["patch_sha256"] is None
-    assert list(generate.patches_root_for(str(caps_file)).rglob("*.patch")) == []
+    patches_root = generate.patches_root_for(str(caps_file))
+    assert list(patches_root.rglob("*.patch")) == []
+    assert not (patches_root / ("a" * 12)).exists()
     assert all(result.failure is None for result, _family in results)
     assert all(validate_response.validate(result.text, schema_family).ok for result, schema_family in results)
 
@@ -952,7 +954,9 @@ def test_claude_alternate_empty_diff_is_no_change_without_patch_file(tmp_path, m
     for row in rows:
         assert row["patch_path"] is None
         assert row["patch_sha256"] is None
-    assert list(generate.patches_root_for(str(caps_file)).rglob("*.patch")) == []
+    patches_root = generate.patches_root_for(str(caps_file))
+    assert list(patches_root.rglob("*.patch")) == []
+    assert not (patches_root / ("a" * 12)).exists()
     assert all(result.failure is None for result, _family in results)
     assert all(validate_response.validate(result.text, schema_family).ok for result, schema_family in results)
 
