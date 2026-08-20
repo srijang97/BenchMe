@@ -1,5 +1,6 @@
 import hashlib
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -794,3 +795,43 @@ def test_synthetic_cli_is_a_no_call_fixture_and_emits_utf8_json():
     output = json.loads(process.stdout.decode("utf-8"))
     assert output["round_trips"]
     assert any("☃" in json.dumps(row["value"], ensure_ascii=False) for row in output["round_trips"])
+
+
+def test_script_longest_loads_committed_artifact_and_gates_before_missing_endpoint(tmp_path):
+    """Script mode must reach the provider boundary without writing or calling it."""
+    miner_root = Path(qwen_probe.__file__).resolve().parent
+    root = miner_root.parent
+    command = [
+        sys.executable,
+        str(miner_root / "qwen_probe.py"),
+        "longest",
+        "--recipe",
+        str(miner_root / "recipes" / "qwen3.8-27b-bf16-nonthinking.json"),
+        "--experiment-id",
+        "qwen38-longest-nonthinking-v2",
+        "--capsules",
+        str(root / "docs/miner/2026-08-15-pilot-capsules.json"),
+        "--alternate-specs",
+        str(root / "docs/miner/2026-08-19-qwen-paired-alternate-specs.json"),
+        "--tokenizer-counts",
+        str(root / "docs/miner/2026-08-20-qwen-tokenizer-counts.json"),
+        "--output-root",
+        str(tmp_path / "inference"),
+    ]
+    environment = os.environ.copy()
+    environment.pop("BENCHME_QWEN_BASE_URL", None)
+
+    process = subprocess.run(
+        command,
+        cwd=root,
+        env=environment,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert process.returncode == 1
+    assert "Qwen endpoint environment variable BENCHME_QWEN_BASE_URL is missing" in process.stderr
+    assert "PromptPayload" not in process.stderr
+    assert process.stdout == ""
+    assert not (tmp_path / "inference").exists()

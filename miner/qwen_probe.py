@@ -32,6 +32,15 @@ except ImportError:  # pragma: no cover - supports ``python miner/qwen_probe.py`
     import validate_response  # type: ignore
 
 
+if __name__ == "__main__":
+    # Keep qwen_tokenizer_counts runtime-only. A top-level import could observe
+    # this alias while partially initialized.
+    _executing_module = sys.modules[__name__]
+    sys.modules.setdefault("qwen_probe", _executing_module)
+    if __package__:
+        sys.modules.setdefault(f"{__package__}.qwen_probe", _executing_module)
+
+
 FAMILIES = ("spec", "semantic", "alternate")
 SLOTS = ("shortest", "lower_median", "longest")
 APPROVED_LEVELS = (1, 2, 4, 8)
