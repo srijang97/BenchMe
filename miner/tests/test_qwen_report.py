@@ -91,6 +91,7 @@ def test_nearest_rank_percentile_is_exact_for_empty_one_and_ties():
     assert qwen_report.nearest_rank([3, 1, 2, 2], 50) == 2
     assert qwen_report.nearest_rank([3, 1, 2, 2], 95) == 3
     assert qwen_report.nearest_rank([3, 1, 2, 2], 0) == 1
+    assert qwen_report.nearest_rank([1, 2, 3], 33.4) == 2
 
 
 def test_report_aggregates_attempts_by_latest_logical_request_not_attempt_count(tmp_path):
@@ -116,6 +117,18 @@ def test_report_aggregates_attempts_by_latest_logical_request_not_attempt_count(
     assert report["logical_outcomes"][REQ2] == "invalid"
 
 
+def test_latest_logical_attempt_prefers_newer_run_start_over_run_directory_order(tmp_path):
+    root = tmp_path / "exp-v1"
+    older = _run(root, RUN2, "2026-08-20T00:00:00+00:00", "2026-08-20T00:00:10+00:00")
+    newer = _run(root, RUN1, "2026-08-20T00:01:00+00:00", "2026-08-20T00:01:10+00:00")
+    _write_calls(older, [_attempt(RUN2, REQ1, 1, outcome="invalid", validation_ok=False)])
+    _write_calls(newer, [_attempt(RUN1, REQ1, 1, outcome="completed")])
+
+    report = qwen_report.summarize(qwen_report.load_experiment(root))
+
+    assert report["logical_outcomes"][REQ1] == "completed"
+
+
 def test_report_reads_all_runs_manifest_and_optional_patchruns_and_unions_overlap_cost(tmp_path):
     root = tmp_path / "exp-v1"
     run1 = _run(root, RUN1, "2026-08-20T00:00:00+00:00", "2026-08-20T00:00:10+00:00")
@@ -132,8 +145,8 @@ def test_report_reads_all_runs_manifest_and_optional_patchruns_and_unions_overla
                 "family": "semantic",
                 "sha": SHA,
                 "patch_path": "miner/out/inference/exp-v1/p.patch",
+                "manifest_key": f"{SHA}:semantic:1",
                 "validation_reason": None,
-                "execution_key": "patch-1",
             }
         )
         + "\n",
@@ -143,8 +156,7 @@ def test_report_reads_all_runs_manifest_and_optional_patchruns_and_unions_overla
         json.dumps(
             {
                 "experiment_id": "exp-v1",
-                "request_id": REQ1,
-                "execution_key": "patch-1",
+                "patch_path": "miner/out/inference/exp-v1/p.patch",
                 "verdict": "survived",
             }
         )
@@ -174,6 +186,39 @@ def test_family_quality_rules_keep_spec_semantic_and_alternate_separate(tmp_path
         _attempt(RUN1, REQ4, 1, family="alternate", validation_reason=None),
     ]
     _write_calls(run, rows)
+    (root / "specs").mkdir()
+    (root / "specs" / "spec-1.json").write_text(
+        json.dumps(
+            {
+                "provider": "qwen",
+                "experiment_id": "exp-v1",
+                "run_id": RUN1,
+                "request_id": REQ1,
+                "spec": "usable spec",
+                "unclear": False,
+                "leaked": False,
+                "symbols_leaked": [],
+                "failure": None,
+            }
+        ),
+        encoding="utf-8",
+    )
+    (root / "specs" / "spec-2.json").write_text(
+        json.dumps(
+            {
+                "provider": "qwen",
+                "experiment_id": "exp-v1",
+                "run_id": RUN1,
+                "request_id": REQ2,
+                "spec": "unclear spec",
+                "unclear": True,
+                "leaked": False,
+                "symbols_leaked": [],
+                "failure": None,
+            }
+        ),
+        encoding="utf-8",
+    )
     (root / "patches").mkdir()
     (root / "patches" / "manifest.jsonl").write_text(
         "".join(
@@ -204,6 +249,7 @@ def test_family_quality_rules_keep_spec_semantic_and_alternate_separate(tmp_path
                     "request_id": REQ3,
                     "family": "semantic",
                     "patch_path": "semantic.patch",
+                    "manifest_key": f"{SHA}:semantic:1",
                     "validation_reason": None,
                 },
                 {
@@ -212,6 +258,7 @@ def test_family_quality_rules_keep_spec_semantic_and_alternate_separate(tmp_path
                     "request_id": REQ4,
                     "family": "alternate",
                     "patch_path": "alternate.patch",
+                    "manifest_key": f"{SHA}:alternate:1",
                     "validation_reason": None,
                     "divergent": True,
                 },
@@ -224,7 +271,7 @@ def test_family_quality_rules_keep_spec_semantic_and_alternate_separate(tmp_path
             json.dumps(
                 {
                     "experiment_id": "exp-v1",
-                    "request_id": request_id,
+                    "patch_path": "semantic.patch" if request_id == REQ3 else "alternate.patch",
                     "verdict": verdict,
                 }
             )
@@ -264,6 +311,187 @@ def test_report_prints_explicit_denominators_and_null_missing_telemetry(tmp_path
     assert "0/0" not in text or "0/0" in text
 
 
+def test_quality_joins_owning_artifacts_and_patchruns_by_canonical_path(tmp_path):
+    root = tmp_path / "exp-v1"
+    run = _run(root, RUN1, "2026-08-20T00:00:00+00:00", "2026-08-20T00:00:01+00:00")
+    _write_calls(
+        run,
+        [
+            _attempt(
+                RUN1,
+                REQ1,
+                1,
+                family="spec",
+                unclear=True,
+                leaked=True,
+                symbols_leaked=["fabricated"],
+            ),
+            _attempt(
+                RUN1,
+                REQ3,
+                1,
+                family="semantic",
+                validation_reason="syntax_error",
+                downstream_manifest_path="miner/out/inference/exp-v1/patches/manifest.jsonl",
+                downstream_manifest_key=f"{SHA}:semantic:1",
+            ),
+        ],
+    )
+    (root / "specs").mkdir()
+    (root / "specs" / "spec.json").write_text(
+        json.dumps(
+            {
+                "provider": "qwen",
+                "experiment_id": "exp-v1",
+                "run_id": RUN1,
+                "request_id": REQ1,
+                "spec": "owning artifact",
+                "unclear": False,
+                "leaked": False,
+                "symbols_leaked": [],
+                "failure": None,
+            }
+        ),
+        encoding="utf-8",
+    )
+    (root / "patches").mkdir()
+    (root / "patches" / "manifest.jsonl").write_text(
+        json.dumps(
+            {
+                "provider": "qwen",
+                "experiment_id": "exp-v1",
+                "run_id": RUN1,
+                "request_id": REQ3,
+                "family": "semantic",
+                "manifest_key": f"{SHA}:semantic:1",
+                "patch_path": "owned.patch",
+                "validation_reason": None,
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    (root / "patchruns.jsonl").write_text(
+        json.dumps({"patch_path": "owned.patch", "verdict": "survived"}) + "\n",
+        encoding="utf-8",
+    )
+
+    report = qwen_report.summarize(qwen_report.load_experiment(root))
+
+    assert report["families"]["spec"]["usable"] == {"n": 1, "d": 1, "rate": 1.0}
+    assert report["families"]["semantic"]["syntax"] == {"n": 0, "d": 1, "rate": 0.0}
+    assert report["families"]["semantic"]["execution"]["survived"] == {"n": 1, "d": 1, "rate": 1.0}
+
+
+def test_ambiguous_manifest_key_fails_closed(tmp_path):
+    root = tmp_path / "exp-v1"
+    run = _run(root, RUN1, "2026-08-20T00:00:00+00:00", "2026-08-20T00:00:01+00:00")
+    _write_calls(
+        run,
+        [
+            _attempt(
+                RUN1,
+                REQ1,
+                1,
+                family="semantic",
+                downstream_manifest_path="miner/out/inference/exp-v1/patches/manifest.jsonl",
+                downstream_manifest_key="shared-key",
+            )
+        ],
+    )
+    (root / "patches").mkdir()
+    (root / "patches" / "manifest.jsonl").write_text(
+        "".join(
+            json.dumps(
+                {
+                    "experiment_id": "exp-v1",
+                    "run_id": RUN1,
+                    "request_id": request_id,
+                    "family": "semantic",
+                    "manifest_key": "shared-key",
+                    "patch_path": f"{request_id}.patch",
+                    "validation_reason": None,
+                }
+            )
+            + "\n"
+            for request_id in (REQ1, REQ2)
+        ),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(qwen_report.LedgerError, match="ambiguous manifest key"):
+        qwen_report.load_experiment(root)
+
+
+def test_patchrun_request_identity_cannot_override_canonical_patch_path(tmp_path):
+    root = tmp_path / "exp-v1"
+    run = _run(root, RUN1, "2026-08-20T00:00:00+00:00", "2026-08-20T00:00:01+00:00")
+    _write_calls(run, [_attempt(RUN1, REQ3, 1, family="semantic")])
+    (root / "patches").mkdir()
+    (root / "patches" / "manifest.jsonl").write_text(
+        json.dumps(
+            {
+                "experiment_id": "exp-v1",
+                "run_id": RUN1,
+                "request_id": REQ3,
+                "family": "semantic",
+                "manifest_key": f"{SHA}:semantic:1",
+                "patch_path": "owned.patch",
+                "validation_reason": None,
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    (root / "patchruns.jsonl").write_text(
+        json.dumps({"request_id": REQ3, "patch_path": "other.patch", "verdict": "survived"}) + "\n",
+        encoding="utf-8",
+    )
+
+    with pytest.raises(qwen_report.LedgerError, match="patch_path"):
+        qwen_report.summarize(qwen_report.load_experiment(root))
+
+
+def test_malformed_calls_jsonl_fails_closed_with_file_and_line(tmp_path):
+    root = tmp_path / "exp-v1"
+    run = _run(root, RUN1, "2026-08-20T00:00:00+00:00", "2026-08-20T00:00:01+00:00")
+    (run / "calls.jsonl").write_text("{}\nnot-json\n", encoding="utf-8")
+
+    with pytest.raises(qwen_report.LedgerError, match=r"calls\.jsonl:2"):
+        qwen_report.load_experiment(root)
+
+
+def test_mixed_naive_and_aware_run_timestamps_merge_in_utc(tmp_path):
+    root = tmp_path / "exp-v1"
+    run1 = _run(root, RUN1, "2026-08-20T00:00:00", "2026-08-20T00:00:10")
+    run2 = _run(root, RUN2, "2026-08-19T20:00:05-04:00", "2026-08-19T20:00:15-04:00")
+    _write_calls(run1, [_attempt(RUN1, REQ1, 1)])
+    _write_calls(run2, [_attempt(RUN2, REQ2, 1)])
+
+    report = qwen_report.summarize(qwen_report.load_experiment(root))
+
+    assert report["cost"]["operational_wall_seconds"] == 15.0
+
+
+def test_cost_and_telemetry_store_explicit_numerators_and_denominators(tmp_path):
+    root = tmp_path / "exp-v1"
+    run = _run(root, RUN1, "2026-08-20T00:00:00+00:00", "2026-08-20T00:00:01+00:00")
+    _write_calls(run, [_attempt(RUN1, REQ1, 1, prompt_tokens=5)])
+
+    report = qwen_report.summarize(qwen_report.load_experiment(root))
+    cost = report["cost"]
+
+    assert cost["operational_wall"]["seconds"]["numerator"] == 1.0
+    assert cost["operational_wall"]["seconds"]["denominator"] == 1
+    assert cost["per_completed"]["numerator_usd"] == pytest.approx(cost["operational_wall_cost_usd"])
+    assert cost["per_completed"]["denominator_requests"] == 1
+    assert report["telemetry"]["prompt_tokens"]["numerator"] == 1
+    assert report["telemetry"]["prompt_tokens"]["denominator"] == 1
+    text = qwen_report.render(report)
+    assert "numerator_seconds=1.0 / denominator_runs=1" in text
+    assert "numerator_usd=" in text and "denominator_requests=1" in text
+
+
 def test_malformed_or_inconsistent_ledgers_fail_closed(tmp_path):
     root = tmp_path / "exp-v1"
     run = _run(root, RUN1, "2026-08-20T00:00:00+00:00", "2026-08-20T00:00:01+00:00")
@@ -275,6 +503,20 @@ def test_malformed_or_inconsistent_ledgers_fail_closed(tmp_path):
 
     _write_calls(run, [_attempt(RUN1, REQ1, 1), _attempt(RUN1, REQ1, 1)])
     with pytest.raises(qwen_report.LedgerError, match="attempt identity"):
+        qwen_report.load_experiment(root)
+
+
+def test_linked_experiment_id_mismatch_fails_closed(tmp_path):
+    root = tmp_path / "exp-v1"
+    run = _run(root, RUN1, "2026-08-20T00:00:00+00:00", "2026-08-20T00:00:01+00:00")
+    _write_calls(run, [_attempt(RUN1, REQ1, 1)])
+    (root / "patches").mkdir()
+    (root / "patches" / "manifest.jsonl").write_text(
+        json.dumps({"experiment_id": "other-exp", "request_id": REQ1}) + "\n",
+        encoding="utf-8",
+    )
+
+    with pytest.raises(qwen_report.LedgerError, match="manifest experiment_id"):
         qwen_report.load_experiment(root)
 
 

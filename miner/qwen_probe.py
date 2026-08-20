@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import sys
@@ -485,10 +486,12 @@ def _invoke_provider(provider: Any, job: ProbeJob, recipe_hash: str = "0" * 64) 
 
 
 def _nearest_rank(values: Sequence[float], percentile: float) -> float | None:
+    if isinstance(percentile, bool) or not isinstance(percentile, (int, float)) or not 0 <= percentile <= 100:
+        raise ValueError("percentile must be between 0 and 100")
     if not values:
         return None
     ordered = sorted(values)
-    rank = max(1, (len(ordered) * int(percentile) + 99) // 100)
+    rank = max(1, math.ceil(float(percentile) / 100.0 * len(ordered)))
     return ordered[min(rank, len(ordered)) - 1]
 
 
@@ -795,7 +798,11 @@ def build_parser() -> argparse.ArgumentParser:
         command.add_argument("--experiment-id", required=True)
         command.add_argument("--capsules", default=str(PILOT_CAPSULES_PATH))
         command.add_argument("--alternate-specs", required=True)
-        command.add_argument("--tokenizer-counts", required=True, help="JSON map of measured prompt SHA to token count")
+        command.add_argument(
+            "--tokenizer-counts",
+            required=True,
+            help="immutable JSON token-count artifact with tokenizer provenance",
+        )
         command.add_argument("--max-model-length", type=int, default=DEFAULT_MAX_MODEL_LENGTH)
         command.add_argument("--max-output-tokens", type=int, default=DEFAULT_MAX_OUTPUT_TOKENS)
         command.add_argument("--output-root", default=None)
@@ -818,12 +825,39 @@ def _runtime_provider(recipe_path: str) -> Any:
 
 
 def _count_map_tokenizer(path: str) -> Callable[[str], int]:
-    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, ValueError) as exc:
+        raise ProbeError(f"cannot read tokenizer count artifact: {path}: {exc}") from exc
     if not isinstance(data, dict):
-        raise ProbeError("tokenizer counts must be a JSON object")
+        raise ProbeError("tokenizer count artifact must be a JSON object")
+    provenance = data.get("tokenizer")
+    counts = data.get("counts")
+    if not isinstance(provenance, dict) or not isinstance(counts, dict):
+        raise ProbeError("tokenizer provenance and counts are required")
+    if not isinstance(provenance.get("repository"), str) or not provenance["repository"].strip():
+        raise ProbeError("tokenizer provenance repository is required")
+    if not isinstance(provenance.get("revision"), str) or not provenance["revision"].strip():
+        raise ProbeError("tokenizer provenance revision is required")
+    tokenizer_sha = provenance.get("sha256")
+    if (
+        not isinstance(tokenizer_sha, str)
+        or len(tokenizer_sha) != 64
+        or any(char not in "0123456789abcdef" for char in tokenizer_sha)
+    ):
+        raise ProbeError("tokenizer provenance sha256 must be lowercase SHA-256")
+    for digest, value in counts.items():
+        if (
+            not isinstance(digest, str)
+            or len(digest) != 64
+            or any(char not in "0123456789abcdef" for char in digest)
+        ):
+            raise ProbeError("token count keys must be lowercase SHA-256")
+        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+            raise ProbeError("token counts must be non-negative integers")
     def count(prompt: str) -> int:
         digest = hashlib.sha256(prompt.encode("utf-8")).hexdigest()
-        value = data.get(digest)
+        value = counts.get(digest)
         if isinstance(value, bool) or not isinstance(value, int):
             raise ContextBudgetError(f"missing measured tokenizer count for {digest}")
         return value

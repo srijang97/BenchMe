@@ -117,6 +117,10 @@ def test_selection_uses_utf8_bytes_hash_and_lower_median_deterministically():
     assert first["shortest"].prompt == "aaaaa"
 
 
+def test_probe_nearest_rank_uses_ceil_boundary_for_fractional_percentiles():
+    assert qwen_probe._nearest_rank([1.0, 2.0, 3.0], 33.4) == 2.0
+
+
 def test_duplicate_payloads_are_collapsed_with_explicit_canonical_tie_break():
     duplicate = _payload("spec", "b" * 40, "same")
     canonical = _payload("spec", "a" * 40, "same")
@@ -194,6 +198,50 @@ def test_context_budget_uses_injected_tokenizer_and_fails_before_provider(tmp_pa
         )
 
     assert provider.calls == []
+
+
+def test_context_budget_missing_tokenizer_fails_before_provider(tmp_path):
+    provider = _Provider(tmp_path)
+
+    with pytest.raises(qwen_probe.ContextBudgetError, match="real or injected tokenizer"):
+        qwen_probe.run_concurrency(
+            _all_payloads(),
+            levels=[1],
+            provider=provider,
+            tokenizer=None,
+            max_model_length=100,
+            max_output_tokens=10,
+            experiment_id="qwen-probe",
+            output_root=tmp_path / "inference",
+        )
+
+    assert provider.calls == []
+
+
+def test_token_count_artifact_requires_immutable_tokenizer_provenance(tmp_path):
+    digest = hashlib.sha256(b"prompt").hexdigest()
+    path = tmp_path / "token-counts.json"
+    path.write_text(json.dumps({digest: 3}), encoding="utf-8")
+
+    with pytest.raises(qwen_probe.ProbeError, match="tokenizer provenance"):
+        qwen_probe._count_map_tokenizer(str(path))
+
+    path.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "tokenizer": {
+                    "repository": "Qwen/Qwen3.8-27B",
+                    "revision": "tokenizer-revision",
+                    "sha256": "f" * 64,
+                },
+                "counts": {digest: 3},
+            }
+        ),
+        encoding="utf-8",
+    )
+    tokenizer = qwen_probe._count_map_tokenizer(str(path))
+    assert tokenizer("prompt") == 3
 
 
 def test_concurrency_accepts_only_approved_levels_and_runs_27_logical_requests(tmp_path):

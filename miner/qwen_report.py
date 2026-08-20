@@ -13,6 +13,7 @@ import argparse
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import json
+import math
 from pathlib import Path
 import sys
 from typing import Any, Iterable, Mapping, Sequence
@@ -44,6 +45,7 @@ class ExperimentLedger:
     root: Path
     runs: tuple[RunEvidence, ...]
     attempts: tuple[Mapping[str, Any], ...]
+    specs: tuple[Mapping[str, Any], ...]
     manifest: tuple[Mapping[str, Any], ...]
     patchruns: tuple[Mapping[str, Any], ...]
 
@@ -154,6 +156,7 @@ def _validate_attempt(
         raise LedgerError("attempt retry_count must be a non-negative integer")
     if not isinstance(row.get("timestamp"), str) or not row["timestamp"].strip():
         raise LedgerError("attempt timestamp must be a non-empty string")
+    _parse_time(row["timestamp"], "attempt timestamp")
     if not isinstance(row.get("outcome"), str) or not row["outcome"].strip():
         raise LedgerError("attempt outcome must be explicit")
     for field in ("prompt_sha256", "schema_sha256", "recipe_hash"):
@@ -174,8 +177,29 @@ def _validate_linked_rows(rows: Iterable[Mapping[str, Any]], experiment_id: str,
                 raise LedgerError(f"{label} references an unknown run_id")
         if row.get("request_id") is not None:
             _uuid4(row["request_id"], "request_id")
+        if row.get("timestamp") is not None:
+            _parse_time(row["timestamp"], f"{label} timestamp")
         result.append(dict(row))
     return tuple(result)
+
+
+def _load_spec_records(
+    root: Path,
+    experiment_id: str,
+    known_runs: Mapping[str, RunEvidence],
+) -> tuple[dict[str, Any], ...]:
+    specs_root = root / "specs"
+    if not specs_root.exists():
+        return ()
+    rows: list[dict[str, Any]] = []
+    for path in sorted(specs_root.glob("*.json"), key=lambda item: item.name):
+        value = _load_json(path)
+        if not isinstance(value, dict):
+            raise LedgerError(f"spec record must be an object: {path}")
+        row = dict(value)
+        row["_source_path"] = str(path)
+        rows.append(row)
+    return _validate_linked_rows(rows, experiment_id, known_runs, "spec")
 
 
 def load_experiment(
@@ -225,9 +249,11 @@ def load_experiment(
             raise LedgerError("attempt references an unknown run_id")
     manifest = Path(manifest_path) if manifest_path is not None else root / "patches" / "manifest.jsonl"
     patchruns = Path(patchruns_path) if patchruns_path is not None else root / "patchruns.jsonl"
+    specs = _load_spec_records(root, experiment_id, known_runs)
     manifest_rows = _validate_linked_rows(_load_jsonl(manifest, optional=True), experiment_id, known_runs, "manifest")
+    _validate_manifest_identity(manifest_rows)
     patchrun_rows = _validate_linked_rows(_load_jsonl(patchruns, optional=True), experiment_id, known_runs, "patchruns")
-    return ExperimentLedger(experiment_id, root, tuple(runs), tuple(all_attempts), manifest_rows, patchrun_rows)
+    return ExperimentLedger(experiment_id, root, tuple(runs), tuple(all_attempts), specs, manifest_rows, patchrun_rows)
 
 
 def nearest_rank(values: Iterable[float], percentile: float) -> float | None:
@@ -243,7 +269,7 @@ def nearest_rank(values: Iterable[float], percentile: float) -> float | None:
     ordered = sorted(values)
     if not ordered:
         return None
-    rank = max(1, int(__import__("math").ceil(float(percentile) / 100.0 * len(ordered))))
+    rank = max(1, math.ceil(float(percentile) / 100.0 * len(ordered)))
     return ordered[min(rank, len(ordered)) - 1]
 
 
@@ -266,8 +292,8 @@ def _latest_attempts(ledger: ExperimentLedger) -> dict[str, dict[str, Any]]:
     latest: dict[str, tuple[tuple[Any, ...], dict[str, Any]]] = {}
     for row in ledger.attempts:
         run = run_by_id[row["run_id"]]
-        timestamp = row.get("timestamp", "")
-        key = (run.ordinal, row["attempt"], timestamp)
+        timestamp = _parse_time(row["timestamp"], "attempt timestamp").timestamp()
+        key = (run.start.timestamp(), run.ordinal, row["attempt"], timestamp)
         request_id = row["request_id"]
         previous = latest.get(request_id)
         if previous is None or key > previous[0]:
@@ -275,27 +301,179 @@ def _latest_attempts(ledger: ExperimentLedger) -> dict[str, dict[str, Any]]:
     return {request_id: row for request_id, (_key, row) in latest.items()}
 
 
-def _latest_manifest(ledger: ExperimentLedger) -> dict[str, dict[str, Any]]:
-    run_order = {run.run_id: run.ordinal for run in ledger.runs}
+def _record_key(
+    row: Mapping[str, Any],
+    run_by_id: Mapping[str, RunEvidence],
+    index: int,
+) -> tuple[Any, ...]:
+    timestamp = row.get("timestamp")
+    parsed = 0.0 if timestamp is None else _parse_time(timestamp, "linked timestamp").timestamp()
+    run = run_by_id.get(row.get("run_id"))
+    return (
+        run.start.timestamp() if run is not None else -1.0,
+        run.ordinal if run is not None else -1,
+        parsed,
+        index,
+    )
+
+
+def _canonical_manifest_key(row: Mapping[str, Any]) -> str | None:
+    key = row.get("manifest_key")
+    downstream_key = row.get("downstream_manifest_key")
+    if key is not None and downstream_key is not None and key != downstream_key:
+        raise LedgerError("manifest has inconsistent manifest_key/downstream_manifest_key")
+    if key is not None and not isinstance(key, str):
+        raise LedgerError("manifest_key must be a string or null")
+    if downstream_key is not None and not isinstance(downstream_key, str):
+        raise LedgerError("downstream_manifest_key must be a string or null")
+    return key if key is not None else downstream_key
+
+
+def _validate_manifest_identity(rows: Sequence[Mapping[str, Any]]) -> None:
+    by_key: dict[str, str] = {}
+    for row in rows:
+        key = _canonical_manifest_key(row)
+        request_id = row.get("request_id")
+        if key is None or request_id is None:
+            continue
+        previous = by_key.get(key)
+        if previous is not None and previous != request_id:
+            raise LedgerError(f"ambiguous manifest key {key!r} refers to multiple request_id values")
+        by_key[key] = request_id
+
+
+def _latest_records(
+    rows: Sequence[Mapping[str, Any]],
+    ledger: ExperimentLedger,
+    *,
+    label: str,
+) -> dict[str, dict[str, Any]]:
+    run_by_id = {run.run_id: run for run in ledger.runs}
     result: dict[str, tuple[tuple[Any, ...], dict[str, Any]]] = {}
-    for index, row in enumerate(ledger.manifest):
+    for index, row in enumerate(rows):
         request_id = row.get("request_id")
         if request_id is None:
             continue
-        key = (run_order.get(row.get("run_id"), -1), row.get("timestamp", ""), index)
+        key = _record_key(row, run_by_id, index)
         if request_id not in result or key > result[request_id][0]:
             result[request_id] = (key, dict(row))
     return {request_id: row for request_id, (_key, row) in result.items()}
 
 
-def _execution_by_request(ledger: ExperimentLedger) -> dict[str, list[str]]:
+def _latest_manifest(ledger: ExperimentLedger) -> dict[str, dict[str, Any]]:
+    _validate_manifest_identity(ledger.manifest)
+    return _latest_records(ledger.manifest, ledger, label="manifest")
+
+
+def _latest_specs(ledger: ExperimentLedger) -> dict[str, dict[str, Any]]:
+    return _latest_records(ledger.specs, ledger, label="spec")
+
+
+def _artifact_indexes(
+    manifest: Mapping[str, Mapping[str, Any]],
+) -> tuple[dict[str, Mapping[str, Any]], dict[str, Mapping[str, Any]]]:
+    by_key: dict[str, Mapping[str, Any]] = {}
+    by_path: dict[str, Mapping[str, Any]] = {}
+    for row in manifest.values():
+        request_id = row.get("request_id")
+        key = _canonical_manifest_key(row)
+        if key is not None:
+            previous = by_key.get(key)
+            if previous is not None and previous.get("request_id") != request_id:
+                raise LedgerError(f"ambiguous manifest key {key!r} refers to multiple request_id values")
+            by_key[key] = row
+        patch_path = row.get("patch_path")
+        if patch_path is None:
+            continue
+        if not isinstance(patch_path, str) or not patch_path:
+            raise LedgerError("manifest patch_path must be a non-empty string or null")
+        previous = by_path.get(patch_path)
+        if previous is not None and previous.get("request_id") != request_id:
+            raise LedgerError(f"ambiguous patch_path {patch_path!r} refers to multiple request_id values")
+        by_path[patch_path] = row
+    return by_key, by_path
+
+
+def _artifact_links(
+    ledger: ExperimentLedger,
+    latest: Mapping[str, Mapping[str, Any]],
+    manifest: Mapping[str, Mapping[str, Any]],
+    specs: Mapping[str, Mapping[str, Any]],
+) -> dict[str, Mapping[str, Any]]:
+    by_key, _by_path = _artifact_indexes(manifest)
+    expected_path = f"miner/out/inference/{ledger.experiment_id}/patches/manifest.jsonl"
+    links: dict[str, Mapping[str, Any]] = {}
+    for request_id, attempt in latest.items():
+        family = attempt.get("family")
+        owner = specs.get(request_id) if family == "spec" else manifest.get(request_id)
+        downstream_path = attempt.get("downstream_manifest_path")
+        downstream_key = attempt.get("downstream_manifest_key")
+        if downstream_path is not None or downstream_key is not None:
+            if family == "spec":
+                raise LedgerError(f"spec request {request_id} has a downstream manifest link")
+            if not isinstance(downstream_path, str) or downstream_path != expected_path:
+                raise LedgerError(f"request {request_id} has an inconsistent downstream_manifest_path")
+            if not isinstance(downstream_key, str) or not downstream_key:
+                raise LedgerError(f"request {request_id} has an incomplete downstream manifest identity")
+            keyed = by_key.get(downstream_key)
+            if keyed is None:
+                raise LedgerError(f"request {request_id} references unknown downstream manifest key {downstream_key!r}")
+            if keyed.get("request_id") != request_id:
+                raise LedgerError(f"request {request_id} downstream manifest key has inconsistent request identity")
+            owner = keyed
+        if owner is not None:
+            owner_request = owner.get("request_id")
+            if owner_request != request_id:
+                raise LedgerError(f"request {request_id} is linked to an inconsistent artifact request_id")
+            owner_family = owner.get("family")
+            if family != "spec" and owner_family not in (None, family):
+                raise LedgerError(f"request {request_id} artifact family is inconsistent")
+        links[request_id] = owner or {}
+    return links
+
+
+def _execution_by_request(
+    ledger: ExperimentLedger,
+    manifest: Mapping[str, Mapping[str, Any]],
+) -> dict[str, list[str]]:
+    _by_key, by_path = _artifact_indexes(manifest)
+    run_by_id = {run.run_id: run for run in ledger.runs}
+    latest_by_path: dict[str, tuple[tuple[Any, ...], dict[str, Any]]] = {}
+    latest_by_request: dict[str, tuple[tuple[Any, ...], dict[str, Any]]] = {}
     result: dict[str, list[str]] = {}
-    for row in ledger.patchruns:
+    for index, row in enumerate(ledger.patchruns):
+        patch_path = row.get("patch_path")
         request_id = row.get("request_id")
         verdict = row.get("verdict", row.get("status", row.get("outcome")))
-        if request_id is None or not isinstance(verdict, str):
+        if not isinstance(verdict, str) or not verdict:
+            if patch_path is not None or request_id is not None:
+                raise LedgerError(f"patchrun row {index + 1} has no explicit verdict")
             continue
-        result.setdefault(request_id, []).append(verdict)
+        owner = by_path.get(patch_path) if isinstance(patch_path, str) else None
+        if owner is None and isinstance(request_id, str):
+            owner = manifest.get(request_id)
+        if owner is None:
+            continue
+        if isinstance(patch_path, str) and owner.get("patch_path") != patch_path:
+            raise LedgerError("patchrun patch_path disagrees with request identity")
+        owner_request = owner.get("request_id")
+        if request_id is not None and request_id != owner_request:
+            raise LedgerError("patchrun request_id disagrees with canonical patch_path owner")
+        if not isinstance(owner_request, str):
+            raise LedgerError("linked manifest patch has no request_id")
+        key = _record_key(row, run_by_id, index)
+        identity_key = patch_path if isinstance(patch_path, str) else owner_request
+        target = latest_by_path if isinstance(patch_path, str) else latest_by_request
+        previous = target.get(identity_key)
+        if previous is None or key > previous[0]:
+            normalized = dict(row)
+            normalized["_normalized_verdict"] = verdict
+            target[identity_key] = (key, normalized)
+    for patch_path, (_key, row) in latest_by_path.items():
+        owner = by_path[patch_path]
+        result.setdefault(owner["request_id"], []).append(row["_normalized_verdict"])
+    for request_id, (_key, row) in latest_by_request.items():
+        result.setdefault(request_id, []).append(row["_normalized_verdict"])
     return result
 
 
@@ -311,39 +489,77 @@ def _schema_valid(row: Mapping[str, Any]) -> bool:
     return row.get("outcome") == "completed" and row.get("validation_reason") in (None, "")
 
 
-def _family_rows(latest: Mapping[str, Mapping[str, Any]], manifest: Mapping[str, Mapping[str, Any]], family: str) -> list[dict[str, Any]]:
+def _family_rows(
+    latest: Mapping[str, Mapping[str, Any]],
+    artifacts: Mapping[str, Mapping[str, Any]],
+    family: str,
+) -> list[dict[str, Any]]:
     rows = []
     for request_id, attempt in latest.items():
-        linked = manifest.get(request_id, {})
-        actual_family = attempt.get("family") or linked.get("family")
-        if actual_family != family:
+        if attempt.get("family") != family:
             continue
-        row = dict(attempt)
-        row.update({key: value for key, value in linked.items() if key not in {"request_id", "run_id"}})
-        row["request_id"] = request_id
-        rows.append(row)
+        rows.append(
+            {
+                "request_id": request_id,
+                "attempt": attempt,
+                "artifact": artifacts.get(request_id, {}),
+            }
+        )
     return rows
 
 
 def _format_quality(rows: Sequence[Mapping[str, Any]], family: str, execution: Mapping[str, list[str]]) -> dict[str, Any]:
-    eligible = [row for row in rows if not _is_excluded(row)]
-    schema_rows = [row for row in eligible if _schema_valid(row)]
+    def attempt(row: Mapping[str, Any]) -> Mapping[str, Any]:
+        return row["attempt"]
+
+    def artifact(row: Mapping[str, Any]) -> Mapping[str, Any]:
+        return row["artifact"]
+
+    eligible = [
+        row
+        for row in rows
+        if not _is_excluded(attempt(row)) and not _is_excluded(artifact(row))
+    ]
+    schema_rows = [row for row in eligible if _schema_valid(attempt(row))]
     result: dict[str, Any] = {
         "attempted": len(rows),
         "format": _rate(len(schema_rows), len(eligible)),
-        "invalid": _rate(sum(1 for row in eligible if row.get("outcome") == "invalid" or row.get("failure") == "invalid"), len(eligible)),
+        "invalid": _rate(
+            sum(
+                1
+                for row in eligible
+                if attempt(row).get("outcome") == "invalid"
+                or attempt(row).get("failure") == "invalid"
+                or artifact(row).get("failure") == "invalid"
+            ),
+            len(eligible),
+        ),
         "usable": _rate(0, len(schema_rows)),
     }
     if family == "spec":
-        unclear = [row for row in schema_rows if row.get("unclear") is True]
-        leaked = [row for row in schema_rows if row.get("leaked") is True or row.get("symbols_leaked") not in (None, [], ())]
-        usable = [row for row in schema_rows if row.get("unclear") is False and row.get("leaked") is False and row.get("symbols_leaked") in (None, [], ())]
+        unclear = [row for row in schema_rows if artifact(row).get("unclear") is True]
+        leaked = [
+            row
+            for row in schema_rows
+            if artifact(row).get("leaked") is True
+            or artifact(row).get("symbols_leaked") not in (None, [], ())
+        ]
+        usable = [
+            row
+            for row in schema_rows
+            if artifact(row).get("failure") is None
+            and isinstance(artifact(row).get("spec"), str)
+            and bool(artifact(row)["spec"].strip())
+            and artifact(row).get("unclear") is False
+            and artifact(row).get("leaked") is False
+            and artifact(row).get("symbols_leaked") in (None, [], ())
+        ]
         result.update({"unclear": _rate(len(unclear), len(schema_rows)), "leak": _rate(len(leaked), len(schema_rows)), "usable": _rate(len(usable), len(schema_rows))})
         return result
-    syntax = [row for row in schema_rows if row.get("validation_reason") == "syntax_error"]
-    splice = [row for row in schema_rows if row.get("validation_reason") == "splice_error"]
-    drift = [row for row in schema_rows if row.get("validation_reason") == "drift_guard"]
-    patches = [row for row in schema_rows if row.get("patch_path")]
+    syntax = [row for row in schema_rows if artifact(row).get("validation_reason") == "syntax_error"]
+    splice = [row for row in schema_rows if artifact(row).get("validation_reason") == "splice_error"]
+    drift = [row for row in schema_rows if artifact(row).get("validation_reason") == "drift_guard"]
+    patches = [row for row in schema_rows if artifact(row).get("patch_path")]
     result.update(
         {
             "syntax": _rate(len(syntax), len(schema_rows)),
@@ -354,7 +570,12 @@ def _format_quality(rows: Sequence[Mapping[str, Any]], family: str, execution: M
         }
     )
     if family == "alternate":
-        divergent = [row for row in patches if row.get("divergent") is True or row.get("divergence") in (True, "divergent")]
+        divergent = [
+            row
+            for row in patches
+            if artifact(row).get("divergent") is True
+            or artifact(row).get("divergence") in (True, "divergent")
+        ]
         result["divergence"] = _rate(len(divergent), len(patches))
     verdicts: list[str] = []
     for row in rows:
@@ -396,6 +617,8 @@ def _telemetry(latest: Mapping[str, Mapping[str, Any]]) -> dict[str, Any]:
             "p95": nearest_rank(values, 95),
             "measured": len(values),
             "total": total,
+            "numerator": len(values),
+            "denominator": total,
         }
     return result
 
@@ -441,6 +664,25 @@ def _cold_cost(runs: Sequence[RunEvidence]) -> float | None:
     return total if measured else None
 
 
+def _cost_measure(
+    numerator: Any,
+    denominator: int,
+    value: Any,
+    *,
+    numerator_name: str,
+    denominator_name: str,
+    value_name: str,
+) -> dict[str, Any]:
+    return {
+        "numerator": numerator,
+        "denominator": denominator,
+        "value": value,
+        numerator_name: numerator,
+        denominator_name: denominator,
+        value_name: value,
+    }
+
+
 def _cost(ledger: ExperimentLedger, completed: int, schema_valid: int, usable: int) -> dict[str, Any]:
     run_costs = [
         None if run.end is None or run.price is None else (run.end - run.start).total_seconds() / 3600.0 * run.price
@@ -448,33 +690,113 @@ def _cost(ledger: ExperimentLedger, completed: int, schema_valid: int, usable: i
     ]
     seconds, operational = _interval_union(ledger.runs)
     warm_seconds, warm_cost = _interval_union(ledger.runs, warm_only=True)
+    cold_denominator = sum(
+        1
+        for run in ledger.runs
+        if isinstance(run.data.get("cold_start"), Mapping)
+        or isinstance(run.data.get("cold_start_seconds"), (int, float))
+    )
     def per(denominator: int) -> float | None:
         return None if operational is None or denominator == 0 else operational / denominator
+    cold_cost = _cold_cost(ledger.runs)
+    run_denominator = len(ledger.runs)
     return {
         "run_costs_usd": run_costs,
         "operational_wall_seconds": seconds,
         "operational_wall_cost_usd": operational,
         "warm_run_wall_seconds": warm_seconds,
         "warm_run_cost_usd": warm_cost,
-        "cold_start_cost_usd": _cold_cost(ledger.runs),
+        "cold_start_cost_usd": cold_cost,
         "completed_denominator": completed,
         "schema_valid_denominator": schema_valid,
         "usable_denominator": usable,
         "per_completed_usd": per(completed),
         "per_schema_valid_usd": per(schema_valid),
         "per_usable_usd": per(usable),
+        "operational_wall": {
+            "seconds": _cost_measure(
+                seconds,
+                run_denominator,
+                seconds,
+                numerator_name="numerator_seconds",
+                denominator_name="denominator_runs",
+                value_name="value_seconds",
+            ),
+            "usd": _cost_measure(
+                operational,
+                run_denominator,
+                operational,
+                numerator_name="numerator_usd",
+                denominator_name="denominator_runs",
+                value_name="value_usd",
+            ),
+        },
+        "warm_run": {
+            "seconds": _cost_measure(
+                warm_seconds,
+                run_denominator,
+                warm_seconds,
+                numerator_name="numerator_seconds",
+                denominator_name="denominator_runs",
+                value_name="value_seconds",
+            ),
+            "usd": _cost_measure(
+                warm_cost,
+                run_denominator,
+                warm_cost,
+                numerator_name="numerator_usd",
+                denominator_name="denominator_runs",
+                value_name="value_usd",
+            ),
+        },
+        "cold_start": {
+            "usd": _cost_measure(
+                cold_cost,
+                cold_denominator,
+                cold_cost,
+                numerator_name="numerator_usd",
+                denominator_name="denominator_intervals",
+                value_name="value_usd",
+            ),
+        },
+        "per_completed": {
+            "numerator_usd": operational,
+            "denominator_requests": completed,
+            "value_usd": per(completed),
+            "numerator": operational,
+            "denominator": completed,
+            "value": per(completed),
+        },
+        "per_schema_valid": {
+            "numerator_usd": operational,
+            "denominator_requests": schema_valid,
+            "value_usd": per(schema_valid),
+            "numerator": operational,
+            "denominator": schema_valid,
+            "value": per(schema_valid),
+        },
+        "per_usable": {
+            "numerator_usd": operational,
+            "denominator_requests": usable,
+            "value_usd": per(usable),
+            "numerator": operational,
+            "denominator": usable,
+            "value": per(usable),
+        },
     }
 
 
 def summarize(ledger: ExperimentLedger) -> dict[str, Any]:
     latest = _latest_attempts(ledger)
     manifest = _latest_manifest(ledger)
-    execution = _execution_by_request(ledger)
+    specs = _latest_specs(ledger)
+    artifacts = _artifact_links(ledger, latest, manifest, specs)
+    execution = _execution_by_request(ledger, manifest)
     logical_rows = list(latest.values())
     completed = sum(1 for row in logical_rows if row.get("outcome") == "completed")
     schema_valid = sum(1 for row in logical_rows if _schema_valid(row))
     families = {
-        family: _format_quality(_family_rows(latest, manifest, family), family, execution)
+        family: _format_quality(_family_rows(latest, artifacts, family), family, execution)
         for family in ("spec", "semantic", "alternate")
     }
     usable = sum(value["usable"]["n"] for value in families.values())
@@ -491,6 +813,7 @@ def summarize(ledger: ExperimentLedger) -> dict[str, Any]:
         "completed": _rate(completed, len(logical_rows)),
         "schema_valid": _rate(schema_valid, len(logical_rows)),
         "usable_outputs": _rate(usable, len(logical_rows)),
+        "spec_records": len(ledger.specs),
         "manifest_records": len(ledger.manifest),
         "patchrun_records": len(ledger.patchruns),
         "families": families,
@@ -549,19 +872,40 @@ def render(report: Mapping[str, Any]) -> str:
     out.append("")
     out.append("## telemetry")
     for name, metrics in report["telemetry"].items():
-        out.append(f"{name} p50: {'null' if metrics['p50'] is None else metrics['p50']} ({metrics['measured']}/{metrics['total']} measured)")
-        out.append(f"{name} p95: {'null' if metrics['p95'] is None else metrics['p95']} ({metrics['measured']}/{metrics['total']} measured)")
+        out.append(
+            f"{name} p50: {'null' if metrics['p50'] is None else metrics['p50']} "
+            f"({metrics['measured']}/{metrics['total']} measured) ["
+            f"numerator={metrics['numerator']} / denominator={metrics['denominator']}]"
+        )
+        out.append(
+            f"{name} p95: {'null' if metrics['p95'] is None else metrics['p95']} "
+            f"({metrics['measured']}/{metrics['total']} measured) ["
+            f"numerator={metrics['numerator']} / denominator={metrics['denominator']}]"
+        )
     out.append("")
     cost = report["cost"]
     out.extend(
         [
             "## cost",
-            f"operational wall: {_money(cost['operational_wall_cost_usd'])} ({'null' if cost['operational_wall_seconds'] is None else cost['operational_wall_seconds']} seconds)",
-            f"warm-run cost: {_money(cost['warm_run_cost_usd'])}",
-            f"cold-start cost: {_money(cost['cold_start_cost_usd'])}",
-            f"cost/completed: {_money(cost['per_completed_usd'])} (cost/{cost['completed_denominator']})",
-            f"cost/schema-valid: {_money(cost['per_schema_valid_usd'])} (cost/{cost['schema_valid_denominator']})",
-            f"cost/usable: {_money(cost['per_usable_usd'])} (cost/{cost['usable_denominator']})",
+            f"operational wall: {_money(cost['operational_wall_cost_usd'])} "
+            f"({'null' if cost['operational_wall_seconds'] is None else cost['operational_wall_seconds']} seconds; "
+            f"numerator_seconds={cost['operational_wall']['seconds']['numerator']} / "
+            f"denominator_runs={cost['operational_wall']['seconds']['denominator']})",
+            f"warm-run cost: {_money(cost['warm_run_cost_usd'])} "
+            f"(numerator_usd={cost['warm_run']['usd']['numerator']} / "
+            f"denominator_runs={cost['warm_run']['usd']['denominator']})",
+            f"cold-start cost: {_money(cost['cold_start_cost_usd'])} "
+            f"(numerator_usd={cost['cold_start']['usd']['numerator']} / "
+            f"denominator_intervals={cost['cold_start']['usd']['denominator']})",
+            f"cost/completed: {_money(cost['per_completed_usd'])} (cost/{cost['completed_denominator']}) ["
+            f"numerator_usd={cost['per_completed']['numerator_usd']} / "
+            f"denominator_requests={cost['per_completed']['denominator_requests']}]",
+            f"cost/schema-valid: {_money(cost['per_schema_valid_usd'])} (cost/{cost['schema_valid_denominator']}) ["
+            f"numerator_usd={cost['per_schema_valid']['numerator_usd']} / "
+            f"denominator_requests={cost['per_schema_valid']['denominator_requests']}]",
+            f"cost/usable: {_money(cost['per_usable_usd'])} (cost/{cost['usable_denominator']}) ["
+            f"numerator_usd={cost['per_usable']['numerator_usd']} / "
+            f"denominator_requests={cost['per_usable']['denominator_requests']}]",
         ]
     )
     return "\n".join(out)
