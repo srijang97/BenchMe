@@ -42,10 +42,12 @@ class FakeHTTPResponse:
 
 
 class FakeOpener:
-    def __init__(self, *, malformed=None, token_count=3):
+    def __init__(self, *, malformed=None, token_count=3, version_body=None, models_body=None):
         self.calls = []
         self.malformed = malformed
         self.token_count = token_count
+        self.version_body = version_body
+        self.models_body = models_body
         self._seen_prompts = set()
 
     def __call__(self, request, timeout=None):
@@ -62,7 +64,7 @@ class FakeOpener:
             if self.malformed == "duplicate_json_key":
                 return FakeHTTPResponse(b'{"version":"0.27.1","version":"0.27.1"}')
             version = "0.27.0" if self.malformed == "wrong_version" else VLLM_VERSION
-            return FakeHTTPResponse({"version": version})
+            return FakeHTTPResponse(self.version_body if self.version_body is not None else {"version": version})
 
         if request.full_url.endswith("/v1/models"):
             model = {
@@ -75,7 +77,7 @@ class FakeOpener:
             cards = [model]
             if self.malformed == "duplicate_model":
                 cards.append(dict(model))
-            return FakeHTTPResponse({"object": "list", "data": cards})
+            return FakeHTTPResponse(self.models_body if self.models_body is not None else {"object": "list", "data": cards})
 
         assert request.full_url.endswith("/tokenize")
         assert request.get_method() == "POST"
@@ -166,7 +168,7 @@ def _fixture_payloads():
     )
 
 
-def _create_artifact(output, opener):
+def _create_artifact(output, opener, *, identity_callback=None):
     module = _production_module()
     create_artifact = getattr(module, "create_artifact", None)
     if create_artifact is None:
@@ -183,6 +185,7 @@ def _create_artifact(output, opener):
         output_path=output,
         clock=lambda: FIXED_CLOCK,
         opener=opener,
+        identity_callback=identity_callback,
     )
 
 
@@ -296,13 +299,92 @@ def test_artifact_creation_uses_one_version_model_and_tokenize_request_per_ident
     urls = [call["url"] for call in opener.calls]
     assert urls.count("http://127.0.0.1:18000/version") == 1
     assert urls.count("http://127.0.0.1:18000/v1/models") == 1
-    assert urls.count("http://127.0.0.1:18000/v1/tokenize") == 10
+    assert urls.count("http://127.0.0.1:18000/tokenize") == 10
     assert not any(url.endswith("/v1/chat/completions") for url in urls)
     tokenize_calls = [call for call in opener.calls if call["url"].endswith("/tokenize")]
     assert {call["body"]["chat_template_kwargs"]["enable_thinking"] for call in tokenize_calls} == {
         False,
         True,
     }
+
+
+def test_identity_response_bytes_round_trip_in_gate_order_after_exclusive_creation(tmp_path):
+    version_body = b'{ "version": "0.27.1", "note": "caf\xc3\xa9" }\n'
+    models_body = (
+        b'{\n  "object": "list",\n  "data": [{"id": "benchme-qwen3.8-27b-bf16", '
+        b'"root": "Qwen/Qwen3.8-27B", "max_model_len": 131072}],\n  "note": "\xe2\x98\x83"\r\n}\r\n'
+    )
+    output = tmp_path / "counts.json"
+    opener = FakeOpener(version_body=version_body, models_body=models_body)
+    callbacks = []
+
+    encoded = _create_artifact(
+        output,
+        opener,
+        identity_callback=lambda endpoint, body: callbacks.append(
+            (endpoint, body, output.exists())
+        ),
+    )
+
+    assert encoded == output.read_bytes()
+    assert callbacks == [
+        ("/version", version_body, True),
+        ("/v1/models", models_body, True),
+    ]
+    assert [call["url"] for call in opener.calls[:2]] == [
+        "http://127.0.0.1:18000/version",
+        "http://127.0.0.1:18000/v1/models",
+    ]
+    assert not any(call["url"].endswith("/v1/chat/completions") for call in opener.calls)
+
+
+def test_cli_emits_gated_identity_bodies_only_after_success(tmp_path, monkeypatch, capsys):
+    module = _production_module()
+    version_body = b'{ "version": "0.27.1", "note": "caf\xc3\xa9" }\n'
+    models_body = (
+        b'{\n  "object": "list",\n  "data": [{"id": "benchme-qwen3.8-27b-bf16", '
+        b'"root": "Qwen/Qwen3.8-27B", "max_model_len": 131072}],\n  "note": "\xe2\x98\x83"\r\n}\r\n'
+    )
+    opener = FakeOpener(version_body=version_body, models_body=models_body)
+    recipes_root = Path(__file__).resolve().parents[1] / "recipes"
+    output = tmp_path / "counts.json"
+
+    monkeypatch.setattr(module, "derive_eligible_payloads", lambda *_args: _fixture_payloads())
+    monkeypatch.setattr(module.urllib.request, "urlopen", opener)
+    monkeypatch.setenv("BENCHME_QWEN_BASE_URL", BASE_URL)
+
+    assert module.main(
+        [
+            "--capsules",
+            str(module.DEFAULT_PILOT_PATH),
+            "--alternate-specs",
+            str(module.DEFAULT_ALTERNATE_PATH),
+            "--nonthinking-recipe",
+            str(recipes_root / "qwen3.8-27b-bf16-nonthinking.json"),
+            "--thinking-recipe",
+            str(recipes_root / "qwen3.8-27b-bf16-thinking.json"),
+            "--engine-commit",
+            VLLM_COMMIT,
+            "--output",
+            str(output),
+        ]
+    ) == 0
+
+    events = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert [event["event"] for event in events] == [
+        "artifact_created",
+        "identity_response",
+        "identity_response",
+    ]
+    assert [(event["endpoint"], event["body_utf8"]) for event in events[1:]] == [
+        ("/version", version_body.decode("utf-8")),
+        ("/v1/models", models_body.decode("utf-8")),
+    ]
+    assert [event["sha256"] for event in events[1:]] == [
+        hashlib.sha256(version_body).hexdigest(),
+        hashlib.sha256(models_body).hexdigest(),
+    ]
+    assert not any(call["url"].endswith("/v1/chat/completions") for call in opener.calls)
 
 
 def test_existing_output_is_refused_before_network(tmp_path):

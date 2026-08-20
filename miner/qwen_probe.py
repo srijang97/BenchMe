@@ -42,6 +42,14 @@ HOLDOUT_SOURCE_LABEL = "docs/miner/2026-08-19-holdout-capsules.json"
 CENSUS_SOURCE_LABEL = "docs/miner/2026-08-20-census-capsules.json"
 DEFAULT_MAX_OUTPUT_TOKENS = 65_536
 DEFAULT_MAX_MODEL_LENGTH = 131_072
+EXPECTED_MODEL_REPOSITORY = "Qwen/Qwen3.8-27B"
+EXPECTED_MODEL_REVISION = "1d4bf0f2ff6012fd82039f2fa52739d0dd7c60c0"
+EXPECTED_SERVED_MODEL_ALIAS = "benchme-qwen3.8-27b-bf16"
+EXPECTED_VLLM_VERSION = "0.27.1"
+EXPECTED_VLLM_COMMIT = "6e448d0ea9bf3d88d898b65449ca6dc2aec170ac"
+EXPECTED_RECIPE_HASH_NONTHINKING = "5be63326db5a072b6c6d317e0978b24d38229318252e5367b1e031ee4adeba80"
+EXPECTED_RECIPE_HASH_THINKING = "c1e31e432af1567452051a644845bf50c0bb44bf8343612995134968b902afff"
+_SHA256_HEX = frozenset("0123456789abcdef")
 
 
 class ProbeError(ValueError):
@@ -330,6 +338,288 @@ def enforce_context_budget(
     return counts
 
 
+def enforce_all_context_budgets(
+    payloads: Iterable[PromptPayload],
+    *,
+    tokenizer: Callable[[str], int],
+    max_output_tokens: int = DEFAULT_MAX_OUTPUT_TOKENS,
+    server_max_model_length: int = DEFAULT_MAX_MODEL_LENGTH,
+) -> dict[str, int]:
+    """Measure every unique eligible prompt before any provider is used."""
+
+    normalized = tuple(_payload_from(item) for item in payloads)
+    unique, _, _ = _unique_payloads(normalized)
+    return enforce_context_budget(
+        unique,
+        tokenizer=tokenizer,
+        max_output_tokens=max_output_tokens,
+        server_max_model_length=server_max_model_length,
+    )
+
+
+def _reject_duplicate_json_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"duplicate JSON object key: {key!r}")
+        result[key] = value
+    return result
+
+
+def _reject_non_finite_json_constant(value: str) -> Any:
+    raise ValueError(f"non-finite JSON constant is not allowed: {value}")
+
+
+def _read_strict_json(path: Path | str) -> Any:
+    artifact_path = Path(path)
+    try:
+        raw = artifact_path.read_bytes()
+        text = raw.decode("utf-8")
+        return json.loads(
+            text,
+            object_pairs_hook=_reject_duplicate_json_keys,
+            parse_constant=_reject_non_finite_json_constant,
+        )
+    except (OSError, UnicodeError, ValueError) as exc:
+        raise ProbeError(f"cannot read tokenizer count artifact: {artifact_path}: {exc}") from exc
+
+
+def _require_exact_object_keys(value: Any, expected: set[str], name: str) -> dict[str, Any]:
+    if not isinstance(value, dict):
+        raise ProbeError(f"{name} must be an object")
+    actual = set(value)
+    if actual != expected:
+        missing = sorted(expected - actual)
+        extra = sorted(actual - expected)
+        details = []
+        if missing:
+            details.append(f"missing {missing}")
+        if extra:
+            details.append(f"unknown {extra}")
+        raise ProbeError(f"{name} has an invalid schema: {'; '.join(details)}")
+    return value
+
+
+def _require_sha256(value: Any, name: str) -> str:
+    if (
+        not isinstance(value, str)
+        or len(value) != 64
+        or value.lower() != value
+        or any(char not in _SHA256_HEX for char in value)
+    ):
+        raise ProbeError(f"{name} must be a lowercase SHA-256")
+    return value
+
+
+def _artifact_payload_identities(
+    payloads: Iterable[PromptPayload | Mapping[str, Any]],
+) -> tuple[tuple[PromptPayload, ...], list[tuple[str, str]]]:
+    normalized = tuple(_payload_from(item) for item in payloads)
+    if not normalized:
+        raise ProbeError("eligible payloads are required")
+    unique, _, _ = _unique_payloads(normalized)
+    identities = sorted(
+        ((payload.family, payload.prompt_sha256) for payload in unique),
+        key=lambda item: (FAMILIES.index(item[0]), item[1]),
+    )
+    return unique, identities
+
+
+def _artifact_identity_rows(value: Any, name: str) -> list[tuple[str, str]]:
+    if not isinstance(value, list):
+        raise ProbeError(f"{name} must be an array")
+    rows: list[tuple[str, str]] = []
+    seen: set[tuple[str, str]] = set()
+    for index, item in enumerate(value):
+        identity = _require_exact_object_keys(
+            item,
+            {"family", "prompt_sha256"},
+            f"{name}[{index}]",
+        )
+        family = identity["family"]
+        if family not in FAMILIES:
+            raise ProbeError(f"{name}[{index}] has an unknown family")
+        digest = _require_sha256(identity["prompt_sha256"], f"{name}[{index}].prompt_sha256")
+        pair = (family, digest)
+        if pair in seen:
+            raise ProbeError(f"{name} contains a duplicate prompt identity")
+        seen.add(pair)
+        rows.append(pair)
+    return rows
+
+
+def _validate_recipe_identity(recipe: Any) -> None:
+    identity = getattr(recipe, "identity", None)
+    engine = getattr(recipe, "engine", None)
+    sampling = getattr(recipe, "sampling", None)
+    if not isinstance(identity, Mapping) or not isinstance(engine, Mapping) or not isinstance(sampling, Mapping):
+        raise ProbeError("recipe identity is missing")
+    expected_identity = {
+        "provider": "qwen",
+        "model_repository": EXPECTED_MODEL_REPOSITORY,
+        "model_revision": EXPECTED_MODEL_REVISION,
+        "served_model_alias": EXPECTED_SERVED_MODEL_ALIAS,
+        "precision": "BF16",
+        "quantization": None,
+    }
+    if dict(identity) != expected_identity:
+        raise ProbeError("recipe identity does not match the pinned Qwen recipe")
+    if dict(engine) != {"name": "vLLM", "version": EXPECTED_VLLM_VERSION}:
+        raise ProbeError("recipe engine identity does not match the pinned vLLM engine")
+    if sampling.get("max_tokens") != DEFAULT_MAX_OUTPUT_TOKENS:
+        raise ProbeError("recipe max_tokens does not match the fixed context contract")
+    if not isinstance(sampling.get("enable_thinking"), bool):
+        raise ProbeError("recipe chat-template identity is missing")
+
+
+def load_tokenizer_counts(
+    artifact_path: Path,
+    *,
+    recipe: Any,
+    payloads: Iterable[PromptPayload],
+) -> Callable[[str], int]:
+    """Load exactly one validated tokenizer map from the committed artifact."""
+
+    artifact = _read_strict_json(artifact_path)
+    top = _require_exact_object_keys(
+        artifact,
+        {"schema_version", "created_utc", "endpoint_identity", "tokenizer", "maps"},
+        "tokenizer count artifact",
+    )
+    if top["schema_version"] != 1 or isinstance(top["schema_version"], bool):
+        raise ProbeError("tokenizer count artifact schema_version must be 1")
+    if not isinstance(top["created_utc"], str) or not top["created_utc"]:
+        raise ProbeError("tokenizer count artifact created_utc is required")
+
+    endpoint = _require_exact_object_keys(
+        top["endpoint_identity"],
+        {"model_repository", "model_revision", "served_model_alias", "vllm_version", "vllm_commit"},
+        "endpoint_identity",
+    )
+    expected_endpoint = {
+        "model_repository": EXPECTED_MODEL_REPOSITORY,
+        "model_revision": EXPECTED_MODEL_REVISION,
+        "served_model_alias": EXPECTED_SERVED_MODEL_ALIAS,
+        "vllm_version": EXPECTED_VLLM_VERSION,
+        "vllm_commit": EXPECTED_VLLM_COMMIT,
+    }
+    if endpoint != expected_endpoint:
+        raise ProbeError("endpoint identity does not match the pinned Qwen endpoint")
+
+    tokenizer_identity = _require_exact_object_keys(
+        top["tokenizer"],
+        {"repository", "revision", "sha256"},
+        "tokenizer",
+    )
+    if tokenizer_identity["repository"] != EXPECTED_MODEL_REPOSITORY:
+        raise ProbeError("tokenizer repository identity does not match the pinned model")
+    if tokenizer_identity["revision"] != EXPECTED_MODEL_REVISION:
+        raise ProbeError("tokenizer revision identity does not match the pinned model")
+    _require_sha256(tokenizer_identity["sha256"], "tokenizer.sha256")
+
+    maps = _require_exact_object_keys(top["maps"], {"nonthinking", "thinking"}, "maps")
+    _validate_recipe_identity(recipe)
+    recipe_hash = getattr(recipe, "recipe_hash", None)
+    _require_sha256(recipe_hash, "recipe.recipe_hash")
+    selected_names: list[str] = []
+    map_values: dict[str, dict[str, Any]] = {}
+    map_hashes: set[str] = set()
+    for map_name in ("nonthinking", "thinking"):
+        mode = map_name == "thinking"
+        current = _require_exact_object_keys(
+            maps[map_name],
+            {"recipe_canonical_sha256", "chat_template", "eligible_prompt_identities", "counts"},
+            f"maps.{map_name}",
+        )
+        current_hash = _require_sha256(
+            current["recipe_canonical_sha256"],
+            f"maps.{map_name}.recipe_canonical_sha256",
+        )
+        expected_map_hash = {
+            "nonthinking": EXPECTED_RECIPE_HASH_NONTHINKING,
+            "thinking": EXPECTED_RECIPE_HASH_THINKING,
+        }[map_name]
+        if current_hash != expected_map_hash:
+            raise ProbeError(f"maps.{map_name} has the wrong exact recipe hash")
+        if current_hash in map_hashes:
+            raise ProbeError("maps must contain unique recipe hashes")
+        map_hashes.add(current_hash)
+        chat_template = _require_exact_object_keys(
+            current["chat_template"],
+            {"enable_thinking", "add_generation_prompt"},
+            f"maps.{map_name}.chat_template",
+        )
+        if chat_template != {"enable_thinking": mode, "add_generation_prompt": True}:
+            raise ProbeError(f"maps.{map_name} has the wrong chat_template")
+        if bool(getattr(recipe, "sampling")["enable_thinking"]) != mode and current_hash == recipe_hash:
+            raise ProbeError("selected recipe identity does not match its chat_template")
+        map_values[map_name] = current
+        if current_hash == recipe_hash:
+            selected_names.append(map_name)
+    if len(selected_names) != 1:
+        raise ProbeError("artifact must contain exactly one map for the loaded recipe hash")
+
+    tokenizer_identity_for_hash = {
+        "model_repository": EXPECTED_MODEL_REPOSITORY,
+        "model_revision": EXPECTED_MODEL_REVISION,
+        "served_model_alias": EXPECTED_SERVED_MODEL_ALIAS,
+        "engine_name": "vLLM",
+        "engine_version": EXPECTED_VLLM_VERSION,
+        "engine_commit": EXPECTED_VLLM_COMMIT,
+        "tokenize_endpoint": "/tokenize",
+        "recipe_canonical_sha256_nonthinking": map_values["nonthinking"]["recipe_canonical_sha256"],
+        "recipe_canonical_sha256_thinking": map_values["thinking"]["recipe_canonical_sha256"],
+        "add_special_tokens": False,
+        "chat_template_applied": True,
+    }
+    expected_tokenizer_sha256 = hashlib.sha256(
+        json.dumps(
+            tokenizer_identity_for_hash,
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode("utf-8")
+    ).hexdigest()
+    if tokenizer_identity["sha256"] != expected_tokenizer_sha256:
+        raise ProbeError("tokenizer.sha256 does not match the exact tokenizer identity digest")
+
+    _, expected_identities = _artifact_payload_identities(payloads)
+    expected_identity_set = set(expected_identities)
+    for map_name, current in map_values.items():
+        actual_identities = _artifact_identity_rows(
+            current["eligible_prompt_identities"],
+            f"maps.{map_name}.eligible_prompt_identities",
+        )
+        if actual_identities != expected_identities:
+            actual_set = set(actual_identities)
+            if actual_set != expected_identity_set:
+                raise ProbeError(f"maps.{map_name} eligible prompt identities do not match supplied payloads")
+            raise ProbeError(f"maps.{map_name} eligible prompt identities are not canonically ordered")
+        counts = current["counts"]
+        if not isinstance(counts, dict):
+            raise ProbeError(f"maps.{map_name}.counts must be an object")
+        for digest, count in counts.items():
+            _require_sha256(digest, f"maps.{map_name}.counts key")
+            if isinstance(count, bool) or not isinstance(count, int) or count < 0:
+                raise ProbeError(f"maps.{map_name}.counts values must be non-negative integers")
+        expected_hashes = {digest for _, digest in expected_identities}
+        if set(counts) != expected_hashes:
+            raise ProbeError(f"maps.{map_name} count map does not match eligible prompt identities")
+
+    selected = map_values[selected_names[0]]
+    selected_counts = dict(selected["counts"])
+
+    def count(prompt: str) -> int:
+        if not isinstance(prompt, str):
+            raise ContextBudgetError("tokenizer prompt must be text")
+        digest = hashlib.sha256(prompt.encode("utf-8")).hexdigest()
+        if digest not in selected_counts:
+            raise ContextBudgetError(f"missing measured tokenizer count for {digest}")
+        return selected_counts[digest]
+
+    return count
+
+
 def validate_levels(levels: Iterable[int]) -> tuple[int, ...]:
     values = tuple(levels)
     if not values or any(isinstance(level, bool) or not isinstance(level, int) for level in values):
@@ -516,6 +806,46 @@ def _stop_reason(result: Any) -> str | None:
     return None
 
 
+def _longest_result_value(result: Any, name: str) -> Any:
+    value = _value(result, name)
+    if value is not None:
+        return value
+    for attempt in reversed(_result_attempts(result)):
+        attempt_value = attempt.get(name)
+        if attempt_value is not None:
+            return attempt_value
+    return None
+
+
+def _status_or_unknown(value: Any) -> str:
+    return value if isinstance(value, str) and value else "unknown"
+
+
+def _longest_stop(result: Any, job: ProbeJob) -> dict[str, Any] | None:
+    reason = _stop_reason(result)
+    finish_reason = _longest_result_value(result, "finish_reason")
+    failure = _longest_result_value(result, "failure")
+    validation_ok = _longest_result_value(result, "validation_ok")
+    if reason is None:
+        if finish_reason != "stop":
+            reason = "finish_reason_not_stop"
+        elif failure in {"invalid", "apparatus"}:
+            reason = failure
+        elif validation_ok is False:
+            reason = "validation_failed"
+    if reason is None:
+        return None
+    return {
+        "sequence": job.sequence,
+        "family": job.family,
+        "request_id": job.request_id,
+        "reason": reason,
+        "outcome": _status_or_unknown(_longest_result_value(result, "outcome")),
+        "failure": _status_or_unknown(failure),
+        "finish_reason": _status_or_unknown(finish_reason),
+    }
+
+
 def _job_json(job: ProbeJob, result: Any) -> dict[str, Any]:
     return {
         "sequence": job.sequence,
@@ -635,6 +965,31 @@ def longest_payload(payloads: Iterable[PromptPayload | Mapping[str, Any]]) -> Pr
     return max(normalized, key=lambda item: (item.utf8_byte_length, item.prompt_sha256))
 
 
+def longest_payloads_by_family(
+    payloads: Iterable[PromptPayload | Mapping[str, Any]],
+) -> tuple[PromptPayload, ...]:
+    """Select one deterministic longest eligible payload in family order."""
+
+    normalized = ensure_pilot_payloads(payloads)
+    unique, _, _ = _unique_payloads(normalized)
+    selected: list[PromptPayload] = []
+    for family in FAMILIES:
+        family_payloads = [payload for payload in unique if payload.family == family]
+        if not family_payloads:
+            raise ProbeError(f"longest smoke is missing eligible family: {family}")
+        selected.append(
+            max(
+                family_payloads,
+                key=lambda item: (
+                    item.utf8_byte_length,
+                    item.prompt_sha256,
+                    _canonical_tie_key(item),
+                ),
+            )
+        )
+    return tuple(selected)
+
+
 def run_longest(
     payloads: Iterable[PromptPayload | Mapping[str, Any]],
     *,
@@ -644,36 +999,66 @@ def run_longest(
     max_output_tokens: int = DEFAULT_MAX_OUTPUT_TOKENS,
     experiment_id: str = "qwen-longest",
     output_root: Path | str | None = None,
+    clock: Callable[[], Any] | None = None,
 ) -> dict[str, Any]:
-    payload = longest_payload(payloads)
-    enforce_context_budget(
-        [payload],
+    normalized = ensure_pilot_payloads(payloads)
+    counts = enforce_all_context_budgets(
+        normalized,
         tokenizer=tokenizer,
         max_output_tokens=max_output_tokens,
         server_max_model_length=max_model_length,
     )
-    # A one-item panel uses the same exclusive probe evidence contract.
-    store = _make_probe_store(experiment_id, output_root)
-    item = PanelItem(payload, "longest", 1)
-    selected_path = persist_panel(store.probe_dir / "selected.json", [item])
-    job = ProbeJob(item, 1, 0, experiment.new_request_id())
-    result = _invoke_provider(provider, job)
-    rows = _normalise_attempt_rows(
-        store,
-        job,
-        result,
-        inference.canonical_sha256(validate_response.json_schema_for(payload.family)),
-        getattr(getattr(provider, "recipe", None), "recipe_hash", "0" * 64),
-    )
-    experiment.append_attempts(store.calls_jsonl, rows)
+    payloads_by_family = longest_payloads_by_family(normalized)
+    store = _make_probe_store(experiment_id, output_root, clock=clock)
+    items = tuple(PanelItem(payload, "longest", 1) for payload in payloads_by_family)
+    selected_path = persist_panel(store.probe_dir / "selected.json", items)
+    recipe_hash = getattr(getattr(provider, "recipe", None), "recipe_hash", "0" * 64)
+    results: list[Any] = []
+    stop = None
+    for sequence, item in enumerate(items):
+        job = ProbeJob(item, 1, sequence, experiment.new_request_id())
+        result = _invoke_provider(provider, job, recipe_hash)
+        results.append(result)
+        rows = _normalise_attempt_rows(
+            store,
+            job,
+            result,
+            inference.canonical_sha256(validate_response.json_schema_for(item.family)),
+            recipe_hash,
+            clock=clock,
+        )
+        original_attempts = _result_attempts(result)
+        for index, row in enumerate(rows):
+            original = original_attempts[index] if index < len(original_attempts) else {}
+            outcome = original.get("outcome") if "outcome" in original else _value(result, "outcome")
+            failure = original.get("failure") if "failure" in original else _value(result, "failure")
+            row["outcome"] = _status_or_unknown(outcome)
+            row["failure"] = _status_or_unknown(failure)
+        experiment.append_attempts(store.calls_jsonl, rows)
+        stop = _longest_stop(result, job)
+        if stop is not None:
+            break
+    outcomes = [
+        _status_or_unknown(_longest_result_value(result, "outcome"))
+        for result in results
+    ]
+    failures = [
+        _status_or_unknown(_longest_result_value(result, "failure"))
+        for result in results
+    ]
     output = {
         "schema_version": 1,
         "experiment_id": experiment_id,
         "run_id": store.run_id,
         "selected_panel": selected_path.as_posix(),
-        "payload_sha256": payload.prompt_sha256,
-        "utf8_byte_length": payload.utf8_byte_length,
-        "outcome": _value(result, "outcome") or _value(result, "failure"),
+        "selected_payload_sha256": [payload.prompt_sha256 for payload in payloads_by_family],
+        "selected_families": [payload.family for payload in payloads_by_family],
+        "context_tokens": counts,
+        "outcomes": outcomes,
+        "failures": failures,
+        "outcome": outcomes[-1] if outcomes and len(set(outcomes)) == 1 else "mixed",
+        "failure": failures[-1] if failures and len(set(failures)) == 1 else "mixed",
+        "stop": stop,
     }
     with open(store.probe_dir / "probe.json", "x", encoding="utf-8", newline="\n") as handle:
         handle.write(json.dumps(output, sort_keys=True, separators=(",", ":")) + "\n")
@@ -739,52 +1124,13 @@ def _print_utf8(text: str) -> None:
 
 
 def _pilot_payloads(path: Path, alternate_specs: Path | None) -> tuple[PromptPayload, ...]:
-    resolved = path.resolve()
-    if resolved != PILOT_CAPSULES_PATH.resolve():
-        raise ProbeError("longest/concurrency probes may use only the committed 30-capsule pilot")
-    if not path.exists():
-        raise FileNotFoundError(path)
     if alternate_specs is None:
         raise ProbeError("current frozen alternate source is required for the full concurrency panel")
     try:
-        import generate
-        import record
-        import prompts
+        from . import qwen_tokenizer_counts
     except ImportError:  # pragma: no cover - script-style execution path
-        from . import generate, record, prompts  # type: ignore
-    capsules = generate.load_pilot_capsules(path)
-    if len(capsules) != 30:
-        raise ProbeError("pilot source must contain exactly 30 capsules")
-    frozen = generate._load_frozen_alternate_source(alternate_specs)
-    if frozen.error:
-        raise ProbeError(f"frozen alternate source is not eligible: {frozen.error}")
-    validated = record.read_all(record.VALIDATED)
-    contexts = generate._prepare_qwen_contexts(capsules, validated, frozen, None)
-    values: list[PromptPayload] = []
-    for context in contexts:
-        if context.spec_ref_diff or context.spec_regions_text:
-            prompt = prompts.build_spec_prompt(context.subject, context.spec_ref_diff, context.spec_regions_text)
-            values.append(PromptPayload("spec", context.sha, prompt, source=PILOT_SOURCE_LABEL, sample_index=1))
-        if context.mutable_paths:
-            for index, angle in enumerate(prompts.ANGLES, 1):
-                prompt = prompts.build_mutant_prompt(
-                    context.subject,
-                    context.semantic_regions_text,
-                    context.semantic_ref_diff,
-                    angle,
-                    ", ".join(context.mutable_paths),
-                )
-                values.append(PromptPayload("semantic", context.sha, prompt, source=PILOT_SOURCE_LABEL, sample_index=index))
-        if context.frozen_spec_text and len(context.mutable_paths) == 1:
-            for index in (1, 2):
-                prompt = prompts.build_alternate_prompt(
-                    context.subject,
-                    context.frozen_spec_text,
-                    context.sources_parent[context.mutable_paths[0]],
-                    context.mutable_paths[0],
-                )
-                values.append(PromptPayload("alternate", context.sha, prompt, source=PILOT_SOURCE_LABEL, sample_index=index))
-    return tuple(values)
+        import qwen_tokenizer_counts  # type: ignore
+    return qwen_tokenizer_counts.derive_eligible_payloads(path, alternate_specs)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -803,8 +1149,6 @@ def build_parser() -> argparse.ArgumentParser:
             required=True,
             help="immutable JSON token-count artifact with tokenizer provenance",
         )
-        command.add_argument("--max-model-length", type=int, default=DEFAULT_MAX_MODEL_LENGTH)
-        command.add_argument("--max-output-tokens", type=int, default=DEFAULT_MAX_OUTPUT_TOKENS)
         command.add_argument("--output-root", default=None)
         command.set_defaults(command_handler=name)
     concurrency = subparsers.choices["concurrency"]
@@ -824,61 +1168,32 @@ def _runtime_provider(recipe_path: str) -> Any:
     return qwen.QwenClient(recipe, endpoint=endpoint)
 
 
-def _count_map_tokenizer(path: str) -> Callable[[str], int]:
-    try:
-        data = json.loads(Path(path).read_text(encoding="utf-8"))
-    except (OSError, UnicodeError, ValueError) as exc:
-        raise ProbeError(f"cannot read tokenizer count artifact: {path}: {exc}") from exc
-    if not isinstance(data, dict):
-        raise ProbeError("tokenizer count artifact must be a JSON object")
-    provenance = data.get("tokenizer")
-    counts = data.get("counts")
-    if not isinstance(provenance, dict) or not isinstance(counts, dict):
-        raise ProbeError("tokenizer provenance and counts are required")
-    if not isinstance(provenance.get("repository"), str) or not provenance["repository"].strip():
-        raise ProbeError("tokenizer provenance repository is required")
-    if not isinstance(provenance.get("revision"), str) or not provenance["revision"].strip():
-        raise ProbeError("tokenizer provenance revision is required")
-    tokenizer_sha = provenance.get("sha256")
-    if (
-        not isinstance(tokenizer_sha, str)
-        or len(tokenizer_sha) != 64
-        or any(char not in "0123456789abcdef" for char in tokenizer_sha)
-    ):
-        raise ProbeError("tokenizer provenance sha256 must be lowercase SHA-256")
-    for digest, value in counts.items():
-        if (
-            not isinstance(digest, str)
-            or len(digest) != 64
-            or any(char not in "0123456789abcdef" for char in digest)
-        ):
-            raise ProbeError("token count keys must be lowercase SHA-256")
-        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
-            raise ProbeError("token counts must be non-negative integers")
-    def count(prompt: str) -> int:
-        digest = hashlib.sha256(prompt.encode("utf-8")).hexdigest()
-        value = counts.get(digest)
-        if isinstance(value, bool) or not isinstance(value, int):
-            raise ContextBudgetError(f"missing measured tokenizer count for {digest}")
-        return value
-    return count
-
-
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     if args.command == "synthetic":
         _print_utf8(json.dumps({"schema_version": 1, "round_trips": synthetic_round_trips()}, ensure_ascii=False, sort_keys=True) + "\n")
         return 0
     payloads = _pilot_payloads(Path(args.capsules), Path(args.alternate_specs))
-    tokenizer = _count_map_tokenizer(args.tokenizer_counts)
+    recipe = inference.load_recipe(args.recipe)
+    tokenizer = load_tokenizer_counts(
+        Path(args.tokenizer_counts),
+        recipe=recipe,
+        payloads=payloads,
+    )
+    enforce_all_context_budgets(
+        payloads,
+        tokenizer=tokenizer,
+        max_output_tokens=DEFAULT_MAX_OUTPUT_TOKENS,
+        server_max_model_length=DEFAULT_MAX_MODEL_LENGTH,
+    )
     provider = _runtime_provider(args.recipe)
     if args.command == "longest":
         result = run_longest(
             payloads,
             provider=provider,
             tokenizer=tokenizer,
-            max_model_length=args.max_model_length,
-            max_output_tokens=args.max_output_tokens,
+            max_model_length=DEFAULT_MAX_MODEL_LENGTH,
+            max_output_tokens=DEFAULT_MAX_OUTPUT_TOKENS,
             experiment_id=args.experiment_id,
             output_root=args.output_root,
         )
@@ -888,12 +1203,14 @@ def main(argv: Sequence[str] | None = None) -> int:
             levels=args.levels,
             provider=provider,
             tokenizer=tokenizer,
-            max_model_length=args.max_model_length,
-            max_output_tokens=args.max_output_tokens,
+            max_model_length=DEFAULT_MAX_MODEL_LENGTH,
+            max_output_tokens=DEFAULT_MAX_OUTPUT_TOKENS,
             experiment_id=args.experiment_id,
             output_root=args.output_root,
         )
     _print_utf8(json.dumps(result, ensure_ascii=False, sort_keys=True) + "\n")
+    if args.command == "longest" and _value(result, "stop") is not None:
+        return 1
     return 0
 
 
@@ -913,8 +1230,11 @@ __all__ = [
     "build_fixed_panel",
     "build_parser",
     "enforce_context_budget",
+    "enforce_all_context_budgets",
     "ensure_pilot_payloads",
+    "load_tokenizer_counts",
     "longest_payload",
+    "longest_payloads_by_family",
     "main",
     "persist_panel",
     "run_concurrency",

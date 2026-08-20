@@ -661,16 +661,42 @@ Expected: all tests green; dry-run reports planned calls but creates nothing; on
 
 - [ ] Build/start vLLM with the runbook and capture actual host, driver, CUDA, image, vLLM, model revision, load duration, GPU memory, and endpoint model identity. If any pinned value differs, stop and create a documented recipe version; do not silently continue.
 
-- [ ] Open the SSH tunnel and run the synthetic smoke. Then run the longest-payload gate against both schemas/modes needed by the longest real prompt.
+- [ ] Run exactly one local synthetic smoke. This command takes no recipe, endpoint, experiment ID, or input path, makes no network request, and writes no artifact or experiment output:
 
 ```powershell
-python miner/qwen_probe.py synthetic --recipe miner/recipes/qwen3.8-27b-bf16-nonthinking.json --experiment-id qwen38-smoke-v1
-python miner/qwen_probe.py synthetic --recipe miner/recipes/qwen3.8-27b-bf16-thinking.json --experiment-id qwen38-smoke-thinking-v1
-python miner/qwen_probe.py longest --recipe miner/recipes/qwen3.8-27b-bf16-nonthinking.json --experiment-id qwen38-longest-v1
-python miner/qwen_probe.py longest --recipe miner/recipes/qwen3.8-27b-bf16-thinking.json --experiment-id qwen38-longest-thinking-v1
+python miner/qwen_probe.py synthetic
 ```
 
-- [ ] Hard stop if either arm corrupts long strings, mixes reasoning into JSON, lacks a normal finish reason, exceeds 131,072 input-plus-max-output tokens, OOMs, fails schema enforcement, or omits the mandatory identity/attempt ledger. Do not start the pilot by lowering `max_tokens` or changing prompts after seeing a failure; create and review a new recipe version.
+- [ ] Open the SSH tunnel, refuse an existing tokenizer artifact before network, then run the exact tokenize-only measurement against the frozen pilot, frozen paired alternate source, and both committed recipes:
+
+```powershell
+if (Test-Path "docs/miner/2026-08-20-qwen-tokenizer-counts.json") { throw "artifact exists; do not overwrite" }
+$env:BENCHME_QWEN_BASE_URL = "http://127.0.0.1:18000/v1"
+python miner/qwen_tokenizer_counts.py --capsules docs/miner/2026-08-15-pilot-capsules.json --alternate-specs docs/miner/2026-08-19-qwen-paired-alternate-specs.json --nonthinking-recipe miner/recipes/qwen3.8-27b-bf16-nonthinking.json --thinking-recipe miner/recipes/qwen3.8-27b-bf16-thinking.json --engine-commit 6e448d0ea9bf3d88d898b65449ca6dc2aec170ac --output docs/miner/2026-08-20-qwen-tokenizer-counts.json
+if ($LASTEXITCODE -ne 0) { throw "tokenizer measurement failed; no smoke authorized" }
+```
+
+The creator checks that the output path is absent before its first network request,
+writes no partial artifact on failure, and uses only `/version`, `/v1/models`, and
+`/tokenize`. It never calls `/v1/chat/completions`.
+
+- [ ] Commit exactly `docs/miner/2026-08-20-qwen-tokenizer-counts.json` in a separate artifact commit before any generation request. Re-read the committed bytes, verify both recipe-keyed maps and complete `(family,prompt_sha256)` coverage, apply `count + 65536 <= 131072` to every eligible identity under each map, and record the post-commit whole-file SHA-256 only in the development ledger and `docs/AGENTS_LOG.md`.
+
+- [ ] Load those committed bytes and run the two family-longest recipes in order. Each invocation includes the frozen pilot, frozen paired alternate source, and committed tokenizer artifact, persists its selected hashes before calling, and makes exactly three calls in family order `spec`, `semantic`, `alternate`:
+
+```powershell
+$env:BENCHME_QWEN_BASE_URL = "http://127.0.0.1:18000/v1"
+python miner/qwen_probe.py longest --recipe miner/recipes/qwen3.8-27b-bf16-nonthinking.json --experiment-id qwen38-longest-nonthinking-v2 --capsules docs/miner/2026-08-15-pilot-capsules.json --alternate-specs docs/miner/2026-08-19-qwen-paired-alternate-specs.json --tokenizer-counts docs/miner/2026-08-20-qwen-tokenizer-counts.json
+if ($LASTEXITCODE -ne 0) { throw "non-thinking longest smoke stopped" }
+python miner/qwen_probe.py longest --recipe miner/recipes/qwen3.8-27b-bf16-thinking.json --experiment-id qwen38-longest-thinking-v2 --capsules docs/miner/2026-08-15-pilot-capsules.json --alternate-specs docs/miner/2026-08-19-qwen-paired-alternate-specs.json --tokenizer-counts docs/miner/2026-08-20-qwen-tokenizer-counts.json
+if ($LASTEXITCODE -ne 0) { throw "thinking longest smoke stopped" }
+```
+
+The two invocations make exactly six generation calls total. The tokenizer artifact
+commit time must precede the first smoke `calls.jsonl` row timestamp; otherwise the
+smoke is unauthorized.
+
+- [ ] Hard stop if either arm corrupts long strings, mixes reasoning into JSON, lacks a normal finish reason, exceeds 131,072 input-plus-max-output tokens, OOMs, fails schema enforcement, or omits the mandatory identity/attempt ledger. Smoke is apparatus evidence only and cannot change prompt text, either recipe, `max_tokens=65536`, input eligibility, or the frozen predictions. Do not start the pilot by adapting any of them after seeing a failure; create and review a new recipe and prediction version.
 
 - [ ] Codex records exact smoke commands/results in the ledger and Agent Log. No quality claim is made from smoke calls.
 

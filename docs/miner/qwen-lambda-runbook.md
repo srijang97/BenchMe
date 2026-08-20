@@ -235,6 +235,62 @@ The `/v1/models` response must identify the served alias
 the endpoint reached through the tunnel; they are not a substitute for the
 image, source, and driver attestation files.
 
+## Tokenizer measurement and six-call smoke gate
+
+Run one optionless synthetic check from the local BenchMe controller. This is
+the exact synthetic invocation; it uses generated strings only, makes no network
+request, and writes no artifact or experiment output:
+
+```powershell
+python miner/qwen_probe.py synthetic
+```
+
+Before tokenization, refuse an existing artifact and keep the endpoint confined
+to the local tunnel. Then run the exact tokenize-only command against the frozen
+pilot, frozen paired alternate source, and both committed BF16 recipes:
+
+```powershell
+if (Test-Path "docs/miner/2026-08-20-qwen-tokenizer-counts.json") { throw "artifact exists; do not overwrite" }
+$env:BENCHME_QWEN_BASE_URL = "http://127.0.0.1:18000/v1"
+python miner/qwen_tokenizer_counts.py --capsules docs/miner/2026-08-15-pilot-capsules.json --alternate-specs docs/miner/2026-08-19-qwen-paired-alternate-specs.json --nonthinking-recipe miner/recipes/qwen3.8-27b-bf16-nonthinking.json --thinking-recipe miner/recipes/qwen3.8-27b-bf16-thinking.json --engine-commit 6e448d0ea9bf3d88d898b65449ca6dc2aec170ac --output docs/miner/2026-08-20-qwen-tokenizer-counts.json
+if ($LASTEXITCODE -ne 0) { throw "tokenizer measurement failed; no smoke authorized" }
+```
+
+The creator independently refuses a pre-existing output path before its first
+network request. It verifies `/version` and `/v1/models`, measures through
+`/tokenize`, creates the artifact only after all checks pass, and leaves no
+partial artifact after failure. It never calls `/v1/chat/completions`.
+
+Commit exactly
+`docs/miner/2026-08-20-qwen-tokenizer-counts.json` in a separate artifact commit.
+Record the artifact commit hash and time, re-read its committed bytes, and compute
+the whole-file SHA-256 from those bytes. Record that post-commit hash only in
+`docs/miner/qwen-development-ledger.md` and `docs/AGENTS_LOG.md`; do not embed it
+in the artifact. Before constructing a provider, verify both recipe-keyed maps,
+complete `(family,prompt_sha256)` coverage, and `count + 65536 <= 131072` for
+every eligible identity under each map.
+
+Only after that committed-byte gate passes, run the two longest commands in
+recipe order. Each invocation re-derives only the frozen pilot and frozen paired
+alternate source, loads the committed tokenizer artifact, persists the three
+selected hashes before its first call, and makes exactly three generation calls
+in family order `spec`, `semantic`, `alternate`:
+
+```powershell
+$env:BENCHME_QWEN_BASE_URL = "http://127.0.0.1:18000/v1"
+python miner/qwen_probe.py longest --recipe miner/recipes/qwen3.8-27b-bf16-nonthinking.json --experiment-id qwen38-longest-nonthinking-v2 --capsules docs/miner/2026-08-15-pilot-capsules.json --alternate-specs docs/miner/2026-08-19-qwen-paired-alternate-specs.json --tokenizer-counts docs/miner/2026-08-20-qwen-tokenizer-counts.json
+if ($LASTEXITCODE -ne 0) { throw "non-thinking longest smoke stopped" }
+python miner/qwen_probe.py longest --recipe miner/recipes/qwen3.8-27b-bf16-thinking.json --experiment-id qwen38-longest-thinking-v2 --capsules docs/miner/2026-08-15-pilot-capsules.json --alternate-specs docs/miner/2026-08-19-qwen-paired-alternate-specs.json --tokenizer-counts docs/miner/2026-08-20-qwen-tokenizer-counts.json
+if ($LASTEXITCODE -ne 0) { throw "thinking longest smoke stopped" }
+```
+
+The two invocations make exactly six generation calls total. The artifact commit
+time must precede the first smoke `calls.jsonl` row timestamp; if that ordering
+cannot be proved, the smoke is unauthorized and pilot generation remains stopped.
+Stop immediately on any registered smoke failure and preserve its apparatus or
+transport evidence. No token count, smoke result, or generation outcome may alter
+prompt text, either recipe, `max_tokens=65536`, eligibility, or predictions.
+
 ## Logs, GPU memory, and disk
 
 Use bounded log output and host-only diagnostics:

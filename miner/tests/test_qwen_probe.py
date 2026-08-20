@@ -10,6 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import inference
 import qwen_probe
+import qwen_tokenizer_counts
 
 
 def _payload(family, capsule, prompt, *, source="pilot"):
@@ -231,6 +232,65 @@ def _recipe(name):
     )
 
 
+def _tokenizer_identity_sha_for_hashes(nonthinking_hash, thinking_hash):
+    identity = {
+        "model_repository": "Qwen/Qwen3.8-27B",
+        "model_revision": "1d4bf0f2ff6012fd82039f2fa52739d0dd7c60c0",
+        "served_model_alias": "benchme-qwen3.8-27b-bf16",
+        "engine_name": "vLLM",
+        "engine_version": "0.27.1",
+        "engine_commit": "6e448d0ea9bf3d88d898b65449ca6dc2aec170ac",
+        "tokenize_endpoint": "/tokenize",
+        "recipe_canonical_sha256_nonthinking": nonthinking_hash,
+        "recipe_canonical_sha256_thinking": thinking_hash,
+        "add_special_tokens": False,
+        "chat_template_applied": True,
+    }
+    return hashlib.sha256(
+        json.dumps(identity, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+
+
+def _tokenizer_identity_sha(nonthinking, thinking):
+    return _tokenizer_identity_sha_for_hashes(
+        nonthinking.recipe_hash,
+        thinking.recipe_hash,
+    )
+
+
+def _loader_artifact(payloads, nonthinking, thinking, *, tokenizer_sha256=None):
+    identities = [
+        {"family": payload.family, "prompt_sha256": payload.prompt_sha256}
+        for payload in payloads
+    ]
+    identities.sort(key=lambda row: (qwen_probe.FAMILIES.index(row["family"]), row["prompt_sha256"]))
+    artifact = {
+        "schema_version": 1,
+        "created_utc": "2026-08-20T00:00:00Z",
+        "endpoint_identity": {
+            "model_repository": "Qwen/Qwen3.8-27B",
+            "model_revision": "1d4bf0f2ff6012fd82039f2fa52739d0dd7c60c0",
+            "served_model_alias": "benchme-qwen3.8-27b-bf16",
+            "vllm_version": "0.27.1",
+            "vllm_commit": "6e448d0ea9bf3d88d898b65449ca6dc2aec170ac",
+        },
+        "tokenizer": {
+            "repository": "Qwen/Qwen3.8-27B",
+            "revision": "1d4bf0f2ff6012fd82039f2fa52739d0dd7c60c0",
+            "sha256": tokenizer_sha256 or _tokenizer_identity_sha(nonthinking, thinking),
+        },
+        "maps": {},
+    }
+    for recipe, mode in ((nonthinking, False), (thinking, True)):
+        artifact["maps"]["thinking" if mode else "nonthinking"] = {
+            "recipe_canonical_sha256": recipe.recipe_hash,
+            "chat_template": {"enable_thinking": mode, "add_generation_prompt": True},
+            "eligible_prompt_identities": identities,
+            "counts": {payload.prompt_sha256: 65_536 for payload in payloads},
+        }
+    return artifact
+
+
 def test_longest_payloads_by_family_requires_three_deduplicated_family_extremes():
     """Catches the missing three-family selector replacing the old one-payload probe."""
     select = _require_qwen_interface("longest_payloads_by_family")
@@ -286,35 +346,7 @@ def test_loader_selects_exact_recipe_map_and_accepts_context_budget_boundary(tmp
     nonthinking = _recipe("qwen3.8-27b-bf16-nonthinking.json")
     thinking = _recipe("qwen3.8-27b-bf16-thinking.json")
     payloads = tuple(_all_payloads())
-    identities = [
-        {"family": payload.family, "prompt_sha256": payload.prompt_sha256}
-        for payload in payloads
-    ]
-    identities.sort(key=lambda row: (qwen_probe.FAMILIES.index(row["family"]), row["prompt_sha256"]))
-    artifact = {
-        "schema_version": 1,
-        "created_utc": "2026-08-20T00:00:00Z",
-        "endpoint_identity": {
-            "model_repository": "Qwen/Qwen3.8-27B",
-            "model_revision": "1d4bf0f2ff6012fd82039f2fa52739d0dd7c60c0",
-            "served_model_alias": "benchme-qwen3.8-27b-bf16",
-            "vllm_version": "0.27.1",
-            "vllm_commit": "6e448d0ea9bf3d88d898b65449ca6dc2aec170ac",
-        },
-        "tokenizer": {
-            "repository": "Qwen/Qwen3.8-27B",
-            "revision": "1d4bf0f2ff6012fd82039f2fa52739d0dd7c60c0",
-            "sha256": "f" * 64,
-        },
-        "maps": {},
-    }
-    for recipe, mode in ((nonthinking, False), (thinking, True)):
-        artifact["maps"]["thinking" if mode else "nonthinking"] = {
-            "recipe_canonical_sha256": recipe.recipe_hash,
-            "chat_template": {"enable_thinking": mode, "add_generation_prompt": True},
-            "eligible_prompt_identities": identities,
-            "counts": {payload.prompt_sha256: 65_536 for payload in payloads},
-        }
+    artifact = _loader_artifact(payloads, nonthinking, thinking)
     path = tmp_path / "counts.json"
     path.write_text(json.dumps(artifact), encoding="utf-8")
 
@@ -328,6 +360,251 @@ def test_loader_selects_exact_recipe_map_and_accepts_context_budget_boundary(tmp
 
     assert set(counts) == {payload.prompt_sha256 for payload in payloads}
     assert set(counts.values()) == {65_536}
+
+
+def test_loader_rejects_shape_valid_but_wrong_tokenizer_identity_hash(tmp_path):
+    loader = _require_qwen_interface("load_tokenizer_counts")
+    nonthinking = _recipe("qwen3.8-27b-bf16-nonthinking.json")
+    thinking = _recipe("qwen3.8-27b-bf16-thinking.json")
+    payloads = tuple(_all_payloads())
+    artifact = _loader_artifact(
+        payloads,
+        nonthinking,
+        thinking,
+        tokenizer_sha256="f" * 64,
+    )
+    path = tmp_path / "counts-wrong-tokenizer-hash.json"
+    path.write_text(json.dumps(artifact), encoding="utf-8")
+
+    with pytest.raises(qwen_probe.ProbeError, match="tokenizer.sha256"):
+        loader(path, recipe=nonthinking, payloads=payloads)
+
+
+def test_loader_rejects_self_consistent_wrong_nonselected_recipe_hash(tmp_path):
+    loader = _require_qwen_interface("load_tokenizer_counts")
+    nonthinking = _recipe("qwen3.8-27b-bf16-nonthinking.json")
+    thinking = _recipe("qwen3.8-27b-bf16-thinking.json")
+    payloads = tuple(_all_payloads())
+    wrong_thinking_hash = "a" * 64
+    artifact = _loader_artifact(payloads, nonthinking, thinking)
+    artifact["maps"]["thinking"]["recipe_canonical_sha256"] = wrong_thinking_hash
+    artifact["tokenizer"]["sha256"] = _tokenizer_identity_sha_for_hashes(
+        nonthinking.recipe_hash,
+        wrong_thinking_hash,
+    )
+    path = tmp_path / "counts-wrong-thinking-map-hash.json"
+    path.write_text(json.dumps(artifact), encoding="utf-8")
+
+    with pytest.raises(qwen_probe.ProbeError, match="maps.thinking.*recipe"):
+        loader(path, recipe=nonthinking, payloads=payloads)
+
+
+@pytest.mark.parametrize(
+    ("provider_result", "expected_reason"),
+    [
+        (
+            {
+                "text": "",
+                "outcome": "error",
+                "failure": "error",
+                "reason": "worker_exception:RuntimeError: crash",
+                "finish_reason": "stop",
+                "validation_ok": True,
+            },
+            "unexplained_error",
+        ),
+        (
+            {
+                "text": "{}",
+                "outcome": "invalid",
+                "failure": "invalid",
+                "reason": "content rejected",
+                "finish_reason": "stop",
+                "validation_ok": True,
+            },
+            "invalid",
+        ),
+        (
+            {
+                "text": "",
+                "outcome": "apparatus",
+                "failure": "apparatus",
+                "reason": "provider contract failure",
+                "finish_reason": "stop",
+                "validation_ok": True,
+            },
+            "apparatus",
+        ),
+        (
+            {
+                "text": "{}",
+                "outcome": "completed",
+                "failure": None,
+                "reason": "content rejected",
+                "finish_reason": "stop",
+                "validation_ok": False,
+            },
+            "validation_failed",
+        ),
+        (
+            {
+                "text": "{}",
+                "outcome": "completed",
+                "failure": None,
+                "reason": None,
+                "finish_reason": "length",
+                "validation_ok": True,
+            },
+            "finish_reason_not_stop",
+        ),
+    ],
+)
+def test_longest_persists_attempt_then_stops_before_remaining_families(
+    tmp_path,
+    provider_result,
+    expected_reason,
+):
+    class ResultProvider(_Provider):
+        def __call__(self, job):
+            self.calls.append(job)
+            selected = self.root / "inference" / "qwen-probe" / "probes"
+            assert list(selected.rglob("selected.json")), "selection must exist before provider call"
+            return dict(provider_result)
+
+    provider = ResultProvider(tmp_path)
+    result = qwen_probe.run_longest(
+        _all_payloads(),
+        provider=provider,
+        tokenizer=lambda prompt: 1,
+        max_model_length=100,
+        max_output_tokens=10,
+        experiment_id="qwen-probe",
+        output_root=tmp_path / "inference",
+    )
+
+    assert [job.family for job in provider.calls] == ["spec"]
+    assert result["stop"] == {
+        "sequence": 0,
+        "family": "spec",
+        "request_id": provider.calls[0].request_id,
+        "reason": expected_reason,
+        "outcome": provider_result.get("outcome") or "unknown",
+        "failure": provider_result.get("failure") or "unknown",
+        "finish_reason": provider_result.get("finish_reason") or "unknown",
+    }
+    selected = json.loads(Path(result["selected_panel"]).read_text(encoding="utf-8"))
+    assert [row["family"] for row in selected["panel"]] == list(qwen_probe.FAMILIES)
+    calls_path = (
+        tmp_path
+        / "inference"
+        / "qwen-probe"
+        / "runs"
+        / result["run_id"]
+        / "calls.jsonl"
+    )
+    rows = [json.loads(line) for line in calls_path.read_text(encoding="utf-8").splitlines()]
+    assert len(rows) == 1
+    assert rows[0]["family"] == "spec"
+    assert rows[0]["request_id"] == provider.calls[0].request_id
+
+
+def test_longest_success_makes_three_calls_and_has_no_stop(tmp_path):
+    provider = _Provider(tmp_path)
+
+    result = qwen_probe.run_longest(
+        _all_payloads(),
+        provider=provider,
+        tokenizer=lambda prompt: 1,
+        max_model_length=100,
+        max_output_tokens=10,
+        experiment_id="qwen-probe",
+        output_root=tmp_path / "inference",
+    )
+
+    assert [job.family for job in provider.calls] == list(qwen_probe.FAMILIES)
+    assert result["stop"] is None
+    assert result["outcomes"] == ["completed", "completed", "completed"]
+    assert result["failures"] == ["unknown", "unknown", "unknown"]
+
+
+def test_longest_maps_absent_outcome_and_failure_to_unknown(tmp_path):
+    class MissingStatusProvider(_Provider):
+        def __call__(self, job):
+            self.calls.append(job)
+            selected = self.root / "inference" / "qwen-probe" / "probes"
+            assert list(selected.rglob("selected.json")), "selection must exist before provider call"
+            return {
+                "text": "{}",
+                "finish_reason": "stop",
+                "validation_ok": True,
+                "elapsed_ms": 1.0,
+            }
+
+    provider = MissingStatusProvider(tmp_path)
+    result = qwen_probe.run_longest(
+        _all_payloads(),
+        provider=provider,
+        tokenizer=lambda prompt: 1,
+        max_model_length=100,
+        max_output_tokens=10,
+        experiment_id="qwen-probe",
+        output_root=tmp_path / "inference",
+    )
+
+    assert result["outcomes"] == ["unknown", "unknown", "unknown"]
+    assert result["failures"] == ["unknown", "unknown", "unknown"]
+    calls_path = (
+        tmp_path
+        / "inference"
+        / "qwen-probe"
+        / "runs"
+        / result["run_id"]
+        / "calls.jsonl"
+    )
+    rows = [json.loads(line) for line in calls_path.read_text(encoding="utf-8").splitlines()]
+    assert all(row["outcome"] == "unknown" for row in rows)
+    assert all(row["failure"] == "unknown" for row in rows)
+
+
+@pytest.mark.parametrize(("stop", "expected_exit"), [(None, 0), ({"reason": "invalid"}, 1)])
+def test_main_longest_exit_code_reflects_structured_stop(
+    monkeypatch,
+    capsys,
+    stop,
+    expected_exit,
+):
+    payloads = tuple(_all_payloads())
+    recipe = _recipe("qwen3.8-27b-bf16-nonthinking.json")
+    monkeypatch.setattr(qwen_probe, "_pilot_payloads", lambda *args: payloads)
+    monkeypatch.setattr(qwen_probe.inference, "load_recipe", lambda path: recipe)
+    monkeypatch.setattr(
+        qwen_probe,
+        "load_tokenizer_counts",
+        lambda *args, **kwargs: (lambda prompt: 1),
+    )
+    monkeypatch.setattr(qwen_probe, "_runtime_provider", lambda path: object())
+    monkeypatch.setattr(
+        qwen_probe,
+        "run_longest",
+        lambda *args, **kwargs: {"schema_version": 1, "stop": stop},
+    )
+
+    exit_code = qwen_probe.main(
+        [
+            "longest",
+            "--recipe",
+            "recipe.json",
+            "--experiment-id",
+            "qwen-probe",
+            "--alternate-specs",
+            "alternate.json",
+            "--tokenizer-counts",
+            "counts.json",
+        ]
+    )
+
+    assert exit_code == expected_exit
+    assert json.loads(capsys.readouterr().out)["stop"] == stop
 
 
 def test_concurrency_accepts_only_approved_levels_and_runs_27_logical_requests(tmp_path):
@@ -420,6 +697,66 @@ def test_pilot_boundary_rejects_holdout_and_census_payloads():
         qwen_probe.ensure_pilot_payloads(
             [_payload("spec", "a" * 40, "x", source="holdout")]
         )
+
+
+def test_pilot_payloads_delegates_to_canonical_frozen_population(monkeypatch):
+    expected = (_payload("spec", "a" * 40, "delegated"),)
+    calls = []
+
+    def derive(capsules_path, alternate_specs_path):
+        calls.append((capsules_path, alternate_specs_path))
+        return expected
+
+    monkeypatch.setattr(qwen_tokenizer_counts, "derive_eligible_payloads", derive)
+
+    actual = qwen_probe._pilot_payloads(
+        qwen_probe.PILOT_CAPSULES_PATH,
+        qwen_tokenizer_counts.DEFAULT_ALTERNATE_PATH,
+    )
+
+    assert actual is expected
+    assert calls == [
+        (qwen_probe.PILOT_CAPSULES_PATH, qwen_tokenizer_counts.DEFAULT_ALTERNATE_PATH)
+    ]
+
+
+def test_frozen_population_matches_canonical_payloads_and_identity_counts():
+    canonical = qwen_tokenizer_counts.derive_eligible_payloads(
+        qwen_tokenizer_counts.DEFAULT_PILOT_PATH,
+        qwen_tokenizer_counts.DEFAULT_ALTERNATE_PATH,
+    )
+    routed = qwen_probe._pilot_payloads(
+        qwen_probe.PILOT_CAPSULES_PATH,
+        qwen_tokenizer_counts.DEFAULT_ALTERNATE_PATH,
+    )
+
+    def identity(payload):
+        provenance = json.dumps(
+            payload.provenance or {},
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode("utf-8")
+        return (
+            payload.family,
+            payload.capsule_sha,
+            payload.prompt.encode("utf-8"),
+            payload.prompt_sha256,
+            payload.source,
+            payload.sample_index,
+            provenance,
+        )
+
+    assert tuple(identity(payload) for payload in routed) == tuple(
+        identity(payload) for payload in canonical
+    )
+    assert len(routed) == 186
+    assert {family: sum(payload.family == family for payload in routed) for family in qwen_probe.FAMILIES} == {
+        "spec": 30,
+        "semantic": 120,
+        "alternate": 36,
+    }
+    assert len({(payload.family, payload.prompt_sha256) for payload in routed}) == 168
 
 
 def test_synthetic_round_trip_uses_only_generated_strings_and_hard_json_characters():

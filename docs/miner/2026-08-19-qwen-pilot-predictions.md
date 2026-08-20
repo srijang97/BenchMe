@@ -1,8 +1,9 @@
 # Qwen pilot pre-registration and predictions
 
-**Artifact version:** `2026-08-19.v1`
+**Artifact version:** `2026-08-19.v2`
 **Pre-call status:** frozen documentation; commit gate remains with Codex Agent 2
 **Live status:** no Lambda deployment, endpoint call, smoke call, or paid Qwen generation is claimed by this artifact
+**Pre-call amendment (2026-08-20):** Added the tokenizer-count artifact contract and six-call smoke matrix; no prediction was altered.
 
 This pre-registration applies only to the committed 30-capsule pilot. The held-out
 and census selections are not calibration inputs. The paired alternate arm uses the
@@ -37,10 +38,14 @@ has been started.
 qwen38-27b-bf16-nonthinking-pilot-v1
 qwen38-27b-bf16-thinking-pilot-v1
 qwen38-27b-bf16-winner-concurrency-v1
+qwen38-longest-nonthinking-v2
+qwen38-longest-thinking-v2
 ```
 
 The first two IDs are the paired BF16 arms. The third is reserved for the winning
 mode’s fixed concurrency probe and must not be used before the winner decision.
+The final two IDs are smoke-only and produce apparatus evidence only; they are not
+pilot quality arms.
 
 ### Exact file and schema hashes
 
@@ -68,6 +73,77 @@ Its source rows are in the exact order of the pilot file, with full SHA values,
 exact source `spec` values (including `null`), source-record hashes, eligibility,
 and auditable source-model provenance. The artifact contains no reference diff,
 oracle patch, test name, source code, or hidden solution data.
+
+### Tokenizer-count artifact contract
+
+The pre-generation tokenizer evidence path is exactly
+`docs/miner/2026-08-20-qwen-tokenizer-counts.json`. It is an exclusive-create,
+never-overwritten, separately committed source artifact with this exact key set
+and no additional fields:
+
+```text
+{
+  schema_version: 1,
+  created_utc: ISO-8601 UTC with a Z suffix,
+  endpoint_identity: {
+    model_repository, model_revision, served_model_alias,
+    vllm_version, vllm_commit
+  },
+  tokenizer: {repository, revision, sha256},
+  maps: {
+    nonthinking: {
+      recipe_canonical_sha256,
+      chat_template: {enable_thinking: false, add_generation_prompt: true},
+      eligible_prompt_identities: [{family, prompt_sha256}, ...],
+      counts: {prompt_sha256: non-negative integer, ...}
+    },
+    thinking: {
+      recipe_canonical_sha256,
+      chat_template: {enable_thinking: true, add_generation_prompt: true},
+      eligible_prompt_identities: [{family, prompt_sha256}, ...],
+      counts: {prompt_sha256: non-negative integer, ...}
+    }
+  }
+}
+```
+
+The two maps are selected only by these exact canonical recipe hashes:
+
+| map | `recipe_canonical_sha256` |
+|---|---|
+| `nonthinking` | `5be63326db5a072b6c6d317e0978b24d38229318252e5367b1e031ee4adeba80` |
+| `thinking` | `c1e31e432af1567452051a644845bf50c0bb44bf8343612995134968b902afff` |
+
+The embedded `tokenizer.sha256` is SHA-256 of canonical sorted, compact UTF-8
+JSON containing exactly these eleven keys and no others:
+
+```text
+model_repository = "Qwen/Qwen3.8-27B"
+model_revision = "1d4bf0f2ff6012fd82039f2fa52739d0dd7c60c0"
+served_model_alias = "benchme-qwen3.8-27b-bf16"
+engine_name = "vLLM"
+engine_version = "0.27.1"
+engine_commit = "6e448d0ea9bf3d88d898b65449ca6dc2aec170ac"
+tokenize_endpoint = "/tokenize"
+recipe_canonical_sha256_nonthinking = "5be63326db5a072b6c6d317e0978b24d38229318252e5367b1e031ee4adeba80"
+recipe_canonical_sha256_thinking = "c1e31e432af1567452051a644845bf50c0bb44bf8343612995134968b902afff"
+add_special_tokens = false
+chat_template_applied = true
+```
+
+Each map contains the same complete array of unique `(family,prompt_sha256)`
+identities derived only from the frozen pilot and paired alternate source. The
+array is sorted by family order `spec`, `semantic`, `alternate`, then by lowercase
+prompt hash. Its `counts` object has exactly one entry per distinct represented
+prompt hash, sorted by hash. A prompt hash present in more than one family remains
+separate family/hash coverage and must have the same measured count.
+
+The artifact contains no endpoint host, URL, secret, prompt text, token strings,
+or whole-file hash. After committing exactly this path, the controller re-reads
+the committed bytes and records their whole-file SHA-256 only in
+`docs/miner/qwen-development-ledger.md` and `docs/AGENTS_LOG.md`. The artifact
+commit time must precede the first smoke `calls.jsonl` row timestamp.
+Otherwise the smoke is unauthorized.
 
 ### Prompt-panel derivation
 
@@ -126,18 +202,23 @@ new attempt row; it is not a new sample.
 
 ## Hard gates before the first pilot call
 
-Both BF16 recipes must pass synthetic and longest-payload smoke checks before any
-pilot quality call. For every longest visible prompt, the measured tokenizer count
-plus `65536` must be less than or equal to `131072`. A missing tokenizer count is a
-failure, not permission to estimate.
+Both BF16 recipes must pass the single optionless local synthetic smoke and the
+six-call family-longest smoke matrix before any pilot quality call. Before a
+provider is constructed, the committed tokenizer artifact must cover every unique
+eligible `(family,prompt_sha256)` identity under both recipe maps, and every
+measured tokenizer count plus `65536` must be less than or equal to `131072`. A
+missing count or identity is a failure, not permission to estimate.
 
 Stop before the pilot if either arm corrupts long strings, mixes reasoning into the
 JSON body, lacks a normal `stop` finish reason, exceeds the context budget, OOMs,
 fails schema enforcement, or omits the identity/attempt ledger. Do not lower
-`max_tokens` or rewrite prompts after a failure; create a new reviewed recipe and
-prediction version.
+`max_tokens`, rewrite prompts, change either recipe, alter eligibility, or revise
+these predictions after any tokenizer, smoke, or generation outcome; create a new
+reviewed recipe and prediction version.
 
 Smoke calls produce apparatus evidence only. They cannot support a quality claim.
+Each recipe invocation makes exactly three calls in family order `spec`, `semantic`,
+`alternate`; non-thinking followed by thinking makes exactly six calls total.
 
 ## Falsifiable pre-call predictions
 
