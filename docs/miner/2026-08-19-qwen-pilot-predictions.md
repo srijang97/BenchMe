@@ -1,9 +1,9 @@
 # Qwen pilot pre-registration and predictions
 
-**Artifact version:** `2026-08-19.v2`
+**Artifact version:** `2026-08-19.v3`
 **Pre-call status:** frozen documentation; commit gate remains with Codex Agent 2
-**Live status:** no Lambda deployment, endpoint call, smoke call, or paid Qwen generation is claimed by this artifact
-**Pre-call amendment (2026-08-20):** Added the tokenizer-count artifact contract and six-call smoke matrix; no prediction was altered.
+**Live status:** Lambda was deployed and tokenizer requests occurred; one v2 apparatus generation request occurred, but no successful Qwen generation/model output or pilot/concurrency request is claimed by this artifact
+**Pre-call amendment (2026-08-20):** qwen38-longest-nonthinking-v2 was consumed by one persisted apparatus row with `inference_reason=http_404` and zero model tokens/output. qwen38-longest-thinking-v2 was never started and is retired unused. Both modes advance together to v3; there are no asymmetric IDs. The root cause was local transport routing: the configured base URL `/v1` was passed as a full endpoint, producing `POST /v1` instead of `/v1/chat/completions`. The serving envelope changed only for authorized transport-endpoint derivation and endpoint-evidence persistence in commits `40d2098` and `4006ce7`; prompts, response schemas, sampling, seeds, recipes, eligibility, and tokenizer artifact/counts remain unchanged. No prompt, recipe, eligibility, token budget, tokenizer artifact/count, schema, sampling, seed, model identity, or falsifiable prediction changed. v3 remains pre-call; no v3 request is claimed.
 
 This pre-registration applies only to the committed 30-capsule pilot. The held-out
 and census selections are not calibration inputs. The paired alternate arm uses the
@@ -12,12 +12,14 @@ specification.
 
 ## Frozen identities and hashes
 
-The repository checkout observed while freezing this artifact is:
+The table records both the historical freeze checkout and the active v3 code
+baseline:
 
 | item | frozen value |
 |---|---|
 | branch | `codex/qwen-inference-pipeline` |
 | repository commit | `43ef24dd63846b72eb7064db6064d91f2db3b135` |
+| v3 execution CODE BASELINE | `4006ce70c9590550b89f6a8856938d200e5a34e9` |
 | model repository | `Qwen/Qwen3.8-27B` |
 | model revision | `1d4bf0f2ff6012fd82039f2fa52739d0dd7c60c0` |
 | precision / quantization | BF16 / `null` |
@@ -27,10 +29,18 @@ The repository checkout observed while freezing this artifact is:
 | maximum output | `65536` tokens |
 | Lambda price assumption | `2.29` USD/hour |
 
-The image digest, actual host, driver, CUDA, container runtime, load time, GPU
-memory, and endpoint model identity remain pending the live host gate. The image
-tag above is an expectation from the runbook, not evidence that the image exists or
-has been started.
+The v3 execution CODE BASELINE is not a self-referential final checkout: later
+preregistration/evidence-only commits do not alter execution code, and actual run
+metadata records the full execution checkout.
+
+The observed startup configuration establishes the frozen model revision and BF16
+precision. The live host evidence records an NVIDIA GH200 480GB, driver
+`580.105.08`, CUDA `12.8`, and repo digest
+`benchme/vllm-gh200@sha256:a938eb2a050f0965018b4e6647e347572bb8566fa41c36144c0db1f080f624b9`.
+Live vLLM started; `/version` and `/v1/models` establish vLLM `0.27.1`, served
+alias `benchme-qwen3.8-27b-bf16`, root repository `Qwen/Qwen3.8-27B`, and maximum
+model length `131072`; tokenizer calls occurred. No successful generation or model
+output is claimed.
 
 ### Pre-registered experiment IDs
 
@@ -38,19 +48,27 @@ has been started.
 qwen38-27b-bf16-nonthinking-pilot-v1
 qwen38-27b-bf16-thinking-pilot-v1
 qwen38-27b-bf16-winner-concurrency-v1
-qwen38-longest-nonthinking-v2
-qwen38-longest-thinking-v2
+qwen38-longest-nonthinking-v3
+qwen38-longest-thinking-v3
 ```
 
 The first two IDs are the paired BF16 arms. The third is reserved for the winning
-mode’s fixed concurrency probe and must not be used before the winner decision.
-The final two IDs are smoke-only and produce apparatus evidence only; they are not
-pilot quality arms.
+mode’s fixed concurrency probe and must not be used before the winner decision. The
+final two IDs are the active smoke-only IDs; they produce apparatus evidence only and
+are not pilot quality arms.
+
+### Retired smoke IDs and immutable history
+
+`qwen38-longest-nonthinking-v2` is retired after one persisted apparatus row with
+`inference_reason=http_404`, zero model tokens/output, and no successful Qwen output.
+`qwen38-longest-thinking-v2` was never started and is retired unused. These v2 IDs
+are immutable history, not active or reserved IDs, and must not be reused.
 
 ### Exact file and schema hashes
 
 Recipe hashes are the canonical hashes returned by `miner/inference.py` after strict
-recipe loading; raw hashes are the SHA-256 of the exact repository bytes.
+recipe loading; raw file hashes are SHA-256 digests of the committed blob bytes with
+LF endings, so `core.autocrlf` cannot create ambiguity.
 
 | artifact | exact hash |
 |---|---|
@@ -63,7 +81,7 @@ recipe loading; raw hashes are the SHA-256 of the exact repository bytes.
 | `alternate` response schema canonical | `c817634d26a51558e00a53d80ed1a18ac1150aa814cb56b26d39a7e0063bb2c1` |
 | all three schemas canonical bundle | `5acd0f28a5df632aca1f5d04555b33f9da8e168684a06fbbb333928776bb6d8b` |
 | prompt builders, `miner/prompts.py`, raw bytes | `0d137750e6b8476c2596509b883d146d54966949eab02cd6a2ad9f2d337050b0` |
-| serving envelope, `miner/qwen.py`, raw bytes | `df5f5bbcf168bf6ced5ac501126ec5aca93ee481e39a15fd27c966d176304a37` |
+| serving envelope, `miner/qwen.py`, raw bytes | `1cb64be1a34bd2e3ae07d9d9650dbc68566754e71d03dce0bcac7505021415d3` |
 | schema adapter, `miner/validate_response.py`, raw bytes | `af62e33592ce02d49ecdfc9fed377760780aeb05467a4a20b939844ae405c569` |
 | prompt-panel source, `docs/miner/2026-08-15-pilot-capsules.json`, raw bytes | `2cae61af922b0c56aa17aac65d520e06c78f2c9f125b8e59d6389cf23989549e` |
 | frozen alternate source, exact JSON bytes | `b0e393c19133f68b8420cf9e1b27c92cc9081d0a653efb18f5edbcbb07bb7cf6` |
