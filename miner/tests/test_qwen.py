@@ -1,0 +1,662 @@
+"""Hermetic contract tests for the Qwen/vLLM streaming client.
+
+These tests deliberately replace every external boundary: transport, response
+stream, monotonic clock, UTC timestamp source, request-id source, and sleeper.
+No model, endpoint, network, filesystem, Lambda, Docker, or wall-clock call is
+allowed here.
+"""
+
+from collections import deque
+import hashlib
+import json
+import socket
+import sys
+from pathlib import Path
+from urllib.error import HTTPError, URLError
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import inference  # noqa: E402
+import qwen  # noqa: E402
+
+
+PROMPT = "the unchanged BenchMe prompt"
+EXPERIMENT_ID = "qwen-test"
+RUN_ID = "00000000-0000-4000-8000-000000000001"
+REQUEST_ID = "00000000-0000-4000-8000-000000000002"
+PROMPT_SHA = "0" * 64
+SCHEMA_SHA = "1" * 64
+RECIPE_SHA = "2" * 64
+HTTP_REQUEST_IDS = iter(("http-request-1", "http-request-2", "http-request-3"))
+
+SPEC_SCHEMA = {
+    "type": "object",
+    "additionalProperties": False,
+    "required": ["spec", "unclear"],
+    "properties": {
+        "spec": {"type": "string"},
+        "unclear": {"type": "boolean"},
+    },
+}
+
+
+def _recipe(*, thinking=False):
+    return inference.InferenceRecipe(
+        identity={
+            "provider": "qwen",
+            "model_repository": "Qwen/Qwen3.8-27B",
+            "model_revision": "1d4bf0f2ff6012fd82039f2fa52739d0dd7c60c0",
+            "served_model_alias": "benchme-qwen3.8-27b-bf16",
+            "precision": "BF16",
+            "quantization": None,
+        },
+        engine={"name": "vLLM", "version": "0.27.1"},
+        server={
+            "base_url_env": "BENCHME_QWEN_BASE_URL",
+            "api": "openai-compatible",
+            "structured_output": "json_schema",
+        },
+        sampling={
+            "temperature": 1.0 if thinking else 0.7,
+            "top_p": 0.95 if thinking else 0.8,
+            "top_k": 20,
+            "min_p": 0.0,
+            "presence_penalty": 0.0 if thinking else 1.5,
+            "repetition_penalty": 1.0,
+            "enable_thinking": thinking,
+            "reasoning_effort": "xhigh" if thinking else None,
+            "max_tokens": 65536,
+        },
+        retry={
+            "max_attempts": 3,
+            "connect_timeout_seconds": 10,
+            "read_timeout_seconds": 900,
+        },
+        cost={"lambda_usd_per_hour": 2.29},
+        recipe_hash=RECIPE_SHA,
+    )
+
+
+class FakeClock:
+    def __init__(self, *values):
+        self.values = deque(values)
+        self.last = values[-1] if values else 0.0
+        self.calls = 0
+
+    def __call__(self):
+        self.calls += 1
+        if self.values:
+            self.last = self.values.popleft()
+        return self.last
+
+
+class FakeResponse:
+    def __init__(self, body=b"", *, chunks=None, status=200, headers=None):
+        self.status = status
+        self.code = status
+        self.headers = headers or {}
+        self._chunks = deque(chunks if chunks is not None else [body])
+        self.closed = False
+
+    def read(self, _size=-1):
+        if not self._chunks:
+            return b""
+        chunk = self._chunks.popleft()
+        if isinstance(chunk, BaseException):
+            raise chunk
+        return chunk
+
+    def close(self):
+        self.closed = True
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_args):
+        self.close()
+
+
+class FakeOpener:
+    def __init__(self, outcomes):
+        self.outcomes = deque(outcomes)
+        self.calls = []
+
+    def __call__(self, request, timeout):
+        self.calls.append((request, timeout))
+        outcome = self.outcomes.popleft()
+        if isinstance(outcome, BaseException):
+            raise outcome
+        return outcome
+
+
+def _sse_event(payload, *, ending="\n"):
+    if payload == "[DONE]":
+        data = payload
+    else:
+        data = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+    return f"data: {data}{ending}{ending}".encode("utf-8")
+
+
+def _chunk(*, content=None, reasoning=None, reasoning_content=None, finish_reason=None):
+    delta = {}
+    if content is not None:
+        delta["content"] = content
+    if reasoning is not None:
+        delta["reasoning"] = reasoning
+    if reasoning_content is not None:
+        delta["reasoning_content"] = reasoning_content
+    return {
+        "id": "completion-1",
+        "choices": [{"index": 0, "delta": delta, "finish_reason": finish_reason}],
+    }
+
+
+def _terminal(*, finish_reason="stop"):
+    return {
+        "id": "completion-1",
+        "choices": [{"index": 0, "delta": {}, "finish_reason": finish_reason}],
+    }
+
+
+def _usage_metrics():
+    return {
+        "id": "completion-1",
+        "choices": [],
+        "usage": {
+            "prompt_tokens": 11,
+            "completion_tokens": 7,
+            "total_tokens": 18,
+            "reasoning_tokens": None,
+        },
+        "metrics": {
+            "queue_time_ms": 4.5,
+            "server_ttft_ms": 8.25,
+            "generation_time_ms": 19.75,
+            "inter_token_latency_ms": 2.5,
+            "tokens_per_second": 42.0,
+            "server_batch_size": 3,
+        },
+    }
+
+
+def _response(events, *, chunks=None, headers=None):
+    body = b"".join(events)
+    return FakeResponse(body, chunks=chunks, headers=headers or {"X-Request-ID": "server-request-1"})
+
+
+def _client(events, *, thinking=False, clock=None, opener=None, sleeper=None, http_ids=None):
+    if opener is None:
+        opener = FakeOpener([_response(events)])
+    if clock is None:
+        clock = FakeClock(10.0, 10.25, 11.5)
+    if sleeper is None:
+        sleeper = lambda _seconds: None
+    if http_ids is None:
+        http_ids = iter(("http-request-1", "http-request-2", "http-request-3"))
+    return qwen.QwenClient(
+        recipe=_recipe(thinking=thinking),
+        endpoint="https://qwen.test/v1/chat/completions",
+        opener=opener,
+        monotonic=clock,
+        utc_now=lambda: "2026-08-20T12:00:01+00:00",
+        sleeper=sleeper,
+        http_request_id_factory=lambda: next(http_ids),
+    )
+
+
+def _complete(client, **overrides):
+    arguments = {
+        "prompt": PROMPT,
+        "schema": SPEC_SCHEMA,
+        "seed": 123456,
+        "family": "spec",
+        "experiment_id": EXPERIMENT_ID,
+        "run_id": RUN_ID,
+        "request_id": REQUEST_ID,
+        "prompt_sha256": PROMPT_SHA,
+        "schema_sha256": SCHEMA_SHA,
+        "capsule_sha": "capsule-sha",
+        "angle": None,
+        "requested_concurrency": 1,
+    }
+    arguments.update(overrides)
+    return client.complete(**arguments)
+
+
+def _expected_body(*, thinking=False):
+    body = {
+        "model": "benchme-qwen3.8-27b-bf16",
+        "messages": [{"role": "user", "content": PROMPT}],
+        "n": 1,
+        "stream": True,
+        "stream_options": {"include_usage": True},
+        "response_format": {
+            "type": "json_schema",
+            "json_schema": {
+                "name": "benchme_family_schema",
+                "schema": SPEC_SCHEMA,
+            },
+        },
+        "seed": 123456,
+        "temperature": 1.0 if thinking else 0.7,
+        "top_p": 0.95 if thinking else 0.8,
+        "top_k": 20,
+        "min_p": 0.0,
+        "presence_penalty": 0.0 if thinking else 1.5,
+        "repetition_penalty": 1.0,
+        "max_tokens": 65536,
+        "chat_template_kwargs": {"enable_thinking": thinking},
+    }
+    if thinking:
+        body["reasoning_effort"] = "xhigh"
+    return body
+
+
+def _assert_attempt_has_design_fields(attempt):
+    expected = {
+        "schema_version", "experiment_id", "run_id", "request_id", "attempt",
+        "retry_count", "timestamp", "prompt_sha256", "schema_sha256", "recipe_hash",
+        "capsule_sha", "family", "angle", "model_repository", "model_revision",
+        "served_model_alias", "precision", "quantization", "tensor_parallel_size",
+        "engine", "engine_version", "server_version", "cuda_version", "driver_version",
+        "thinking_mode", "structured_output_mode", "requested_concurrency", "server_batch_size",
+        "temperature", "top_p", "top_k", "min_p", "presence_penalty", "repetition_penalty",
+        "max_tokens", "reasoning_effort", "seed", "prompt_tokens", "reasoning_tokens",
+        "completion_tokens", "total_tokens", "client_request_started_at", "queue_ms",
+        "client_ttft_ms", "server_ttft_ms", "decode_ms", "mean_itl_ms", "elapsed_ms", "tokens_per_second",
+        "finish_reason", "http_status", "server_request_id", "http_request_id", "failure",
+        "inference_reason", "validation_ok", "validation_reason", "raw_response_sha256",
+        "raw_response_text", "raw_path", "downstream_manifest_path", "downstream_manifest_key",
+        "reasoning_content_compatibility", "reasoning_content",
+    }
+    assert expected <= set(attempt)
+
+
+def test_exact_request_body_headers_no_tools_and_normal_stop():
+    payload = json.dumps({"spec": "ok", "unclear": False}, separators=(",", ":"))
+    opener = FakeOpener([_response([
+        _sse_event(_chunk(content=payload[:7])),
+        _sse_event(_chunk(content=payload[7:])),
+        _sse_event(_terminal()),
+        _sse_event(_usage_metrics()),
+        _sse_event("[DONE]"),
+    ])])
+    client = _client([], opener=opener)
+
+    result = _complete(client)
+
+    assert result.ok is True
+    assert result.failure is None
+    assert result.reason is None
+    assert result.text == payload
+    assert result.parsed_json == {"spec": "ok", "unclear": False}
+    assert result.finish_reason == "stop"
+    assert result.reasoning_text == ""
+    assert result.tool_events == 0
+
+    request, timeout = opener.calls[0]
+    assert request.full_url == "https://qwen.test/v1/chat/completions"
+    assert request.data == json.dumps(
+        _expected_body(), ensure_ascii=False, sort_keys=True, separators=(",", ":")
+    ).encode("utf-8")
+    headers = {key.lower(): value for key, value in request.header_items()}
+    assert headers["content-type"] == "application/json"
+    assert headers["accept"] == "text/event-stream"
+    assert headers["x-request-id"] == "http-request-1"
+    assert "authorization" not in headers
+    assert timeout == 900
+    body = json.loads(request.data)
+    assert all(key not in body for key in ("tools", "functions", "tool_choice"))
+
+    attempt = result.attempts[0]
+    _assert_attempt_has_design_fields(attempt)
+    assert attempt["request_id"] == REQUEST_ID
+    assert attempt["http_request_id"] == "http-request-1"
+    assert attempt["server_request_id"] == "server-request-1"
+    assert attempt["finish_reason"] == "stop"
+    assert attempt["failure"] is None
+    assert attempt["inference_reason"] is None
+    assert attempt["validation_ok"] is True
+    assert attempt["raw_response_text"] == payload
+    assert attempt["raw_response_sha256"] == hashlib.sha256(payload.encode()).hexdigest()
+
+
+def test_thinking_reasoning_is_separate_from_content_and_compatibility_is_recorded():
+    content = '{"spec":"answer","unclear":false}'
+    opener = FakeOpener([_response([
+        _sse_event(_chunk(reasoning="think ")),
+        _sse_event(_chunk(reasoning="more")),
+        _sse_event(_chunk(reasoning_content="legacy reasoning")),
+        _sse_event(_chunk(content=content)),
+        _sse_event(_terminal()),
+        _sse_event(_usage_metrics()),
+        _sse_event("[DONE]"),
+    ], headers={"X-Request-ID": "server-thinking"})])
+    client = _client([], thinking=True, opener=opener)
+
+    result = _complete(client)
+
+    assert result.text == content
+    assert result.reasoning_text == "think more"
+    assert "think" not in result.text
+    assert result.attempts[0]["reasoning_content_compatibility"] is True
+    assert result.attempts[0]["reasoning_content"] == "legacy reasoning"
+    assert result.attempts[0]["thinking_mode"] is True
+    assert result.attempts[0]["reasoning_effort"] == "xhigh"
+
+    request = opener.calls[0][0]
+    assert request.data == json.dumps(
+        _expected_body(thinking=True), ensure_ascii=False, sort_keys=True, separators=(",", ":")
+    ).encode("utf-8")
+
+
+def test_fragmented_sse_handles_crlf_lf_unicode_quotes_backslashes_and_triple_backticks():
+    raw_json = {
+        "spec": "line \"quoted\" \\ path é ```python\nvalue = \\\"é\\\"```",
+        "unclear": False,
+    }
+    encoded = json.dumps(raw_json, ensure_ascii=False, separators=(",", ":"))
+    events = [
+        _sse_event(_chunk(content=encoded[:5]), ending="\r\n"),
+        _sse_event(_chunk(content=encoded[5:19]), ending="\n"),
+        _sse_event(_chunk(content=encoded[19:]), ending="\r\n"),
+        _sse_event(_terminal(), ending="\n"),
+        _sse_event(_usage_metrics(), ending="\r\n"),
+        _sse_event("[DONE]", ending="\n"),
+    ]
+    stream_bytes = b"".join(events)
+    chunks = [stream_bytes[index:index + 1] for index in range(len(stream_bytes))]
+    opener = FakeOpener([_response([], chunks=chunks)])
+    client = _client([], opener=opener)
+
+    result = _complete(client)
+
+    assert result.ok is True
+    assert result.text == encoded
+    assert result.parsed_json == raw_json
+    assert result.attempts[0]["raw_response_text"] == encoded
+
+
+def test_final_usage_and_metrics_only_supply_server_measurements_and_done_ends_latency():
+    payload = '{"spec":"ok","unclear":false}'
+    clock = FakeClock(100.0, 100.2, 101.75)
+    earlier = {
+        "id": "completion-1",
+        "choices": [],
+        "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+        "metrics": {"queue_time_ms": 999.0, "server_ttft_ms": 999.0},
+    }
+    opener = FakeOpener([_response([
+        _sse_event(earlier),
+        _sse_event(_chunk(reasoning="r")),
+        _sse_event(_chunk(content=payload)),
+        _sse_event(_terminal()),
+        _sse_event(_usage_metrics()),
+        _sse_event("[DONE]"),
+    ])])
+    client = _client([], clock=clock, opener=opener)
+
+    result = _complete(client)
+
+    assert result.usage == inference.TokenUsage(11, None, 7, 18)
+    assert result.timing.queue_ms == 4.5
+    assert result.timing.server_ttft_ms == 8.25
+    assert result.timing.client_ttft_ms == pytest.approx(0.2 * 1000)
+    assert result.timing.decode_ms == 19.75
+    assert result.timing.mean_itl_ms == 2.5
+    assert result.timing.tokens_per_second == 42.0
+    assert result.elapsed_ms == pytest.approx(1.75 * 1000)
+    assert result.attempts[0]["prompt_tokens"] == 11
+    assert result.attempts[0]["reasoning_tokens"] is None
+    assert result.attempts[0]["queue_ms"] == 4.5
+    assert result.attempts[0]["server_ttft_ms"] == 8.25
+    assert result.attempts[0]["client_ttft_ms"] == pytest.approx(200.0)
+    assert result.attempts[0]["server_batch_size"] == 3
+    assert result.attempts[0]["elapsed_ms"] == pytest.approx(1750.0)
+
+
+@pytest.mark.parametrize(
+    "finish_reason,expected_failure,expected_reason",
+    [
+        ("length", "apparatus", "output_limit"),
+        (None, "apparatus", "unknown_finish_reason"),
+        ("made_up", "apparatus", "unknown_finish_reason"),
+    ],
+)
+def test_finish_reason_is_classified_before_downstream_validation(
+    finish_reason, expected_failure, expected_reason
+):
+    payload = '{"spec":"valid","unclear":false}'
+    terminal = _terminal(finish_reason=finish_reason) if finish_reason is not None else _chunk(content=payload)
+    events = [_sse_event(_chunk(content=payload)), _sse_event(terminal), _sse_event("[DONE]")]
+    opener = FakeOpener([_response(events)])
+    client = _client([], opener=opener)
+
+    result = _complete(client)
+
+    assert result.ok is False
+    assert result.failure == expected_failure
+    assert result.reason == expected_reason
+    assert result.attempts[0]["finish_reason"] == finish_reason
+    assert result.attempts[0]["validation_ok"] is None
+    assert len(opener.calls) == 1
+
+
+def test_unparseable_final_content_is_invalid_and_not_retried():
+    opener = FakeOpener([_response([
+        _sse_event(_chunk(content="not json")),
+        _sse_event(_terminal()),
+        _sse_event("[DONE]"),
+    ])])
+    client = _client([], opener=opener)
+
+    result = _complete(client)
+
+    assert result.ok is False
+    assert result.failure == "invalid"
+    assert result.reason == "unparseable"
+    assert result.attempts[0]["validation_ok"] is False
+    assert result.attempts[0]["validation_reason"] == "unparseable"
+    assert len(opener.calls) == 1
+
+
+def test_blank_required_content_is_invalid_and_not_retried():
+    opener = FakeOpener([_response([
+        _sse_event(_chunk(content='{"spec":"","unclear":false}')),
+        _sse_event(_terminal()),
+        _sse_event("[DONE]"),
+    ])])
+    client = _client([], opener=opener)
+
+    result = _complete(client)
+
+    assert result.ok is False
+    assert result.failure == "invalid"
+    assert result.reason == "empty_field"
+    assert result.parsed_json is None
+    assert result.attempts[0]["validation_ok"] is False
+    assert result.attempts[0]["validation_reason"] == "empty_field"
+    assert len(opener.calls) == 1
+
+
+@pytest.mark.parametrize("status", [408, 425, 429, 500, 502, 503, 504])
+def test_retriable_http_status_retries_with_bounded_fixed_delays_and_retains_attempts(status):
+    errors = [
+        HTTPError(
+            "https://qwen.test/v1/chat/completions",
+            status,
+            "temporary",
+            {"X-Request-ID": f"server-error-{status}"},
+            FakeResponse(b'{"error":"temporary"}', status=status),
+        ),
+        _response([
+            _sse_event(_chunk(content='{"spec":"ok","unclear":false}')),
+            _sse_event(_terminal()),
+            _sse_event("[DONE]"),
+        ]),
+    ]
+    opener = FakeOpener(errors)
+    delays = []
+    client = _client([], opener=opener, sleeper=delays.append)
+
+    result = _complete(client)
+
+    assert result.ok is True
+    assert delays == [0.5]
+    assert len(opener.calls) == 2
+    assert len(result.attempts) == 2
+    assert result.attempts[0]["http_status"] == status
+    assert result.attempts[0]["failure"] == "error"
+    assert result.attempts[0]["inference_reason"] == f"http_{status}"
+    assert result.attempts[0]["retry_count"] == 0
+    assert result.attempts[1]["retry_count"] == 1
+    assert result.attempts[0]["request_id"] == result.attempts[1]["request_id"] == REQUEST_ID
+    assert result.attempts[0]["http_request_id"] != result.attempts[1]["http_request_id"]
+
+
+@pytest.mark.parametrize("status", [400, 401, 404, 422])
+def test_non_retriable_http_4xx_is_apparatus_and_makes_one_attempt(status):
+    opener = FakeOpener([HTTPError(
+        "https://qwen.test/v1/chat/completions",
+        status,
+        "deterministic",
+        {"X-Request-ID": f"server-{status}"},
+        FakeResponse(b'{"error":"bad request"}', status=status),
+    )])
+    delays = []
+    client = _client([], opener=opener, sleeper=delays.append)
+
+    result = _complete(client)
+
+    assert result.ok is False
+    assert result.failure == "apparatus"
+    assert result.reason == f"http_{status}"
+    assert delays == []
+    assert len(opener.calls) == 1
+    assert len(result.attempts) == 1
+    assert result.attempts[0]["http_status"] == status
+    assert result.attempts[0]["server_request_id"] == f"server-{status}"
+    assert "bad request" in result.attempts[0]["error_text"]
+
+
+@pytest.mark.parametrize("transport_error", [
+    URLError(ConnectionResetError("peer reset")),
+    socket.timeout("read timed out"),
+    TimeoutError("bounded timeout"),
+])
+def test_connection_reset_and_bounded_timeouts_retry_only_at_transport_layer(transport_error):
+    opener = FakeOpener([
+        transport_error,
+        _response([
+            _sse_event(_chunk(content='{"spec":"ok","unclear":false}')),
+            _sse_event(_terminal()),
+            _sse_event("[DONE]"),
+        ]),
+    ])
+    delays = []
+    client = _client([], opener=opener, sleeper=delays.append)
+
+    result = _complete(client)
+
+    assert result.ok is True
+    assert delays == [0.5]
+    assert result.attempts[0]["failure"] == "error"
+    assert result.attempts[0]["inference_reason"] in {"connection_reset", "timeout"}
+    assert result.attempts[0]["error_type"]
+    assert result.attempts[1]["failure"] is None
+
+
+def test_stream_timeout_after_content_preserves_partial_raw_text_on_retry():
+    partial = '{"spec":"partial"'
+    first_response = FakeResponse(chunks=[
+        _sse_event(_chunk(content=partial)),
+        socket.timeout("mid-stream timeout"),
+    ])
+    second_response = _response([
+        _sse_event(_chunk(content='{"spec":"ok","unclear":false}')),
+        _sse_event(_terminal()),
+        _sse_event("[DONE]"),
+    ])
+    opener = FakeOpener([first_response, second_response])
+    delays = []
+    client = _client([], opener=opener, sleeper=delays.append)
+
+    result = _complete(client)
+
+    assert result.ok is True
+    assert delays == [0.5]
+    assert len(result.attempts) == 2
+    assert result.attempts[0]["failure"] == "error"
+    assert result.attempts[0]["inference_reason"] == "timeout"
+    assert result.attempts[0]["raw_response_text"] == partial
+    assert result.attempts[0]["raw_response_sha256"] == hashlib.sha256(partial.encode()).hexdigest()
+
+
+def test_retry_exhaustion_is_non_terminal_error_with_exact_delays_and_complete_history():
+    opener = FakeOpener([
+        HTTPError("https://qwen.test", 500, "one", {}, FakeResponse(b"one", status=500)),
+        URLError(ConnectionResetError("two")),
+        socket.timeout("three"),
+    ])
+    delays = []
+    client = _client([], opener=opener, sleeper=delays.append)
+
+    result = _complete(client)
+
+    assert result.ok is False
+    assert result.failure == "error"
+    assert result.reason in {"http_500", "connection_reset", "timeout"}
+    assert delays == [0.5, 1.0]
+    assert len(opener.calls) == 3
+    assert len(result.attempts) == 3
+    assert [row["attempt"] for row in result.attempts] == [1, 2, 3]
+    assert [row["retry_count"] for row in result.attempts] == [0, 1, 2]
+    assert all(row["failure"] == "error" for row in result.attempts)
+
+
+@pytest.mark.parametrize(
+    "bad_stream,expected_reason",
+    [
+        (b"event: message\n\n", "malformed_sse"),
+        (b"data: {not-json}\n\n", "malformed_json"),
+        (b"data: nope\n\n", "malformed_data"),
+    ],
+)
+def test_malformed_sse_json_and_data_fail_closed_without_losing_attempt(bad_stream, expected_reason):
+    opener = FakeOpener([FakeResponse(bad_stream)])
+    client = _client([] , opener=opener)
+
+    result = _complete(client)
+
+    assert result.ok is False
+    assert result.failure == "apparatus"
+    assert result.reason == expected_reason
+    assert len(result.attempts) == 1
+    assert result.attempts[0]["failure"] == "apparatus"
+    assert result.attempts[0]["inference_reason"] == expected_reason
+    assert result.attempts[0]["raw_response_text"] == ""
+
+
+def test_http_response_request_ids_are_distinct_from_local_request_id_and_all_missing_metrics_are_null():
+    opener = FakeOpener([_response([
+        _sse_event(_chunk(content='{"spec":"ok","unclear":false}')),
+        _sse_event(_terminal()),
+        _sse_event("[DONE]"),
+    ], headers={"X-Request-ID": "server-response-id"})])
+    client = _client([], opener=opener, http_ids=iter(("http-request-id",)))
+
+    result = _complete(client)
+    attempt = result.attempts[0]
+
+    assert attempt["request_id"] == REQUEST_ID
+    assert attempt["http_request_id"] == "http-request-id"
+    assert attempt["server_request_id"] == "server-response-id"
+    for field in (
+        "prompt_tokens", "reasoning_tokens", "completion_tokens", "total_tokens",
+        "queue_ms", "server_ttft_ms", "decode_ms", "mean_itl_ms", "tokens_per_second",
+        "server_batch_size",
+    ):
+        assert attempt[field] is None
+    assert attempt["client_ttft_ms"] == pytest.approx(250.0)
