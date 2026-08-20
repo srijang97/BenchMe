@@ -53,6 +53,35 @@ def test_every_operations_script_is_fail_closed_and_private():
         assert "umask 077" in source
 
 
+def test_every_operations_script_requires_root_before_mutation():
+    for name in SCRIPT_NAMES:
+        source = _script(name)
+        guard = "if (( EUID != 0 )); then"
+
+        assert guard in source, name
+        guard_at = source.index(guard)
+        assert guard_at < source.index("umask 077"), name
+        assert "sudo -n bash" in source[guard_at : source.index("fi", guard_at) + 2], name
+        assert source.index("exit 1", guard_at) < source.index("umask 077"), name
+
+
+def test_runbook_uses_noninteractive_privileged_script_invocations():
+    text = RUNBOOK.read_text(encoding="utf-8")
+    script_lines = [
+        line
+        for line in text.splitlines()
+        if line.lstrip().startswith("ssh ") and "/opt/benchme/ops/qwen/" in line and ".sh" in line
+    ]
+
+    assert {name for name in SCRIPT_NAMES if any(name in line for line in script_lines)} == set(SCRIPT_NAMES)
+    assert len(script_lines) == 7
+    for line in script_lines:
+        match = re.search(r"/opt/benchme/ops/qwen/([a-z0-9_]+\.sh)", line)
+        assert match, line
+        expected = f"sudo -n bash /opt/benchme/ops/qwen/{match.group(1)}"
+        assert expected in line, line
+
+
 def test_build_script_has_exact_pins_checkout_attestation_and_build_recipe():
     source = _script("build_vllm_gh200.sh")
 

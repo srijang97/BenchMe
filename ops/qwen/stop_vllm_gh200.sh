@@ -1,5 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
+if (( EUID != 0 )); then
+  printf 'ERROR: run as root: sudo -n bash %s\n' "$0" >&2
+  exit 1
+fi
 umask 077
 
 readonly CONTAINER_NAME="benchme-qwen38"

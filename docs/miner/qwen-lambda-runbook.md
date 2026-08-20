@@ -70,13 +70,23 @@ if ([string]::IsNullOrWhiteSpace($env:LAMBDA_HOST)) { throw "LAMBDA_HOST is requ
 The scripts use the `ubuntu` account on the remote instance. The SSH key and
 instance host are supplied only through `LAMBDA_SSH_KEY` and `LAMBDA_HOST`.
 
+Privilege contract: every installed operations script refuses to run unless
+its effective UID is root, before it changes shell or host state. Invoke each
+script over SSH exactly as the documented `sudo -n bash` command;
+`sudo -n` fails closed instead of opening an interactive password prompt. Root
+is required because the scripts create restrictive evidence files under
+`/opt/benchme/qwen-evidence`, clone and own the pinned vLLM source under
+`/opt/benchme`, and create/use the root-owned Hugging Face cache at
+`/opt/benchme/hf-cache`. The SSH tunnel and the read-only endpoint queries
+remain separate, non-script operations and are not sudo commands.
+
 ## Build the pinned image
 
 Run this from PowerShell after the operations scripts have been installed at
 the documented remote path:
 
 ```powershell
-ssh -i $env:LAMBDA_SSH_KEY "ubuntu@$env:LAMBDA_HOST" "bash /opt/benchme/ops/qwen/build_vllm_gh200.sh"
+ssh -i $env:LAMBDA_SSH_KEY "ubuntu@$env:LAMBDA_HOST" "sudo -n bash /opt/benchme/ops/qwen/build_vllm_gh200.sh"
 ```
 
 The build script:
@@ -102,7 +112,7 @@ and requires all four serving flags before a
 model can download:
 
 ```powershell
-ssh -i $env:LAMBDA_SSH_KEY "ubuntu@$env:LAMBDA_HOST" "bash /opt/benchme/ops/qwen/preflight_vllm_gh200.sh"
+ssh -i $env:LAMBDA_SSH_KEY "ubuntu@$env:LAMBDA_HOST" "sudo -n bash /opt/benchme/ops/qwen/preflight_vllm_gh200.sh"
 ```
 
 The four required flags are `--language-model-only`, `--reasoning-parser`,
@@ -113,7 +123,7 @@ is a hard stop requiring a reviewed recipe correction.
 Start the named container only after preflight passes:
 
 ```powershell
-ssh -i $env:LAMBDA_SSH_KEY "ubuntu@$env:LAMBDA_HOST" "bash /opt/benchme/ops/qwen/run_vllm_gh200.sh"
+ssh -i $env:LAMBDA_SSH_KEY "ubuntu@$env:LAMBDA_HOST" "sudo -n bash /opt/benchme/ops/qwen/run_vllm_gh200.sh"
 ```
 
 The start script refuses to replace an existing `benchme-qwen38` container.
@@ -171,20 +181,20 @@ files.
 Stop keeps the named container available for bounded log inspection:
 
 ```powershell
-ssh -i $env:LAMBDA_SSH_KEY "ubuntu@$env:LAMBDA_HOST" "bash /opt/benchme/ops/qwen/stop_vllm_gh200.sh"
+ssh -i $env:LAMBDA_SSH_KEY "ubuntu@$env:LAMBDA_HOST" "sudo -n bash /opt/benchme/ops/qwen/stop_vllm_gh200.sh"
 ```
 
 Restart safely stops the named container, removes only that stopped container,
 and reruns the complete image/flag preflight before model start:
 
 ```powershell
-ssh -i $env:LAMBDA_SSH_KEY "ubuntu@$env:LAMBDA_HOST" "bash /opt/benchme/ops/qwen/restart_vllm_gh200.sh"
+ssh -i $env:LAMBDA_SSH_KEY "ubuntu@$env:LAMBDA_HOST" "sudo -n bash /opt/benchme/ops/qwen/restart_vllm_gh200.sh"
 ```
 
 For explicit rollback or cleanup after collecting evidence:
 
 ```powershell
-ssh -i $env:LAMBDA_SSH_KEY "ubuntu@$env:LAMBDA_HOST" "bash /opt/benchme/ops/qwen/stop_vllm_gh200.sh"
+ssh -i $env:LAMBDA_SSH_KEY "ubuntu@$env:LAMBDA_HOST" "sudo -n bash /opt/benchme/ops/qwen/stop_vllm_gh200.sh"
 ssh -i $env:LAMBDA_SSH_KEY "ubuntu@$env:LAMBDA_HOST" "sudo docker rm benchme-qwen38"
 ```
 
@@ -203,7 +213,7 @@ never leave a GH200 running while waiting for a later analysis step.
 Collect non-secret runtime, image, driver, GPU-memory, and disk evidence:
 
 ```powershell
-ssh -i $env:LAMBDA_SSH_KEY "ubuntu@$env:LAMBDA_HOST" "bash /opt/benchme/ops/qwen/collect_evidence_vllm_gh200.sh"
+ssh -i $env:LAMBDA_SSH_KEY "ubuntu@$env:LAMBDA_HOST" "sudo -n bash /opt/benchme/ops/qwen/collect_evidence_vllm_gh200.sh"
 ```
 
 The collector records UTC start/end, vLLM source tag/commit, model revision,
