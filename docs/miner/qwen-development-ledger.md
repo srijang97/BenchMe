@@ -984,3 +984,77 @@ outcome-driven prompt, recipe, schema, model, or sampling change is authorized.
 The monitoring amendment is explicit and supersedes only the inapplicable row-cadence
 tripwire for buffered semantic/alternate stages; there is no endpoint polling.
 No push, PR, or merge, and no additional model call was made by this logging task.
+
+## Checkpoint 2026-08-20T18:15:39Z — codex agent 2 Qwen semantic-stage audit correction
+
+The completed semantic run is `f6579f43-3d9b-4ff5-9a17-b00f58abb8e0` for
+`qwen38-27b-bf16-nonthinking-pilot-v1`, using the exact command family
+`semantic jobs=1`; process exit was `0`. Run metadata records baseline
+`62394f4eb9d22ea7e24bfaceb6f16ef76847f0b8` and `dirty=false`.
+
+All `120/120` calls were HTTP 200, finish `stop`, schema-valid, `failure=null`,
+with zero retries. Raw files/hashes and prompt/hash/tokenizer/seed/schema/model/
+recipe/request linkage were controller-audited with zero mismatches. The downstream
+manifest has exactly 120 semantic records: validation reasons are `35 syntax_error`,
+`4 splice_error`, and `1 drift_guard`; 80 records had `patch_path`.
+
+### Critical yield correction
+
+Twenty of the 80 patch files are empty no-op diffs. The generator currently writes
+`patch_path` when `validation_reason` is null without rejecting empty `patch_text`,
+and `qwen_report` counts any truthy `patch_path` as usable. The substantive
+non-empty/applicable yield is therefore `60/120 = 50.0%`, not the report's nominal
+`80/120 = 66.7%`. Classify the no-op output as a generator-output failure /
+prospective reporting-driver defect. The exact label is `no_change`: these 20 are
+model-content generation failures, not apparatus, not schema `invalid`, not usable,
+never pooled, and excluded from every patch-runner denominator. The historical
+Claude manifest also contains 1 empty semantic patch among 68 `patch_path` rows, so
+this gate is pre-existing/provider-neutral; the observed Qwen no-op rate is `20/120`.
+
+FABLE_RULING: SEMANTIC_EVIDENCE_STANDS_SAME_ID
+
+Zero retroactive edits were made to immutable output, manifest, or run artifacts;
+there is no resume or regeneration of any of the 120 because selective re-calling
+would be outcome-conditioned sampling. Before alternate, both tests-first reviewed
+repairs are mandatory: (a) a generator non-empty `patch_text` gate setting
+`validation_reason=no_change` with `patch_path=null`; (b) report reclassification
+of empty patch bytes uniformly, including historical Claude `1/68`; plus the
+already-required per-outcome persistence repair. No prompt/schema/sampling/seed/
+eligibility/recipe change is authorized. Alternate remains authorized under
+existing pilot authorization only after those repairs, with no new council gate
+unless review surfaces a broader semantic change.
+
+The production patch hash verifier passes `80/80` after its documented CRLF-to-LF
+normalization. Exact-parent `git apply --check` passes `60/60` non-empty patches;
+the 20 failures are exactly `No valid patches in input` for empty files. Raw byte
+patch hashes differ for CRLF files, but all 80 match the canonical manifest hash
+after the production verifier's documented LF normalization. This is not corruption.
+
+### Semantic-only measurements and report
+
+| measure | exact value |
+|---|---:|
+| prompt tokens | `517,320` |
+| completion tokens | `417,382` |
+| total tokens | `934,702` |
+| completion p50 / p95 / max | `1,175 / 14,996 / 36,531` |
+| latency p50 / p95 / max | `20.928 / 268.899 / 678.385s` |
+| TTFT p50 / p95 | `0.989 / 2.321s` |
+| decode throughput p50 / p95 | `56.833 / 57.040 tok/s` |
+
+Observed serialized wall, derived from run start to last response end, is
+`7,561.479s = 2h06m01.479s`. Derived warm cost is `$4.8099` at `$2.29/h`; this
+is an audit estimate, not a persisted official measure; derived wall and cost remain
+controller observations only. `run.json` `ended_at` remains null, so official
+`qwen_report` cost is null.
+
+`qwen_report` currently reports experiment totals including 30 specs: `150/150`
+completed/schema-valid, zero error/apparatus/output-limit/retry; spec usable
+`25/30`; semantic nominal usable `80/120`, corrected non-empty `60/120`.
+
+Fable's normal-completion ruling is that the results stand under the same experiment
+ID with this transparent ledger. Per-outcome persistence repair remains mandatory
+before alternate or any later Qwen stage. The new no-op gate/report defect must also
+be repaired, tested, and reviewed before alternate. Do not start alternate. No fix,
+production-readiness claim, code/test/output/plan change, or commit is made by this
+documentation checkpoint.
