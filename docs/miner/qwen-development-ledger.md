@@ -1339,6 +1339,42 @@ dispatch capability; no delegated approval is claimed. The exact-message
 commit and complete report are recorded at
 `.superpowers/sdd/2026-08-20-qwen-thinking-optimization/task-5-report.md`.
 
+## Checkpoint 2026-08-21 — Task 6 independent-review fix loop
+
+The independent Task 6 review returned REQUEST CHANGES with one Important and
+two Minor findings against parent commit
+`5d86b81060278d3729b7c20abc1087e606f12c55`.
+
+The v2 loader now fails closed directly when any count exceeds the fixed input
+budget `131072 - 65536 = 65536`, across every profile and prompt. The tokenizer
+creator tests now include a true deterministic TOCTOU race: output is absent at
+the initial check, all fake endpoint/tokenize calls and serialization complete,
+a competitor creates known bytes immediately before exclusive `xb`, and the
+creator raises without changing those bytes. The original pre-existing-output,
+zero-network test remains separate. The Task 6 report now states `complete`
+and records the exact parent/fix commit references.
+
+Fix-loop TDD evidence:
+
+- Direct-loader RED: `python -m pytest -q
+  miner/tests/test_qwen_probe.py -k
+  'recipe_set_loader_context_gate_reserves_65536_output_tokens'` returned
+  `1 failed, 48 deselected` because the loader accepted `65537`.
+- TOCTOU characterization: `python -m pytest -q
+  miner/tests/test_qwen_tokenizer_counts.py -k 'toctou_competitor'` returned
+  `1 passed, 21 deselected`; no production change was required for the already
+  exclusive `xb` behavior.
+- Direct-loader GREEN: the same focused loader test returned
+  `1 passed, 48 deselected`.
+- Required combined suite: `71 passed in 60.07s`.
+- Relevant inference/Qwen/generation regressions: `148 passed in 5.76s`.
+- Full miner suite: `766 passed, 1 skipped in 70.17s`.
+- `py_compile` and `git diff --check` exited `0`.
+
+No live endpoint, SSH, Lambda/container action, pilot, historical mutation,
+push, PR, merge, or Task 7 work occurred. The separate fix commit and final
+report reference are recorded after post-commit verification.
+
 ## Checkpoint 2026-08-20 — Task 6 v2 recipe-set tokenizer evidence
 
 Task 6 was implemented by Codex Agent 2 in the isolated

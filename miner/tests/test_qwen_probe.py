@@ -775,21 +775,15 @@ def test_recipe_set_loader_rejects_missing_loaded_recipe_map(tmp_path):
         _load_v2_counts(path, recipes=recipes)
 
 
-def test_recipe_set_loader_context_gate_reserves_65536_output_tokens(tmp_path):
+@pytest.mark.parametrize("profile_id", V2_PROFILE_ORDER)
+def test_recipe_set_loader_context_gate_reserves_65536_output_tokens(tmp_path, profile_id):
     path = _write_valid_v2_loader_artifact(tmp_path)
     artifact = json.loads(path.read_text(encoding="utf-8"))
     digest = _v2_loader_payloads()[0].prompt_sha256
-    artifact["maps"][V2_PROFILE_ORDER[0]]["counts"][digest] = 65_537
+    artifact["maps"][profile_id]["counts"][digest] = 65_537
     path.write_text(json.dumps(artifact), encoding="utf-8")
-    loaded = _load_v2_counts(path)
-
     with pytest.raises(qwen_probe.ContextBudgetError, match="context budget"):
-        qwen_probe.enforce_all_context_budgets(
-            _v2_loader_payloads(),
-            tokenizer=loaded[V2_PROFILE_ORDER[0]],
-            max_output_tokens=65_536,
-            server_max_model_length=131_072,
-        )
+        _load_v2_counts(path)
 
 
 @pytest.mark.parametrize(("stop", "expected_exit"), [(None, 0), ({"reason": "invalid"}, 1)])

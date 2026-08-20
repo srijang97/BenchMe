@@ -1,4 +1,5 @@
 from datetime import datetime, timezone
+import builtins
 import hashlib
 import importlib
 import importlib.util
@@ -622,6 +623,35 @@ def test_v2_recipe_set_refuses_existing_output_before_identity_audit(tmp_path):
 
     assert output.read_bytes() == b"founder bytes\n"
     assert opener.calls == []
+
+
+def test_v2_recipe_set_refuses_true_toctou_competitor_without_overwrite(tmp_path, monkeypatch):
+    module = _production_module()
+    output = tmp_path / "counts-v2.json"
+    competitor_bytes = b"competitor bytes\n"
+    opener = FakeV2Opener()
+    real_open = builtins.open
+    race = {"attempts": 0}
+
+    def race_open(path, mode, *args, **kwargs):
+        if Path(path) == output and mode == "xb":
+            race["attempts"] += 1
+            assert not output.exists()
+            assert any(call["url"].endswith("/version") for call in opener.calls)
+            assert any(call["url"].endswith("/v1/models") for call in opener.calls)
+            assert len([call for call in opener.calls if call["url"].endswith("/tokenize")]) == (
+                len(V2_PROFILE_ORDER)
+                * len({payload.prompt_sha256 for payload in _fixture_payloads()})
+            )
+            output.write_bytes(competitor_bytes)
+        return real_open(path, mode, *args, **kwargs)
+
+    monkeypatch.setattr(module, "open", race_open, raising=False)
+    with pytest.raises(qwen_probe.ImmutablePanelError, match="overwrite"):
+        _create_recipe_set_artifact(output, opener)
+
+    assert race["attempts"] == 1
+    assert output.read_bytes() == competitor_bytes
 
 
 def test_v2_recipe_set_has_no_partial_artifact_after_malformed_tokenize_response(tmp_path):

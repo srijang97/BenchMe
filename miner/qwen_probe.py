@@ -52,6 +52,7 @@ HOLDOUT_SOURCE_LABEL = "docs/miner/2026-08-19-holdout-capsules.json"
 CENSUS_SOURCE_LABEL = "docs/miner/2026-08-20-census-capsules.json"
 DEFAULT_MAX_OUTPUT_TOKENS = 65_536
 DEFAULT_MAX_MODEL_LENGTH = 131_072
+DEFAULT_MAX_INPUT_TOKENS = DEFAULT_MAX_MODEL_LENGTH - DEFAULT_MAX_OUTPUT_TOKENS
 EXPECTED_MODEL_REPOSITORY = "Qwen/Qwen3.8-27B"
 EXPECTED_MODEL_REVISION = "1d4bf0f2ff6012fd82039f2fa52739d0dd7c60c0"
 EXPECTED_SERVED_MODEL_ALIAS = "benchme-qwen3.8-27b-bf16"
@@ -884,6 +885,11 @@ def load_recipe_set_tokenizer_counts(
             _require_sha256(digest, f"maps.{profile_id}.counts key")
             if isinstance(count, bool) or not isinstance(count, int) or count < 0:
                 raise ProbeError(f"maps.{profile_id}.counts values must be non-negative integers")
+            if count > DEFAULT_MAX_INPUT_TOKENS:
+                raise ContextBudgetError(
+                    "context budget exceeded for %s: %d input tokens + %d output tokens > %d model tokens"
+                    % (digest, count, DEFAULT_MAX_OUTPUT_TOKENS, DEFAULT_MAX_MODEL_LENGTH)
+                )
         if set(counts) != expected_hashes:
             raise ProbeError(f"maps.{profile_id} count map does not match eligible prompt identities")
         selected_counts = dict(counts)

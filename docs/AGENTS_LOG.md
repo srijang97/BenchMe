@@ -41,6 +41,30 @@ model-independent.
 
 ## Session register
 
+### codex agent 2 - 2026-08-21 (Task 6 independent-review fix loop)
+
+- **Scope**: Address the three scoped Task 6 review findings from parent commit
+  `5d86b81060278d3729b7c20abc1087e606f12c55`.
+- **Findings fixed**:
+  - `load_recipe_set_tokenizer_counts` now directly rejects every profile/prompt
+    count above `131072 - 65536 = 65536` with `ContextBudgetError`;
+  - the v2 creator test suite now includes a deterministic true TOCTOU race in
+    which a competitor creates known bytes after all network/serialization work
+    and before exclusive `xb`, while the initial pre-existence/no-network test
+    remains separate;
+  - the Task 6 report status and commit references were corrected.
+- **TDD evidence**: the direct-loader RED was `1 failed, 48 deselected`; the
+  TOCTOU characterization passed with `1 passed, 21 deselected` before code
+  changes; the loader fix then passed `1 passed, 48 deselected`.
+- **Verification**: the combined tokenizer/probe suite passed `71 passed in
+  60.07s`; relevant regressions passed `148 passed in 5.76s`; the full miner
+  suite passed `766 passed, 1 skipped in 70.17s`; `py_compile` and
+  `git diff --check` passed.
+- **Boundaries**: no live endpoint, SSH, Lambda/container, pilot, historical
+  mutation, push, PR, merge, or Task 7 work occurred.
+- **Commit**: separate fix commit created; final SHA is recorded in the Task 6
+  report after post-commit verification.
+
 ### codex agent 2 - 2026-08-20 (Task 6 v2 recipe-set tokenizer evidence)
 
 - **Scope**: Implement Task 6 on `codex/qwen-thinking-optimization` from
