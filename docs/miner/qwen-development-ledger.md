@@ -1058,3 +1058,46 @@ before alternate or any later Qwen stage. The new no-op gate/report defect must 
 be repaired, tested, and reviewed before alternate. Do not start alternate. No fix,
 production-readiness claim, code/test/output/plan change, or commit is made by this
 documentation checkpoint.
+
+## Checkpoint 2026-08-20T19:31:11Z — codex agent 2 Qwen thinking optimization design
+
+The founder approved the proposed design and the git-isolation action in chat. The
+prior semantic audit documentation was committed as `92e18a9`; `.worktrees/` was
+added to `.gitignore` in `d4b1723`; and the isolated branch is
+`codex/qwen-thinking-optimization` at baseline `d4b1723`.
+
+Primary-source research identifies the retired thinking-v4 empty-content result as
+the exact behavior documented by vLLM issue `#50948`: with `qwen3` reasoning parsing,
+JSON structured output, and
+`--structured-outputs-config.enable_in_reasoning=True`, the grammar starts at token
+one and the constrained answer can be classified as reasoning while normal content
+is null. The proposed upstream repair, PR `#50955`, is still open and unmerged, and
+the pinned vLLM commit `6e448d0` does not contain it. The design therefore removes
+the flag and does not patch or upgrade the pinned engine.
+
+The exact Qwen3.8 model card, tokenizer template, and official vLLM recipe were
+checked. Official thinking sampling remains temperature `1.0`, top-p `0.95`, top-k
+`20`, min-p `0.0`, presence penalty `0.0`, and repetition penalty `1.0`. Supported
+reasoning efforts are only `xhigh`, `medium`, and `low`; an Opus-high council proposal
+to test `high` was rejected as incompatible with the exact template. The template
+already injects a general correctness instruction at `xhigh`.
+
+The selected diagnostic is deliberately bounded: one corrected-serving tripwire,
+then four predeclared thinking recipes (`xhigh`/`medium` crossed with absent/isolated
+self-check system instruction) on one deterministic lower-median prompt per family,
+for 12 sequential calibration calls. No `thinking_token_budget` is set. The winner is
+frozen before a paired smoke containing nine thinking and nine fresh non-thinking
+calls over shortest/lower-median/longest prompts in all three families. User-prompt
+bytes stay unchanged; any Qwen instruction is a separate hashed system message.
+
+Before any live call, the design requires tests-first per-outcome persistence,
+provider-neutral `no_change` handling/reporting, and truthful reasoning/content token
+telemetry. The historical 120 semantic rows remain immutable and are not resumed.
+
+The written design is
+`docs/superpowers/specs/2026-08-20-qwen-thinking-optimization-design.md`. It passed
+placeholder, consistency, scope, and ambiguity self-review. Project-owned baseline
+tests pass `687 passed, 1 skipped`; the ignored local Pydantic fixture is linked to
+the existing checkout and is not modified. No implementation, live model call,
+server restart, push, PR, merge, or production-readiness claim occurred. The next
+gate is founder review of the committed specification.

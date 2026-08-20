@@ -41,6 +41,42 @@ model-independent.
 
 ## Session register
 
+### codex agent 2 - 2026-08-20 (Qwen thinking optimization design)
+
+- **Checkpoint**: `2026-08-20T19:31:11Z`; branch
+  `codex/qwen-thinking-optimization`, baseline `d4b1723`.
+- **Scope**: Research and specify the corrected Qwen3.8-27B structured-thinking
+  path, prerequisite apparatus repairs, small prompt/configuration diagnostic,
+  and paired nine-prompt thinking versus non-thinking smoke. No implementation or
+  model call occurred.
+- **Research finding**: vLLM issue `#50948` exactly matches the retired thinking-v4
+  empty-content signature. The server's
+  `--structured-outputs-config.enable_in_reasoning=True` applies JSON grammar from
+  token one and can route the constrained answer as reasoning with `content=null`.
+  Proposed fix PR `#50955` remains open and unmerged; pinned commit `6e448d0` does
+  not contain it. The selected design removes the flag and retains the pinned model,
+  BF16 precision, vLLM version, and `qwen3` reasoning parser.
+- **Prompt/config finding**: the exact Qwen3.8 template supports only `xhigh`,
+  `medium`, and `low`; `high` is invalid. The template already injects a general
+  reasoning instruction at `xhigh`, so the diagnostic compares official baseline
+  prompting against one separately hashed task-specific self-check instead of adding
+  a generic chain-of-thought request. The diagnostic is four recipes times three
+  frozen prompts; `thinking_token_budget` is excluded.
+- **Council**: Opus high agreed on removing the flag, fresh non-thinking controls,
+  byte-identical user prompts, no blind token budget, and blocking apparatus repairs.
+  Its proposed `high` effort value was rejected after checking the exact tokenizer
+  template; the corrected matrix uses `xhigh` and `medium`.
+- **Git/setup**: committed the prior semantic audit as `92e18a9` and the required
+  project-local worktree ignore as `d4b1723`; created the approved isolated worktree.
+  The ignored local Pydantic fixture is a junction to the existing checkout and is
+  not modified. Baseline project suites pass `687 passed, 1 skipped`.
+- **Artifact**:
+  `docs/superpowers/specs/2026-08-20-qwen-thinking-optimization-design.md`.
+  The spec passed placeholder, consistency, scope, and ambiguity self-review.
+- **Next gate**: founder review of the committed written specification. No
+  implementation plan, code, server restart, endpoint request, push, PR, or merge is
+  authorized by this checkpoint.
+
 ### codex agent 2 - 2026-08-20 (Qwen semantic-stage audit correction)
 
 - **Checkpoint**: `2026-08-20T18:15:39Z`; semantic run
