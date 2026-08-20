@@ -1005,6 +1005,230 @@ def _qwen_call_info(job, metadata, result):
     return {**metadata, "result": result}
 
 
+def _qwen_session_limit(result):
+    if (result.text or "").startswith(SESSION_LIMIT_PREFIX):
+        return SessionLimitReached((result.text or "").strip()[:120])
+    return None
+
+
+def _persist_qwen_spec_outcome(outcome, context, metadata, run, specs_root):
+    job = outcome.job
+    result = outcome.result
+    call_info = _qwen_call_info(job, metadata, result)
+    qwen_failure = failure_kind_for(result)
+    validation = (
+        validate_response.validate(result.text, "spec")
+        if qwen_failure is None and result.ok
+        else None
+    )
+    if qwen_failure is not None or result.tool_events != 0 or not result.ok or not validation.ok:
+        failure_kind = qwen_failure or failure_kind_for(result) or "invalid"
+        spec_data = {
+            "sha": context.sha,
+            "spec": None,
+            "unclear": None,
+            "failure": failure_kind,
+            "leaked": False,
+            "symbols_leaked": [],
+            "prompt_sha256": job.prompt_sha256,
+            "cost_usd": result.cost_usd,
+            "elapsed_ms": result.elapsed_ms,
+            "tool_events": result.tool_events,
+            "validation_reason": (
+                result.reason if qwen_failure else validation.reason if validation else "apparatus"
+            ),
+            "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+        }
+    else:
+        data = validation.data
+        spec_text = data.get("spec", "")
+        unclear = data.get("unclear", False)
+        leaked_symbols = (
+            prompts.spec_leaks(spec_text, context.spec_ref_diff) if not unclear else []
+        )
+        spec_data = {
+            "sha": context.sha,
+            "spec": spec_text,
+            "unclear": unclear,
+            "leaked": bool(leaked_symbols),
+            "symbols_leaked": leaked_symbols,
+            "prompt_sha256": job.prompt_sha256,
+            "cost_usd": result.cost_usd,
+            "elapsed_ms": result.elapsed_ms,
+            "tool_events": result.tool_events,
+            "validation_reason": None,
+            "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+        }
+    spec_data.update(_qwen_result_fields(run, result, call_info["request_id"]))
+    _qwen_record_attempts(run, call_info)
+    specs_root.mkdir(parents=True, exist_ok=True)
+    spec_file = specs_root / f"{context.sha[:12]}.json"
+    with open(spec_file, "w", encoding="utf-8") as handle:
+        handle.write(json.dumps(spec_data, indent=2) + "\n")
+    return _qwen_session_limit(result)
+
+
+def _persist_qwen_semantic_outcome(
+    outcome, context, metadata, run, patches_root, patches_rel, manifest_path
+):
+    job = outcome.job
+    result = outcome.result
+    call_info = _qwen_call_info(job, metadata, result)
+    qwen_failure = failure_kind_for(result)
+    validation_reason = None
+    data = {}
+    spliced = None
+    if qwen_failure is not None or result.tool_events != 0 or not result.ok:
+        validation_reason = qwen_failure or failure_kind_for(result) or "invalid"
+    else:
+        validation = validate_response.validate(result.text, "mutant")
+        if not validation.ok:
+            validation_reason = validation.reason
+        else:
+            data = validation.data
+            try:
+                spliced = splice.splice_all(
+                    context.sources_parent,
+                    context.regions_by_path,
+                    data["region"],
+                )
+            except splice.SpliceError:
+                validation_reason = "splice_error"
+            else:
+                for path, new_source in spliced.items():
+                    if not check_syntax(new_source):
+                        validation_reason = "syntax_error"
+                        break
+                if validation_reason is None:
+                    for path, new_source in spliced.items():
+                        if not check_drift(
+                            context.sources_parent[path],
+                            new_source,
+                            context.regions_by_path[path],
+                        ):
+                            validation_reason = "drift_guard"
+                            break
+
+    patch_path = None
+    patch_digest = None
+    if validation_reason is None:
+        patch_text = "".join(
+            make_unified_diff(context.sources_parent[path], spliced[path], path)
+            for path in context.mutable_paths
+        )
+        if _nonempty_patch(patch_text):
+            patch_name = f"semantic-{job.sample_index:02d}.patch"
+            out_dir = patches_root / context.sha[:12]
+            out_dir.mkdir(parents=True, exist_ok=True)
+            with open(out_dir / patch_name, "w", encoding="utf-8") as handle:
+                handle.write(patch_text)
+            patch_path = f"{patches_rel}/{context.sha[:12]}/{patch_name}"
+            patch_digest = hashlib.sha256(patch_text.encode("utf-8")).hexdigest()
+        else:
+            validation_reason = "no_change"
+    manifest_record = {
+        "sha": context.sha,
+        "family": "semantic",
+        "provenance": f"semantic:{job.angle}",
+        "patch_path": patch_path,
+        "patch_sha256": patch_digest,
+        "model": None,
+        "angle": job.angle,
+        "prompt_sha256": job.prompt_sha256,
+        "context_kind": "region",
+        "context_chars": len(job.prompt),
+        "why_wrong": data.get("why_wrong"),
+        "distinguishing_input": data.get("distinguishing_input"),
+        "approach": None,
+        "confidence": data.get("confidence"),
+        "cost_usd": result.cost_usd,
+        "elapsed_ms": result.elapsed_ms,
+        "tool_events": result.tool_events,
+        "validation_reason": validation_reason,
+        "raw_text": result.text if validation_reason is not None else None,
+        "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+    }
+    manifest_record.update(_qwen_result_fields(run, result, call_info["request_id"]))
+    manifest_record["sample_index"] = job.sample_index
+    manifest_record.update(
+        _qwen_manifest_link(run, context.sha, "semantic", job.sample_index, manifest_path)
+    )
+    downstream = manifest_record if patch_path else None
+    _qwen_record_attempts(run, call_info, downstream)
+    append_manifest(manifest_record, manifest_path)
+    return _qwen_session_limit(result)
+
+
+def _persist_qwen_alternate_outcome(
+    outcome, context, metadata, run, patches_root, patches_rel, manifest_path, frozen_source
+):
+    job = outcome.job
+    result = outcome.result
+    call_info = _qwen_call_info(job, metadata, result)
+    qwen_failure = failure_kind_for(result)
+    validation_reason = None
+    data = {}
+    if qwen_failure is not None or result.tool_events != 0 or not result.ok:
+        validation_reason = qwen_failure or failure_kind_for(result) or "invalid"
+    else:
+        validation = validate_response.validate(result.text, "alternate")
+        if not validation.ok:
+            validation_reason = validation.reason
+        else:
+            data = validation.data
+            if not check_syntax(data.get("full_file", "")):
+                validation_reason = "syntax_error"
+    patch_path = None
+    patch_digest = None
+    path = context.code_paths[0]
+    source = context.sources_parent[path]
+    if validation_reason is None:
+        patch_text = make_unified_diff(source, data["full_file"], path)
+        if _nonempty_patch(patch_text):
+            patch_name = f"alternate-{job.sample_index:02d}.patch"
+            out_dir = patches_root / context.sha[:12]
+            out_dir.mkdir(parents=True, exist_ok=True)
+            with open(out_dir / patch_name, "w", encoding="utf-8") as handle:
+                handle.write(patch_text)
+            patch_path = f"{patches_rel}/{context.sha[:12]}/{patch_name}"
+            patch_digest = hashlib.sha256(patch_text.encode("utf-8")).hexdigest()
+        else:
+            validation_reason = "no_change"
+    manifest_record = {
+        "sha": context.sha,
+        "family": "alternate",
+        "provenance": f"alternate:{job.sample_index}",
+        "patch_path": patch_path,
+        "patch_sha256": patch_digest,
+        "model": None,
+        "angle": None,
+        "prompt_sha256": job.prompt_sha256,
+        "context_kind": "whole_file",
+        "context_chars": len(job.prompt),
+        "why_wrong": None,
+        "distinguishing_input": None,
+        "approach": data.get("approach"),
+        "confidence": data.get("confidence"),
+        "cost_usd": result.cost_usd,
+        "elapsed_ms": result.elapsed_ms,
+        "tool_events": result.tool_events,
+        "validation_reason": validation_reason,
+        "raw_text": result.text if validation_reason is not None else None,
+        "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+    }
+    manifest_record.update(_qwen_result_fields(run, result, call_info["request_id"]))
+    manifest_record["frozen_alternate_source_sha256"] = frozen_source.file_sha256
+    manifest_record["frozen_alternate_source_provenance"] = frozen_source.provenance
+    manifest_record["sample_index"] = job.sample_index
+    manifest_record.update(
+        _qwen_manifest_link(run, context.sha, "alternate", job.sample_index, manifest_path)
+    )
+    downstream = manifest_record if patch_path else None
+    _qwen_record_attempts(run, call_info, downstream)
+    append_manifest(manifest_record, manifest_path)
+    return _qwen_session_limit(result)
+
+
 def _run_qwen_generation(
     capsules,
     validated_records,
@@ -1063,16 +1287,20 @@ def _run_qwen_generation(
         next_sequence += 1
         return job
 
-    def run_stage(stage_jobs):
-        outcomes = {}
+    def run_stage(stage_jobs, persist_outcome):
+        session_limit = None
         if stage_jobs:
             for outcome in dispatch(
                 stage_jobs,
                 lambda job: _invoke_qwen_job(qwen_run, metadata_by_sequence, job),
                 jobs,
             ):
-                outcomes[outcome.job.sequence] = outcome
-        return outcomes
+                observed_limit = persist_outcome(
+                    outcome, metadata_by_sequence.pop(outcome.job.sequence)
+                )
+                if session_limit is None and observed_limit is not None:
+                    session_limit = observed_limit
+        return session_limit
 
     session_limit = None
 
@@ -1088,63 +1316,16 @@ def _run_qwen_generation(
                 context.subject, context.spec_ref_diff, context.spec_regions_text
             )
             spec_jobs.append(add_job(context.sha, "spec", None, 1, prompt))
-    spec_outcomes = run_stage(spec_jobs)
-    for job in spec_jobs:
-        context = context_by_sha[job.capsule_sha]
-        result = spec_outcomes[job.sequence].result
-        call_info = _qwen_call_info(job, metadata_by_sequence.pop(job.sequence), result)
-        qwen_failure = failure_kind_for(result)
-        validation = (
-            validate_response.validate(result.text, "spec")
-            if qwen_failure is None and result.ok
-            else None
-        )
-        if qwen_failure is not None or result.tool_events != 0 or not result.ok or not validation.ok:
-            failure_kind = qwen_failure or failure_kind_for(result) or "invalid"
-            spec_data = {
-                "sha": context.sha,
-                "spec": None,
-                "unclear": None,
-                "failure": failure_kind,
-                "leaked": False,
-                "symbols_leaked": [],
-                "prompt_sha256": job.prompt_sha256,
-                "cost_usd": result.cost_usd,
-                "elapsed_ms": result.elapsed_ms,
-                "tool_events": result.tool_events,
-                "validation_reason": (
-                    result.reason if qwen_failure else validation.reason if validation else "apparatus"
-                ),
-                "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
-            }
-        else:
-            data = validation.data
-            spec_text = data.get("spec", "")
-            unclear = data.get("unclear", False)
-            leaked_symbols = (
-                prompts.spec_leaks(spec_text, context.spec_ref_diff) if not unclear else []
-            )
-            spec_data = {
-                "sha": context.sha,
-                "spec": spec_text,
-                "unclear": unclear,
-                "leaked": bool(leaked_symbols),
-                "symbols_leaked": leaked_symbols,
-                "prompt_sha256": job.prompt_sha256,
-                "cost_usd": result.cost_usd,
-                "elapsed_ms": result.elapsed_ms,
-                "tool_events": result.tool_events,
-                "validation_reason": None,
-                "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
-            }
-        spec_data.update(_qwen_result_fields(qwen_run, result, call_info["request_id"]))
-        _qwen_record_attempts(qwen_run, call_info)
-        if (result.text or "").startswith(SESSION_LIMIT_PREFIX) and session_limit is None:
-            session_limit = SessionLimitReached((result.text or "").strip()[:120])
-        specs_root.mkdir(parents=True, exist_ok=True)
-        spec_file = specs_root / f"{context.sha[:12]}.json"
-        with open(spec_file, "w", encoding="utf-8") as handle:
-            handle.write(json.dumps(spec_data, indent=2) + "\n")
+    session_limit = run_stage(
+        spec_jobs,
+        lambda outcome, metadata: _persist_qwen_spec_outcome(
+            outcome,
+            context_by_sha[outcome.job.capsule_sha],
+            metadata,
+            qwen_run,
+            specs_root,
+        ),
+    )
     if session_limit is not None:
         raise session_limit
 
@@ -1201,7 +1382,7 @@ def _run_qwen_generation(
     #    splice, and write only on the controller.
     # ------------------------------------------------------------------
     semantic_jobs = []
-    semantic_order = []
+    not_minable_semantics = []
     if family in (None, "semantic"):
         semantic_complete = {
             context.sha: all(
@@ -1215,7 +1396,7 @@ def _run_qwen_generation(
                 continue
             if not context.mutable_paths:
                 for semantic_index, angle in enumerate(prompts.ANGLES, 1):
-                    semantic_order.append(("not_minable", context, semantic_index, angle, None))
+                    not_minable_semantics.append((context, semantic_index, angle))
                 continue
             for semantic_index, angle in enumerate(prompts.ANGLES, 1):
                 if (context.sha, "semantic", semantic_index) in qwen_clean:
@@ -1229,124 +1410,45 @@ def _run_qwen_generation(
                 )
                 job = add_job(context.sha, "semantic", angle, semantic_index, prompt)
                 semantic_jobs.append(job)
-                semantic_order.append(("job", context, semantic_index, angle, job))
-    semantic_outcomes = run_stage(semantic_jobs)
-    for kind, context, semantic_index, angle, job in semantic_order:
-        if kind == "not_minable":
-            if (context.sha, "semantic", semantic_index) in qwen_clean:
-                continue
-            manifest_record = {
-                "sha": context.sha,
-                "family": "semantic",
-                "provenance": f"semantic:{angle}",
-                "patch_path": None,
-                "patch_sha256": None,
-                "model": None,
-                "angle": angle,
-                "prompt_sha256": None,
-                "context_kind": "region",
-                "context_chars": 0,
-                "why_wrong": None,
-                "distinguishing_input": None,
-                "approach": None,
-                "confidence": None,
-                "cost_usd": 0.0,
-                "elapsed_ms": 0.0,
-                "tool_events": 0,
-                "validation_reason": "not_minable:no_python_code_paths",
-                "raw_text": None,
-                "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
-            }
-            manifest_record.update(_qwen_config_fields(qwen_run))
-            append_manifest(manifest_record, manifest_path)
+    for context, semantic_index, angle in not_minable_semantics:
+        if (context.sha, "semantic", semantic_index) in qwen_clean:
             continue
-
-        result = semantic_outcomes[job.sequence].result
-        call_info = _qwen_call_info(job, metadata_by_sequence.pop(job.sequence), result)
-        qwen_failure = failure_kind_for(result)
-        validation_reason = None
-        data = {}
-        spliced = None
-        if qwen_failure is not None or result.tool_events != 0 or not result.ok:
-            validation_reason = qwen_failure or failure_kind_for(result) or "invalid"
-        else:
-            validation = validate_response.validate(result.text, "mutant")
-            if not validation.ok:
-                validation_reason = validation.reason
-            else:
-                data = validation.data
-                try:
-                    spliced = splice.splice_all(
-                        context.sources_parent,
-                        context.regions_by_path,
-                        data["region"],
-                    )
-                except splice.SpliceError:
-                    validation_reason = "splice_error"
-                else:
-                    for path, new_source in spliced.items():
-                        if not check_syntax(new_source):
-                            validation_reason = "syntax_error"
-                            break
-                    if validation_reason is None:
-                        for path, new_source in spliced.items():
-                            if not check_drift(
-                                context.sources_parent[path],
-                                new_source,
-                                context.regions_by_path[path],
-                            ):
-                                validation_reason = "drift_guard"
-                                break
-
-        patch_path = None
-        patch_digest = None
-        if validation_reason is None:
-            patch_text = "".join(
-                make_unified_diff(context.sources_parent[path], spliced[path], path)
-                for path in context.mutable_paths
-            )
-            if _nonempty_patch(patch_text):
-                patch_name = f"semantic-{semantic_index:02d}.patch"
-                out_dir = patches_root / context.sha[:12]
-                out_dir.mkdir(parents=True, exist_ok=True)
-                with open(out_dir / patch_name, "w", encoding="utf-8") as handle:
-                    handle.write(patch_text)
-                patch_path = f"{patches_rel}/{context.sha[:12]}/{patch_name}"
-                patch_digest = hashlib.sha256(patch_text.encode("utf-8")).hexdigest()
-            else:
-                validation_reason = "no_change"
         manifest_record = {
             "sha": context.sha,
             "family": "semantic",
             "provenance": f"semantic:{angle}",
-            "patch_path": patch_path,
-            "patch_sha256": patch_digest,
+            "patch_path": None,
+            "patch_sha256": None,
             "model": None,
             "angle": angle,
-            "prompt_sha256": job.prompt_sha256,
+            "prompt_sha256": None,
             "context_kind": "region",
-            "context_chars": len(job.prompt),
-            "why_wrong": data.get("why_wrong"),
-            "distinguishing_input": data.get("distinguishing_input"),
+            "context_chars": 0,
+            "why_wrong": None,
+            "distinguishing_input": None,
             "approach": None,
-            "confidence": data.get("confidence"),
-            "cost_usd": result.cost_usd,
-            "elapsed_ms": result.elapsed_ms,
-            "tool_events": result.tool_events,
-            "validation_reason": validation_reason,
-            "raw_text": result.text if validation_reason is not None else None,
+            "confidence": None,
+            "cost_usd": 0.0,
+            "elapsed_ms": 0.0,
+            "tool_events": 0,
+            "validation_reason": "not_minable:no_python_code_paths",
+            "raw_text": None,
             "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
         }
-        manifest_record.update(_qwen_result_fields(qwen_run, result, call_info["request_id"]))
-        manifest_record["sample_index"] = semantic_index
-        manifest_record.update(
-            _qwen_manifest_link(qwen_run, context.sha, "semantic", semantic_index, manifest_path)
-        )
-        downstream = manifest_record if patch_path else None
-        _qwen_record_attempts(qwen_run, call_info, downstream)
-        if (result.text or "").startswith(SESSION_LIMIT_PREFIX) and session_limit is None:
-            session_limit = SessionLimitReached((result.text or "").strip()[:120])
+        manifest_record.update(_qwen_config_fields(qwen_run))
         append_manifest(manifest_record, manifest_path)
+    session_limit = run_stage(
+        semantic_jobs,
+        lambda outcome, metadata: _persist_qwen_semantic_outcome(
+            outcome,
+            context_by_sha[outcome.job.capsule_sha],
+            metadata,
+            qwen_run,
+            patches_root,
+            patches_rel,
+            manifest_path,
+        ),
+    )
     if session_limit is not None:
         raise session_limit
 
@@ -1355,7 +1457,6 @@ def _run_qwen_generation(
     #    calls form their own bounded stage and are persisted on the controller.
     # ------------------------------------------------------------------
     alternate_jobs = []
-    alternate_order = []
     if family in (None, "alternate"):
         for context in contexts:
             alternate_complete = all(
@@ -1389,74 +1490,19 @@ def _run_qwen_generation(
                     frozen_source.provenance
                 )
                 alternate_jobs.append(job)
-                alternate_order.append((context, alternate_index, job))
-    alternate_outcomes = run_stage(alternate_jobs)
-    for context, alternate_index, job in alternate_order:
-        result = alternate_outcomes[job.sequence].result
-        call_info = _qwen_call_info(job, metadata_by_sequence.pop(job.sequence), result)
-        qwen_failure = failure_kind_for(result)
-        validation_reason = None
-        data = {}
-        if qwen_failure is not None or result.tool_events != 0 or not result.ok:
-            validation_reason = qwen_failure or failure_kind_for(result) or "invalid"
-        else:
-            validation = validate_response.validate(result.text, "alternate")
-            if not validation.ok:
-                validation_reason = validation.reason
-            else:
-                data = validation.data
-                if not check_syntax(data.get("full_file", "")):
-                    validation_reason = "syntax_error"
-        patch_path = None
-        patch_digest = None
-        path = context.code_paths[0]
-        source = context.sources_parent[path]
-        if validation_reason is None:
-            patch_text = make_unified_diff(source, data["full_file"], path)
-            if _nonempty_patch(patch_text):
-                patch_name = f"alternate-{alternate_index:02d}.patch"
-                out_dir = patches_root / context.sha[:12]
-                out_dir.mkdir(parents=True, exist_ok=True)
-                with open(out_dir / patch_name, "w", encoding="utf-8") as handle:
-                    handle.write(patch_text)
-                patch_path = f"{patches_rel}/{context.sha[:12]}/{patch_name}"
-                patch_digest = hashlib.sha256(patch_text.encode("utf-8")).hexdigest()
-            else:
-                validation_reason = "no_change"
-        manifest_record = {
-            "sha": context.sha,
-            "family": "alternate",
-            "provenance": f"alternate:{alternate_index}",
-            "patch_path": patch_path,
-            "patch_sha256": patch_digest,
-            "model": None,
-            "angle": None,
-            "prompt_sha256": job.prompt_sha256,
-            "context_kind": "whole_file",
-            "context_chars": len(job.prompt),
-            "why_wrong": None,
-            "distinguishing_input": None,
-            "approach": data.get("approach"),
-            "confidence": data.get("confidence"),
-            "cost_usd": result.cost_usd,
-            "elapsed_ms": result.elapsed_ms,
-            "tool_events": result.tool_events,
-            "validation_reason": validation_reason,
-            "raw_text": result.text if validation_reason is not None else None,
-            "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
-        }
-        manifest_record.update(_qwen_result_fields(qwen_run, result, call_info["request_id"]))
-        manifest_record["frozen_alternate_source_sha256"] = frozen_source.file_sha256
-        manifest_record["frozen_alternate_source_provenance"] = frozen_source.provenance
-        manifest_record["sample_index"] = alternate_index
-        manifest_record.update(
-            _qwen_manifest_link(qwen_run, context.sha, "alternate", alternate_index, manifest_path)
-        )
-        downstream = manifest_record if patch_path else None
-        _qwen_record_attempts(qwen_run, call_info, downstream)
-        if (result.text or "").startswith(SESSION_LIMIT_PREFIX) and session_limit is None:
-            session_limit = SessionLimitReached((result.text or "").strip()[:120])
-        append_manifest(manifest_record, manifest_path)
+    session_limit = run_stage(
+        alternate_jobs,
+        lambda outcome, metadata: _persist_qwen_alternate_outcome(
+            outcome,
+            context_by_sha[outcome.job.capsule_sha],
+            metadata,
+            qwen_run,
+            patches_root,
+            patches_rel,
+            manifest_path,
+            frozen_source,
+        ),
+    )
     if session_limit is not None:
         raise session_limit
 

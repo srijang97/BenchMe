@@ -884,6 +884,92 @@ def test_qwen_alternate_empty_diff_is_no_change_without_patch_file(tmp_path, mon
     assert all(call_row["downstream_manifest_key"] is None for call_row in call_rows)
 
 
+def test_qwen_persists_each_yielded_outcome_before_stage_interruption(tmp_path, monkeypatch):
+    caps_file, sha = _prepare_qwen_capsule(tmp_path, monkeypatch)
+    monkeypatch.setattr(generate.qwen, "QwenClient", _FakeQwenClient)
+    monkeypatch.setattr(generate.prompts, "ANGLES", prompts.ANGLES[:2])
+    _FakeQwenClient.calls = []
+    _FakeQwenClient.instances = []
+    _FakeQwenClient.responses = []
+
+    controller_thread = threading.get_ident()
+    writer_threads = []
+    original_open = builtins.open
+    original_mkdir = Path.mkdir
+
+    def tracked_open(file, mode="r", *args, **kwargs):
+        if str(file).startswith(str(tmp_path)) and set(mode) & set("wax"):
+            writer_threads.append(threading.get_ident())
+        return original_open(file, mode, *args, **kwargs)
+
+    def tracked_mkdir(path, *args, **kwargs):
+        if str(path).startswith(str(tmp_path)):
+            writer_threads.append(threading.get_ident())
+        return original_mkdir(path, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "open", tracked_open)
+    monkeypatch.setattr(Path, "mkdir", tracked_mkdir)
+
+    original_dispatch = generate.dispatch
+
+    def interrupted_dispatch(stage_jobs, invoke, max_workers):
+        outcomes = original_dispatch(stage_jobs, invoke, max_workers)
+        yield next(outcomes)
+        raise RuntimeError("injected interruption")
+
+    monkeypatch.setattr(generate, "dispatch", interrupted_dispatch)
+    with pytest.raises(RuntimeError, match="injected interruption"):
+        generate.run_generation(
+            pilot=False,
+            family="semantic",
+            limit=1,
+            capsules_path=str(caps_file),
+            provider="qwen",
+            recipe=str(_qwen_recipe_path()),
+            experiment_id="qwen-stream-interruption",
+        )
+
+    root = tmp_path / "inference" / "qwen-stream-interruption"
+    manifest = root / "patches" / "manifest.jsonl"
+    calls = next((root / "runs").glob("*/calls.jsonl"))
+    manifest_rows = (
+        [json.loads(line) for line in manifest.read_text(encoding="utf-8").splitlines()]
+        if manifest.exists()
+        else []
+    )
+    call_rows = [json.loads(line) for line in calls.read_text(encoding="utf-8").splitlines()]
+    assert len(manifest_rows) == 1
+    assert len(call_rows) == 1
+    assert manifest_rows[0]["sha"] == sha
+    assert manifest_rows[0]["family"] == "semantic"
+    assert writer_threads
+    assert set(writer_threads) == {controller_thread}
+
+    monkeypatch.setattr(generate, "dispatch", original_dispatch)
+    _FakeQwenClient.calls = []
+    generate.run_generation(
+        pilot=False,
+        family="semantic",
+        limit=1,
+        capsules_path=str(caps_file),
+        provider="qwen",
+        recipe=str(_qwen_recipe_path()),
+        experiment_id="qwen-stream-interruption",
+        resume=True,
+    )
+
+    assert len(_FakeQwenClient.calls) == 1
+    assert prompts.ANGLES.index(_FakeQwenClient.calls[0]["angle"]) == 1
+    manifest_rows = [json.loads(line) for line in manifest.read_text(encoding="utf-8").splitlines()]
+    call_rows = [
+        json.loads(line)
+        for call_path in (root / "runs").glob("*/calls.jsonl")
+        for line in call_path.read_text(encoding="utf-8").splitlines()
+    ]
+    assert len(manifest_rows) == 2
+    assert len(call_rows) == 2
+
+
 def _run_claude_no_change(tmp_path, monkeypatch, *, family, experiment_id):
     caps_file, sha = _prepare_qwen_capsule(tmp_path, monkeypatch)
     _monkeypatch_out(tmp_path, monkeypatch)

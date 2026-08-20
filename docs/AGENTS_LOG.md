@@ -41,6 +41,41 @@ model-independent.
 
 ## Session register
 
+### codex agent 2 - 2026-08-20 (Task 2 Qwen per-outcome persistence)
+
+- **Checkpoint**: Task 2 implementation at the approved BASE `e52a5d2`; branch
+  `codex/qwen-thinking-optimization` in the isolated worktree.
+- **Scope**: Persist every yielded Qwen `CallOutcome` on the controller before
+  requesting the next outcome, while preserving stage barriers, resume
+  semantics, controller-only writes, Task 1 `no_change`, and deterministic
+  `jobs=1`/`jobs=4` artifacts.
+- **Inputs read**: Task 2 brief, approved Qwen design and implementation plan,
+  current `miner/generate.py`, `miner/tests/test_generate.py`,
+  `docs/AGENTS_LOG.md`, and `docs/miner/qwen-development-ledger.md`.
+- **Artifacts produced**: `miner/generate.py`,
+  `miner/tests/test_generate.py`, and the ignored
+  `.superpowers/sdd/2026-08-20-qwen-thinking-optimization/task-2-report.md`.
+- **Decisions made**: added controller callbacks
+  `_persist_qwen_spec_outcome`, `_persist_qwen_semantic_outcome`, and
+  `_persist_qwen_alternate_outcome`; replaced stage-wide outcome retention with
+  a callback-driven streaming loop; kept provider workers limited to invocation;
+  wrote not-minable semantic records before the provider stage so resume sees
+  them as persisted logical records.
+- **Evidence**: RED interruption test was `1 failed` with `assert 0 == 1` on
+  the old buffered implementation. GREEN targeted Task 2 set was `4 passed in
+  0.77s`; full generator tests were `74 passed in 5.63s`; Task 1 generator/
+  reporting regressions were `102 passed in 5.91s`; dispatch/storage regressions
+  were `59 passed in 0.97s`; `py_compile` and `git diff --check` exited 0.
+- **Conclusions overturned**: none; the documented buffered-stage limitation is
+  repaired prospectively without touching historical artifacts or making live
+  calls.
+- **Open questions left**: none for Task 2. No live model call, Lambda action,
+  pilot, push, PR, merge, or historical-artifact mutation was performed.
+- **Commit / review**: the requested commit message is
+  `fix(miner): persist Qwen outcomes incrementally`; controller self-review
+  found no remaining Task 2 concerns. The exact final commit SHA is recorded in
+  the ignored Task 2 report.
+
 ### codex agent 2 - 2026-08-20 (Qwen thinking implementation plan)
 
 - **Checkpoint**: `2026-08-20T19:46:56Z`; branch

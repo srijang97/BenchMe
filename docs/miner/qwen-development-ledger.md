@@ -1149,3 +1149,29 @@ No endpoint call, server/Lambda action, production artifact write, push, PR,
 merge, or historical artifact edit was performed. Detailed RED/GREEN output,
 self-review, changed paths, and commit evidence are recorded in
 `.superpowers/sdd/2026-08-20-qwen-thinking-optimization/task-1-report.md`.
+
+## Checkpoint 2026-08-20T21:25:35+01:00 — Task 2 per-outcome Qwen persistence
+
+Task 2 was implemented by Codex Agent 2 in the isolated
+`codex/qwen-thinking-optimization` checkout from BASE `e52a5d2`. The new
+deterministic interruption test was written first and the required RED command
+failed against the buffered `run_stage`: `assert 0 == 1`, `1 failed in 0.30s`.
+
+The controller now streams each `CallOutcome` directly into a stage-specific
+controller callback for spec, semantic, or alternate persistence. Each callback
+derives call metadata, validates/classifies the result, writes an eligible
+immutable artifact, appends attempts with downstream linkage, appends the
+logical spec/manifest row, and reports any session-limit observation. No
+stage-wide outcome dictionary remains; worker code still performs only provider
+invocation. Semantic not-minable rows are written before semantic dispatch so
+resume treats them as persisted logical records.
+
+Verification evidence: the interruption test GREEN was `1 passed in 0.35s`;
+the four required Task 2 tests passed `4 passed in 0.77s`; the full generator
+file passed `74 passed in 5.63s`; the Task 1 generator/reporting regression set
+passed `102 passed in 5.91s`; dispatch/storage regressions passed `59 passed in
+0.97s`; `python -m py_compile` and `git diff --check` exited 0. No live model
+call, Lambda contact, historical-artifact mutation, pilot, push, PR, or merge
+occurred. The exact commit SHA and full RED/GREEN transcript are in the
+ignored Task 2 report at
+`.superpowers/sdd/2026-08-20-qwen-thinking-optimization/task-2-report.md`.
