@@ -20,6 +20,7 @@ The baseline is one exact serving recipe:
 | vLLM tag | `v0.27.1` |
 | vLLM commit | `6e448d0ea9bf3d88d898b65449ca6dc2aec170ac` |
 | vLLM image | `benchme/vllm-gh200:0.27.1-6e448d0` |
+| Build OS | `manylinux` |
 | Model | `Qwen/Qwen3.8-27B` |
 | Model revision | `1d4bf0f2ff6012fd82039f2fa52739d0dd7c60c0` |
 | Precision | BF16 (`bfloat16`) |
@@ -29,7 +30,7 @@ The baseline is one exact serving recipe:
 | Cache | `/opt/benchme/hf-cache` only |
 | Lambda price | `2.29 USD/hour` |
 
-The build base-image recommendation/assumption is the official ARM64/GH200
+The build uses the `manylinux` build OS paired with the official ARM64/GH200
 builder `pytorch/manylinuxaarch64-builder:cuda13.0`. The build uses
 `max_jobs=66`, `nvcc_threads=2`, and CUDA architectures `9.0 10.0+PTX`.
 There is no alternate builder in this recipe.

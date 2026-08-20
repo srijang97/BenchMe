@@ -183,6 +183,34 @@ def test_build_script_has_exact_pins_checkout_attestation_and_build_recipe():
     assert "cuda12" not in source.lower()
 
 
+def test_build_script_attests_and_passes_declared_manylinux_build_os():
+    source = _script("build_vllm_gh200.sh")
+    build_start = source.index("sudo env DOCKER_BUILDKIT=1 docker build .")
+    build_end = source.index("2>&1 | tee \"$BUILD_LOG\"", build_start)
+    build = source[build_start:build_end]
+
+    assert 'readonly BUILD_OS="manylinux"' in source
+    assert 'record build_os "$BUILD_OS"' in source
+    assert '--build-arg BUILD_OS="$BUILD_OS"' in build
+    assert "--build-arg BUILD_OS=manylinux" not in build
+
+
+def test_runbook_pairs_manylinux_build_os_with_pinned_arm64_builder():
+    text = RUNBOOK.read_text(encoding="utf-8")
+    compatibility = text.split("## Frozen recipe and compatibility gate", 1)[1].split("## ", 1)[0]
+    table_rows = [
+        [cell.strip().strip("`").lower() for cell in line.strip().strip("|").split("|")]
+        for line in compatibility.splitlines()
+        if line.lstrip().startswith("|")
+    ]
+
+    assert ["build os", "manylinux"] in table_rows
+    assert re.search(
+        r"manylinux[\s\S]{0,300}pytorch/manylinuxaarch64-builder:cuda13\.0",
+        compatibility,
+    )
+
+
 def test_build_sets_buildkit_inside_sudo_environment():
     source = _script("build_vllm_gh200.sh")
 
