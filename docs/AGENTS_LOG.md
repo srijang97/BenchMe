@@ -41,6 +41,36 @@ model-independent.
 
 ## Session register
 
+### codex agent 2 - 2026-08-20 (Qwen pipeline Task 7 checkpoint)
+
+- **Model / surface**: `GPT-5 Codex` via Codex desktop, orchestrating GPT-5.6 Luna
+  extra-high implementation and Gemini 3.6 Flash max review.
+- **Scope**: Route experiment-isolated candidate manifests/results through the existing
+  patch runner while freezing all adjudication, execution-order, and denominator behavior.
+- **Inputs read**: approved design/Task 7 plan; patch runner/report tests; adjudication and
+  outcome contracts; Qwen generation manifests, experiment records, and protected paths.
+- **Artifacts produced**: safe `--manifest`/`--results` routing and tests in commits
+  `4c29bfd` and `5ab262b`; `patchreport.py` production code remained unchanged.
+- **Decisions made**:
+  - Allow repository-relative or absolute-inside explicit files; reject traversal, outside
+    roots, Windows device names, symlink components, directories, and protected-input aliases.
+  - Make explicit results independent append/resume domains; preserve existing
+    last-record-wins patch-path keys within each file.
+  - Copy additive generation identity/model/recipe provenance exactly into candidate
+    patch-run rows while leaving legacy rows byte-compatible.
+  - Do not change capsule/control selection, oracle IDs, Docker phases, `decide()` arm order,
+    status/reason ownership, regression classification, or report denominators.
+  - Gemini's main review was `CLEAN`. Its three minor notes were still implemented: trailing
+    colon device forms fail closed, nonprivileged tests deterministically exercise symlink
+    rejection, and patchreport tests no longer depend on gitignored runtime outputs.
+- **Conclusions overturned**: none.
+- **Open questions left**: Task 8 pinned GH200 deployment; the real filesystem symlink test
+  remains conditionally skipped on Windows without symlink privilege, but mocked branch
+  coverage is mandatory and green.
+- **Cost / effort**: no Docker, network, model, Lambda, or live patch execution. Fresh
+  controller verification: 80 targeted and 589 full tests passed; one privilege-dependent
+  real-symlink test skipped; `git diff --check` clean.
+
 ### codex agent 2 - 2026-08-20 (Qwen pipeline Task 6 checkpoint)
 
 - **Model / surface**: `GPT-5 Codex` via Codex desktop, orchestrating GPT-5.6 Luna
@@ -1008,6 +1038,7 @@ Round 1 ruled on the oracle contract; round 2 revised round 1 on evidence from r
 | `miner/generation_jobs.py` | codex agent 2 + GPT-5.6 Luna | Bounded lazy inference dispatch with stable sequence output, inline jobs=1, explicit error outcomes, and a hard pending-plus-buffered window |
 | `miner/qwen_probe.py` | codex agent 2 + GPT-5.6 Luna | Deterministic synthetic/longest/concurrency probes with frozen payload panels, context preflight, bounded stop rules, and probe-only writes |
 | `miner/qwen_report.py` | codex agent 2 + GPT-5.6 Luna | Experiment aggregation with exact artifact joins, latest logical outcomes, explicit denominators, nearest-rank telemetry, and interval-based GPU cost |
+| `miner/patchrun.py` experiment overrides | codex agent 2 + GPT-5.6 Luna | Safe explicit candidate-manifest/result routing with isolated resume domains and additive generation provenance; adjudication is unchanged |
 
 ---
 
