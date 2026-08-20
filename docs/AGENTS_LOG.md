@@ -41,6 +41,38 @@ model-independent.
 
 ## Session register
 
+### codex agent 2 - 2026-08-20 (Qwen pipeline Task 3 checkpoint)
+
+- **Model / surface**: `GPT-5 Codex` via Codex desktop, orchestrating GPT-5.6 Luna
+  extra-high implementation and Gemini 3.6 Flash max review.
+- **Scope**: Build and independently review the standard-library streaming client for the
+  pinned Qwen/vLLM endpoint, including attempt-level telemetry and bounded retries.
+- **Inputs read**: approved design §§7-10, 12, and 14; Task 3 plan/brief; Task 1 result and
+  schema contracts; Task 2 append-only record contract; pinned recipe files.
+- **Artifacts produced**: `miner/qwen.py` and `miner/tests/test_qwen.py` in implementation
+  commit `9d710e2` and review-fix commit `2f2e97c`.
+- **Decisions made**:
+  - Use `urllib.request` plus incremental UTF-8/SSE parsing; send the exact recipe/schema
+    body with no tools or function fields and no serving defaults hidden outside the recipe.
+  - Keep model content, primary reasoning, and compatibility `reasoning_content` separate;
+    start client TTFT at the first non-empty content or either reasoning representation.
+  - Retry only connection/timeouts and the precommitted transient HTTP statuses, at most
+    three attempts with 0.5/1.0-second injected delays; retain every failed and partial
+    attempt in `LLMResult.attempts`.
+  - Classify output-limit truncation before content validation and keep client/server timing,
+    local request IDs, outbound HTTP IDs, and server response IDs distinct.
+  - Gemini found two Important protocol gaps: legal SSE `event/id/retry` fields were rejected,
+    and fallback reasoning did not start TTFT. Luna reproduced both under tests and fixed
+    them; scoped re-review returned `CLEAN` with no new issue.
+- **Conclusions overturned**: the initial parser's assumption that every non-comment,
+  non-`data:` SSE line was malformed. Standard SSE metadata fields are now accepted without
+  entering model content; unknown fields still fail closed.
+- **Open questions left**: Task 4 integration with unchanged Claude behavior. Standard
+  `urllib` exposes one socket timeout, so separate 10-second connect versus 900-second read
+  behavior remains an explicit live-smoke/deployment gate, not a measured capability.
+- **Cost / effort**: no network, Lambda, model, or live endpoint calls. Fresh controller
+  verification: 32 focused tests and 485 full miner tests passed; `git diff --check` clean.
+
 ### codex agent 2 - 2026-08-20 (Qwen pipeline Task 2 checkpoint)
 
 - **Model / surface**: `GPT-5 Codex` via Codex desktop, orchestrating GPT-5.6 Luna
@@ -868,6 +900,7 @@ Round 1 ruled on the oracle contract; round 2 revised round 1 on evidence from r
 | `miner/validate_response.py` structured schemas | codex agent 2 + GPT-5.6 Luna | Exact provider-boundary JSON schemas with explicit family mapping; the legacy validator remains authoritative |
 | `miner/experiment.py` | codex agent 2 + GPT-5.6 Luna | Safe experiment/run identity, deterministic paired seeds, immutable run metadata, append-only attempt rows, and hash-addressed raw output storage |
 | `docs/miner/qwen-inference-records.md` | codex agent 2 + GPT-5.6 Luna | Field-level observability contract: nullability, timing provenance, status ownership, denominators, resume semantics, raw storage, and secret policy |
+| `miner/qwen.py` | codex agent 2 + GPT-5.6 Luna | Structured OpenAI-compatible vLLM streaming client with incremental SSE decoding, reasoning separation, bounded retries, and one evidence record per attempt |
 
 ---
 
