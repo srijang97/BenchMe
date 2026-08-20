@@ -68,7 +68,9 @@ model-independent.
   `.superpowers/sdd/2026-08-20-qwen-thinking-optimization/task-4-report.md`.
 - **Decisions made**: only a chunk with exactly one non-empty
   `reasoning`/legacy `reasoning_content`/`content` channel receives its IDs;
-  mixed/channel-less IDs are exact unassigned evidence; server
+  mixed/channel-less IDs are exact unassigned evidence unless any non-empty
+  chunk has missing/empty IDs, in which case unavailable takes precedence and
+  the raw partition is retained without exposing a partial count; server
   `completion_tokens` remains authoritative; a mismatch makes the
   split ambiguous without invalidating valid model content; no token estimate
   is created; legacy schema-version-1 behavior remains compatible; and report
@@ -81,6 +83,15 @@ model-independent.
   historical mutation, pilot, push, PR, merge, or worktree deletion occurred.
 - **Commit**: exact-message commit; final hash is recorded in the Task 4 report
   and controller handoff after the final amend.
+- **Review fix loop**: the combined missing/empty-ID regression was RED at
+  `2 failed in 0.15s` and GREEN at `2 passed in 0.06s`. The precedence fix
+  leaves raw `unassigned_token_ids` intact but reports `unavailable` with null
+  split/unassigned counts when later non-empty text lacks IDs. Post-fix Task 4
+  suites passed `148 passed in 5.65s`; the full miner suite passed
+  `719 passed, 1 skipped in 69.77s`. py_compile and diff-check exited 0.
+- **Fix commit**: separate exact-scope fix commit; final hash is recorded in
+  the Task 4 report and controller handoff. No live model call, Lambda/server
+  contact, historical mutation, push, PR, merge, or Task 5 work.
 
 ### codex agent 2 - 2026-08-20 (Task 3 versioned Qwen thinking recipes)
 

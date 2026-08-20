@@ -548,6 +548,36 @@ def test_mixed_reasoning_and_content_chunk_is_ambiguous_but_response_remains_val
     assert result.usage.completion_tokens == 2
 
 
+@pytest.mark.parametrize("later_token_ids", [None, []], ids=["missing", "empty"])
+def test_missing_or_empty_later_ids_take_precedence_over_partial_ambiguous_accounting(
+    later_token_ids,
+):
+    content = '{"spec":"answer","unclear":false}'
+    opener = FakeOpener([_response([
+        _sse_event(_chunk(
+            reasoning="think",
+            content=content[:12],
+            token_ids=[19, 20],
+        )),
+        _sse_event(_chunk(content=content[12:], token_ids=later_token_ids)),
+        _sse_event(_terminal()),
+        _sse_event(_usage_metrics(completion_tokens=2, total_tokens=2)),
+        _sse_event("[DONE]"),
+    ])])
+    client = _client([], thinking=True, v2=True, opener=opener)
+
+    result = _complete(client)
+    attempt = result.attempts[0]
+
+    assert result.ok is True
+    assert attempt["channel_classification"] == "reasoning_and_content"
+    assert attempt["token_accounting_status"] == "unavailable"
+    assert attempt["reasoning_tokens"] is None
+    assert attempt["content_tokens"] is None
+    assert attempt["unassigned_tokens"] is None
+    assert attempt["unassigned_token_ids"] == [19, 20]
+
+
 def test_channel_less_token_ids_are_unassigned_without_invalidating_valid_content():
     content = '{"spec":"answer","unclear":false}'
     opener = FakeOpener([_response([

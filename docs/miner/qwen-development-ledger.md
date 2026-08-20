@@ -1266,6 +1266,20 @@ Reports provide p50/p95 numeric telemetry plus exact/ambiguous/unavailable
 measured/total status denominators. The record contract is documented in
 `docs/miner/qwen-inference-records.md`.
 
+The fix-loop regression covers an ambiguous-ID chunk followed by non-empty
+text with missing IDs and with an empty ID list. Missing/empty evidence now
+takes precedence: status is `unavailable`, split and unassigned counts are
+null, and `unassigned_token_ids` retains the earlier raw IDs without presenting
+a partial ambiguous count.
+
+Fix-loop RED was `2 failed in 0.15s`; GREEN was `2 passed in 0.06s`. The
+post-fix Task 4 targeted suites passed `148 passed in 5.65s`, and the full
+miner suite passed `719 passed, 1 skipped in 69.77s`. `py_compile` and
+`git diff --check` exited 0 with only existing line-ending warnings. The
+separate exact-scope fix commit is recorded in the Task 4 report and
+controller handoff; no live model call, Lambda/server contact, historical
+mutation, push, PR, merge, or Task 5 work occurred.
+
 Strict TDD evidence: the focused RED command failed
 `13 failed in 0.43s`; the same focused command GREEN passed
 `13 passed in 0.27s`. The required combined suite passed

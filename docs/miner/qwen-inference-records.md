@@ -140,6 +140,10 @@ the authoritative server completion total exceeds the returned-ID count. A
 server total smaller than the returned-ID count is still a mismatch and is
 never silently reconciled. An `unavailable` row has null split and unassigned
 counts because at least one non-empty channel had no assignable token IDs.
+This missing/empty-ID evidence takes precedence over any unassigned IDs
+observed in earlier chunks: the raw `unassigned_token_ids` partition remains
+available for audit, but its partial count is not exposed as complete
+ambiguous accounting.
 
 `completion_tokens` is always copied from the server usage record and remains
 authoritative even when it disagrees with assignable token IDs. A mismatch

@@ -344,6 +344,12 @@ def _token_accounting(
         server_completion_tokens is not None
         and server_completion_tokens != returned_token_count
     )
+    if (
+        not state.saw_token_ids
+        or state.missing_token_ids
+        or state.empty_token_ids_for_text
+    ):
+        return None, None, None, "unavailable"
     if state.unassigned_token_ids:
         missing_from_returned_ids = (
             max(server_completion_tokens - returned_token_count, 0)
@@ -351,12 +357,6 @@ def _token_accounting(
             else 0
         )
         return None, None, explicit_unassigned + missing_from_returned_ids, "ambiguous"
-    if (
-        not state.saw_token_ids
-        or state.missing_token_ids
-        or state.empty_token_ids_for_text
-    ):
-        return None, None, None, "unavailable"
     if server_mismatch:
         missing_from_returned_ids = (
             max(server_completion_tokens - returned_token_count, 0)
