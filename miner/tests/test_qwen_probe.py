@@ -218,30 +218,116 @@ def test_context_budget_missing_tokenizer_fails_before_provider(tmp_path):
     assert provider.calls == []
 
 
-def test_token_count_artifact_requires_immutable_tokenizer_provenance(tmp_path):
-    digest = hashlib.sha256(b"prompt").hexdigest()
-    path = tmp_path / "token-counts.json"
-    path.write_text(json.dumps({digest: 3}), encoding="utf-8")
+def _require_qwen_interface(name):
+    interface = getattr(qwen_probe, name, None)
+    if interface is None:
+        pytest.fail(f"production interface qwen_probe.{name} is absent", pytrace=False)
+    return interface
 
-    with pytest.raises(qwen_probe.ProbeError, match="tokenizer provenance"):
-        qwen_probe._count_map_tokenizer(str(path))
 
-    path.write_text(
-        json.dumps(
-            {
-                "schema_version": 1,
-                "tokenizer": {
-                    "repository": "Qwen/Qwen3.8-27B",
-                    "revision": "tokenizer-revision",
-                    "sha256": "f" * 64,
-                },
-                "counts": {digest: 3},
-            }
-        ),
-        encoding="utf-8",
+def _recipe(name):
+    return inference.load_recipe(
+        Path(__file__).resolve().parents[1] / "recipes" / name
     )
-    tokenizer = qwen_probe._count_map_tokenizer(str(path))
-    assert tokenizer("prompt") == 3
+
+
+def test_longest_payloads_by_family_requires_three_deduplicated_family_extremes():
+    """Catches the missing three-family selector replacing the old one-payload probe."""
+    select = _require_qwen_interface("longest_payloads_by_family")
+
+    duplicate = _payload("spec", "a" * 40, "longest payload")
+    payloads = [
+        duplicate,
+        _payload("spec", "b" * 40, "longest payload"),
+        _payload("spec", "c" * 40, "short"),
+        _payload("semantic", "d" * 40, "semantic longest"),
+        _payload("semantic", "e" * 40, "semantic short"),
+        _payload("alternate", "f" * 40, "alternate longest"),
+        _payload("alternate", "g" * 40, "alternate short"),
+    ]
+
+    selected = select(list(reversed(payloads)))
+
+    assert [payload.family for payload in selected] == list(qwen_probe.FAMILIES)
+    assert [payload.prompt for payload in selected] == [
+        "longest payload",
+        "semantic longest",
+        "alternate longest",
+    ]
+
+
+def test_longest_context_gates_all_eligible_payloads_before_any_provider_call(tmp_path):
+    """Catches the old run_longest behavior that tokenizes only its selected prompt."""
+    provider = _Provider(tmp_path)
+    blocked_sha = _all_payloads()[0].prompt_sha256
+
+    def tokenizer(prompt):
+        digest = hashlib.sha256(prompt.encode("utf-8")).hexdigest()
+        return 95 if digest == blocked_sha else 1
+
+    with pytest.raises(qwen_probe.ContextBudgetError, match=blocked_sha):
+        qwen_probe.run_longest(
+            _all_payloads(),
+            provider=provider,
+            tokenizer=tokenizer,
+            max_model_length=100,
+            max_output_tokens=10,
+            experiment_id="qwen-probe",
+            output_root=tmp_path / "inference",
+        )
+
+    assert provider.calls == []
+
+
+def test_loader_selects_exact_recipe_map_and_accepts_context_budget_boundary(tmp_path):
+    """Catches the missing exact-hash loader and all-identity boundary gate."""
+    loader = _require_qwen_interface("load_tokenizer_counts")
+    enforce = _require_qwen_interface("enforce_all_context_budgets")
+    nonthinking = _recipe("qwen3.8-27b-bf16-nonthinking.json")
+    thinking = _recipe("qwen3.8-27b-bf16-thinking.json")
+    payloads = tuple(_all_payloads())
+    identities = [
+        {"family": payload.family, "prompt_sha256": payload.prompt_sha256}
+        for payload in payloads
+    ]
+    identities.sort(key=lambda row: (qwen_probe.FAMILIES.index(row["family"]), row["prompt_sha256"]))
+    artifact = {
+        "schema_version": 1,
+        "created_utc": "2026-08-20T00:00:00Z",
+        "endpoint_identity": {
+            "model_repository": "Qwen/Qwen3.8-27B",
+            "model_revision": "1d4bf0f2ff6012fd82039f2fa52739d0dd7c60c0",
+            "served_model_alias": "benchme-qwen3.8-27b-bf16",
+            "vllm_version": "0.27.1",
+            "vllm_commit": "6e448d0ea9bf3d88d898b65449ca6dc2aec170ac",
+        },
+        "tokenizer": {
+            "repository": "Qwen/Qwen3.8-27B",
+            "revision": "1d4bf0f2ff6012fd82039f2fa52739d0dd7c60c0",
+            "sha256": "f" * 64,
+        },
+        "maps": {},
+    }
+    for recipe, mode in ((nonthinking, False), (thinking, True)):
+        artifact["maps"]["thinking" if mode else "nonthinking"] = {
+            "recipe_canonical_sha256": recipe.recipe_hash,
+            "chat_template": {"enable_thinking": mode, "add_generation_prompt": True},
+            "eligible_prompt_identities": identities,
+            "counts": {payload.prompt_sha256: 65_536 for payload in payloads},
+        }
+    path = tmp_path / "counts.json"
+    path.write_text(json.dumps(artifact), encoding="utf-8")
+
+    tokenizer = loader(path, recipe=nonthinking, payloads=payloads)
+    counts = enforce(
+        payloads,
+        tokenizer=tokenizer,
+        max_output_tokens=65_536,
+        server_max_model_length=131_072,
+    )
+
+    assert set(counts) == {payload.prompt_sha256 for payload in payloads}
+    assert set(counts.values()) == {65_536}
 
 
 def test_concurrency_accepts_only_approved_levels_and_runs_27_logical_requests(tmp_path):
