@@ -41,6 +41,38 @@ model-independent.
 
 ## Session register
 
+### codex agent 2 - 2026-08-20 (Qwen pipeline Task 8 checkpoint)
+
+- **Model / surface**: `GPT-5 Codex` via Codex desktop, orchestrating GPT-5.6 Luna
+  extra-high implementation and Gemini 3.6 Flash max security/reproducibility review.
+- **Scope**: Produce pinned, private GH200 build/run/lifecycle scripts and a copy-pasteable
+  Lambda operations runbook before any remote mutation.
+- **Inputs read**: approved design/Task 8 plan; pinned model/vLLM recipes and official GH200
+  build decisions; current evidence/secret contracts and founder instance constraints.
+- **Artifacts produced**: six `ops/qwen/*.sh` scripts,
+  `docs/miner/qwen-lambda-runbook.md`, and static tests in commits `0d90ac8` and `6ee9a12`.
+- **Decisions made**:
+  - Pin vLLM `v0.27.1`/commit `6e448d0...`, Qwen revision `1d4bf0...`, ARM64,
+    CUDA 13.0 builder, BF16, language-only, 131072 context, seqs 8, prefix cache,
+    qwen3 reasoning, structured reasoning, and per-request metrics.
+  - Hard-stop if the CUDA 13 builder cannot execute on driver `580.105.08` or if the
+    pinned image's `vllm serve --help` lacks any required flag. Never silently downgrade.
+  - Publish Docker only on host loopback and reach it through an SSH tunnel parameterized
+    by `LAMBDA_SSH_KEY`/`LAMBDA_HOST`; no repository, literal host, key, token, or secret is
+    copied to Lambda or captured in evidence.
+  - Preserve the HF cache by default, explain that it resides on ephemeral instance disk,
+    and make billing stop/termination discipline explicit at `$2.29/hour`.
+  - Gemini's initial review was security/reproducibility `CLEAN` but identified evidence
+    collection before cache creation, sudo BuildKit propagation, and duplicated launch pins.
+    All three were fixed and the scoped re-review returned `CLEAN`.
+- **Conclusions overturned**: none.
+- **Open questions left**: Task 9 whole-branch/preregistration gate; actual SSH access,
+  CUDA compatibility, image build/digest, model download/readiness, GPU memory, endpoint
+  metrics, tokenizer counts, and context headroom remain unverified deployment facts.
+- **Cost / effort**: no SSH, Docker execution, network, download, Lambda mutation, or model
+  call. Fresh controller verification: 18 targeted and 607 full tests passed; one existing
+  privilege-dependent symlink test skipped; all six scripts passed Bash syntax.
+
 ### codex agent 2 - 2026-08-20 (Qwen pipeline Task 7 checkpoint)
 
 - **Model / surface**: `GPT-5 Codex` via Codex desktop, orchestrating GPT-5.6 Luna
@@ -1039,6 +1071,8 @@ Round 1 ruled on the oracle contract; round 2 revised round 1 on evidence from r
 | `miner/qwen_probe.py` | codex agent 2 + GPT-5.6 Luna | Deterministic synthetic/longest/concurrency probes with frozen payload panels, context preflight, bounded stop rules, and probe-only writes |
 | `miner/qwen_report.py` | codex agent 2 + GPT-5.6 Luna | Experiment aggregation with exact artifact joins, latest logical outcomes, explicit denominators, nearest-rank telemetry, and interval-based GPU cost |
 | `miner/patchrun.py` experiment overrides | codex agent 2 + GPT-5.6 Luna | Safe explicit candidate-manifest/result routing with isolated resume domains and additive generation provenance; adjudication is unchanged |
+| `ops/qwen/` | codex agent 2 + GPT-5.6 Luna | Pinned ARM64 GH200 build, preflight, private launch, lifecycle, and redaction-safe evidence scripts for Qwen3.8-27B/vLLM |
+| `docs/miner/qwen-lambda-runbook.md` | codex agent 2 + GPT-5.6 Luna | Private SSH-tunnel deployment and recovery runbook with compatibility, disk, readiness, evidence, and billing gates |
 
 ---
 
