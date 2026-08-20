@@ -312,7 +312,7 @@ def test_run_script_has_exact_private_bf16_qwen_recipe_and_cli_gate():
         "--reasoning-parser qwen3",
         "--structured-outputs-config.enable_in_reasoning=True",
         "--enable-per-request-metrics",
-        "vllm serve --help",
+        "serve --help=all",
         "--entrypoint vllm",
         "--language-model-only",
         "--reasoning-parser",
@@ -337,6 +337,18 @@ def test_run_script_has_exact_private_bf16_qwen_recipe_and_cli_gate():
         "--enable-auto-tool-choice",
     ):
         assert forbidden not in source.lower(), forbidden
+
+
+def test_preflight_gates_request_full_grouped_help_before_flag_checks():
+    for name in ("preflight_vllm_gh200.sh", "run_vllm_gh200.sh"):
+        source = _script(name)
+        full_help = '"$IMAGE" serve --help=all 2>&1'
+        required_flags = "for REQUIRED_FLAG in"
+
+        assert full_help in source, name
+        assert source.index(full_help) < source.index(required_flags), name
+        assert '"--language-model-only"' in source[source.index(required_flags) :], name
+        assert '"$IMAGE" serve --help 2>&1' not in source, name
 
 
 def test_preflight_and_evidence_scripts_are_read_only_and_redaction_safe():

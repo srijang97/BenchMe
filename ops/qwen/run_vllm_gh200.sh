@@ -83,9 +83,9 @@ if sudo docker container inspect "$CONTAINER_NAME" >/dev/null 2>&1; then
   die "container already exists: $CONTAINER_NAME; run docker stop, then docker rm $CONTAINER_NAME explicitly before retrying"
 fi
 
-# The pinned image must execute the vllm serve --help path before model download/start.
+# The pinned image must expose all required flags before model download/start.
 HELP_OUTPUT="$(
-  sudo docker run --rm --gpus all --platform linux/arm64 --entrypoint vllm "$IMAGE" serve --help 2>&1
+  sudo docker run --rm --gpus all --platform linux/arm64 --entrypoint vllm "$IMAGE" serve --help=all 2>&1
 )"
 for REQUIRED_FLAG in \
   "--language-model-only" \

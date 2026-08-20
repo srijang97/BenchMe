@@ -78,9 +78,9 @@ record image_id "$(sudo docker image inspect --format '{{.Id}}' "$IMAGE")"
 record repo_digest "$(sudo docker image inspect --format '{{join .RepoDigests ","}}' "$IMAGE" 2>/dev/null || printf 'unavailable')"
 record image_arch "$IMAGE_ARCH"
 
-# This is a read-only CLI compatibility gate; it must run before model start.
+# This is a read-only CLI compatibility gate; full grouped help is required.
 HELP_OUTPUT="$(
-  sudo docker run --rm --gpus all --platform linux/arm64 --entrypoint vllm "$IMAGE" serve --help 2>&1
+  sudo docker run --rm --gpus all --platform linux/arm64 --entrypoint vllm "$IMAGE" serve --help=all 2>&1
 )"
 for REQUIRED_FLAG in \
   "--language-model-only" \

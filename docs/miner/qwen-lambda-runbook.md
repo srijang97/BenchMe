@@ -134,9 +134,9 @@ created with restrictive permissions. Existing evidence is never overwritten.
 ## Preflight and start
 
 The read-only preflight verifies the pinned image architecture, runs the
-image's `vllm serve --help` path (the temporary check uses `docker run --rm`),
-and requires all four serving flags before a
-model can download:
+image's `vllm serve --help=all` path (the temporary check uses
+`docker run --rm`), and requires all four serving flags before a model can
+download:
 
 ```powershell
 ssh -i $env:LAMBDA_SSH_KEY "ubuntu@$env:LAMBDA_HOST" "sudo -n bash /opt/benchme/ops/qwen/preflight_vllm_gh200.sh"
@@ -146,6 +146,22 @@ The four required flags are `--language-model-only`, `--reasoning-parser`,
 `--enable-per-request-metrics`, and
 `--structured-outputs-config.enable_in_reasoning`. A missing or renamed flag
 is a hard stop requiring a reviewed recipe correction.
+
+The exact pinned vLLM CLI uses grouped help. Bare `vllm serve --help` lists
+configuration groups, while `vllm serve --help=all` lists every parameter
+(`docs/cli/README.md:37-50` and
+`vllm/utils/argparse_utils.py:169-215` at the pinned commit). Both the
+standalone preflight and the duplicate start-time gate therefore request full
+help before checking the required flags.
+
+This help-mode correction does not weaken the text-only boundary. Pinned vLLM
+registers `--language-model-only` in `MultiModalConfig`
+(`vllm/engine/arg_utils.py:1283-1294`) and defines it as disabling all
+multimodal inputs by setting every modality limit to zero
+(`vllm/config/multimodal.py:88-95,345-357`). Qwen3.8-27B is a native
+vision-language checkpoint, so the server launch still passes
+`--language-model-only`; omission from the launch remains forbidden even when
+the help probe passes.
 
 Start the named container only after preflight passes:
 
