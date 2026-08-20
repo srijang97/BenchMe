@@ -7,6 +7,7 @@ section 4 verdict table is pinned here with plain dicts, plus the orderings
 that can invert and the no-defaulting-to-survived guards.
 """
 import json
+import hashlib
 from pathlib import Path
 
 import outcomes
@@ -729,3 +730,320 @@ def test_no_two_workers_assigned_same_quarter(tmp_path, monkeypatch):
     assert len(assigned_quarters) == 4
     assert len(set(assigned_quarters)) == 4
     assert sorted(assigned_quarters) == ['2023Q3', '2023Q4', '2024Q1', '2024Q2']
+
+
+# --------------------------------------------------------------------------
+# Task 7 -- explicit experiment manifest/results routing.  These tests are
+# intentionally written before the implementation: the CLI path contract is
+# part of the patch-run boundary, not an incidental argparse detail.
+# --------------------------------------------------------------------------
+
+
+def _task7_repo(tmp_path, monkeypatch):
+    root = tmp_path / "repo"
+    root.mkdir()
+    (root / "miner" / "out").mkdir(parents=True)
+    monkeypatch.setattr(patchrun.record, "BENCH", root)
+    monkeypatch.setattr(patchrun.record, "OUT", root / "miner" / "out")
+    monkeypatch.setattr(patchrun.record, "LOGS", root / "miner" / "out" / "logs")
+    return root
+
+
+def _task7_fixture(root, *, experiment="qwen-arm-a"):
+    patch_root = root / "miner" / "out" / "inference" / experiment / "patches"
+    patch_root.mkdir(parents=True)
+    patch_path = patch_root / "a" / "candidate.patch"
+    patch_path.parent.mkdir()
+    patch_text = "diff --git a/x.py b/x.py\n"
+    patch_path.write_text(patch_text, encoding="utf-8")
+    manifest = patch_root / "manifest.jsonl"
+    candidate = {
+        "sha": "a" * 40,
+        "family": "semantic",
+        "provenance": "semantic:exact provenance with spaces/colon",
+        "patch_path": patch_path.relative_to(root).as_posix(),
+        "patch_sha256": hashlib.sha256(patch_text.encode("utf-8")).hexdigest(),
+        "angle": "preserve this angle exactly",
+        "experiment_id": experiment,
+        "run_id": "generation-run-7",
+        "request_id": "request-7",
+        "provider": "qwen",
+        "model": "benchme-qwen3.8-27b-bf16",
+        "served_model_alias": "benchme-qwen3.8-27b-bf16",
+        "model_repository": "Qwen/Qwen3.8-27B",
+        "model_revision": "revision-7",
+        "recipe_hash": "b" * 64,
+    }
+    manifest.write_text(json.dumps(candidate) + "\n", encoding="utf-8")
+    capsule = {
+        "sha": candidate["sha"],
+        "parent": "parent-sha",
+        "quarter": "2023Q3",
+        "files": ["module.py", "tests/test_module.py"],
+        "f2p": ["tests/test_module.py::test_oracle"],
+    }
+    return manifest, candidate, capsule, patch_text
+
+
+def test_manifest_override_requires_candidates(tmp_path, monkeypatch, capsys):
+    root = _task7_repo(tmp_path, monkeypatch)
+    manifest = root / "miner" / "out" / "manifest.jsonl"
+    manifest.write_text("", encoding="utf-8")
+
+    with pytest.raises(SystemExit) as excinfo:
+        patchrun.main(["--pilot", "--manifest", str(manifest), "--dry-run"])
+
+    assert excinfo.value.code == 2
+    assert "--manifest is only valid with --candidates" in capsys.readouterr().err
+
+
+def test_explicit_manifest_and_results_dry_run_is_read_only(tmp_path, monkeypatch, capsys):
+    root = _task7_repo(tmp_path, monkeypatch)
+    manifest, candidate, capsule, _patch_text = _task7_fixture(root)
+    results = root / "miner" / "out" / "inference" / "qwen-arm-b" / "patchruns.jsonl"
+    monkeypatch.setattr(patchrun, "load_pilot", lambda path: ({}, [capsule]))
+
+    def no_docker(*args, **kwargs):
+        raise AssertionError("dry-run must not call the execution layer")
+
+    monkeypatch.setattr(patchrun.quarters, "build_quarter_image", no_docker)
+    before = sorted(str(path.relative_to(root)) for path in root.rglob("*"))
+
+    patchrun.main([
+        "--candidates", "--dry-run", "--manifest", str(manifest),
+        "--results", "miner/out/inference/qwen-arm-b/patchruns.jsonl",
+    ])
+
+    output = capsys.readouterr().out
+    assert "Total: 1 capsules, 1 planned candidate patches" in output
+    assert not results.exists()
+    after = sorted(str(path.relative_to(root)) for path in root.rglob("*"))
+    assert after == before
+
+
+@pytest.mark.parametrize(
+    "kind, supplied, expected",
+    [
+        ("manifest", "../escape.jsonl", "path traversal"),
+        ("manifest", "outside.jsonl", "outside the repository"),
+        ("manifest", "miner/out", "must be a file"),
+        ("manifest", "CON.jsonl", "reserved"),
+        ("results", "miner/out", "must be a file"),
+    ],
+)
+def test_explicit_override_paths_fail_closed(tmp_path, monkeypatch, capsys,
+                                             kind, supplied, expected):
+    root = _task7_repo(tmp_path, monkeypatch)
+    manifest, _candidate, capsule, _patch_text = _task7_fixture(root)
+    monkeypatch.setattr(patchrun, "load_pilot", lambda path: ({}, [capsule]))
+    if supplied == "outside.jsonl":
+        outside = tmp_path / supplied
+        outside.write_text("", encoding="utf-8")
+        supplied = str(outside)
+    elif supplied == "miner/out":
+        supplied = str(root / supplied)
+
+    args = ["--candidates", "--dry-run", "--manifest", str(manifest)]
+    if kind == "results":
+        args += ["--results", supplied]
+    else:
+        args[args.index("--manifest") + 1] = supplied
+
+    with pytest.raises(SystemExit) as excinfo:
+        patchrun.main(args)
+
+    assert excinfo.value.code == 2
+    assert expected in capsys.readouterr().err
+
+
+def test_explicit_override_rejects_symlink_escape_and_ambiguous_results(
+        tmp_path, monkeypatch, capsys):
+    root = _task7_repo(tmp_path, monkeypatch)
+    manifest, _candidate, capsule, _patch_text = _task7_fixture(root)
+    monkeypatch.setattr(patchrun, "load_pilot", lambda path: ({}, [capsule]))
+    outside = tmp_path / "outside.jsonl"
+    outside.write_text("", encoding="utf-8")
+    link = root / "miner" / "out" / "manifest-link.jsonl"
+    try:
+        link.symlink_to(outside)
+    except OSError:
+        pytest.skip("symlink creation is unavailable on this Windows host")
+
+    for args, expected in (
+        (["--candidates", "--dry-run", "--manifest", str(link)], "symlink"),
+        (["--candidates", "--dry-run", "--manifest", str(manifest),
+          "--results", str(manifest)], "ambiguous"),
+    ):
+        with pytest.raises(SystemExit) as excinfo:
+            patchrun.main(args)
+        assert excinfo.value.code == 2
+        assert expected in capsys.readouterr().err
+
+
+def test_results_cannot_overwrite_selected_default_manifest(
+        tmp_path, monkeypatch, capsys):
+    root = _task7_repo(tmp_path, monkeypatch)
+    manifest, _candidate, capsule, _patch_text = _task7_fixture(root)
+    monkeypatch.setattr(patchrun, "MANIFEST", manifest)
+    monkeypatch.setattr(patchrun, "load_pilot", lambda path: ({}, [capsule]))
+
+    with pytest.raises(SystemExit) as excinfo:
+        patchrun.main([
+            "--candidates", "--dry-run", "--results", str(manifest),
+        ])
+
+    assert excinfo.value.code == 2
+    assert "ambiguous" in capsys.readouterr().err
+
+
+def test_manifest_patch_path_must_stay_inside_its_experiment_root(
+        tmp_path, monkeypatch):
+    root = _task7_repo(tmp_path, monkeypatch)
+    manifest, candidate, _capsule, _patch_text = _task7_fixture(root)
+    candidate["patch_path"] = "miner/out/inference/other-arm/escape.patch"
+    manifest.write_text(json.dumps(candidate) + "\n", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="expected experiment root"):
+        patchrun.load_manifest_candidates(manifest)
+
+
+def test_manifest_patch_path_must_be_a_non_empty_string(tmp_path, monkeypatch):
+    root = _task7_repo(tmp_path, monkeypatch)
+    manifest, candidate, _capsule, _patch_text = _task7_fixture(root)
+    candidate["patch_path"] = 123
+    manifest.write_text(json.dumps(candidate) + "\n", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="non-empty string"):
+        patchrun.load_manifest_candidates(manifest)
+
+
+def test_candidate_roundtrip_copies_manifest_provenance_without_renaming(
+        tmp_path, monkeypatch):
+    root = _task7_repo(tmp_path, monkeypatch)
+    manifest, candidate, capsule, _patch_text = _task7_fixture(root)
+    candidate["recipe_hash"] = None
+    manifest.write_text(json.dumps(candidate) + "\n", encoding="utf-8")
+    results = root / "miner" / "out" / "inference" / "qwen-arm-a" / "patchruns.jsonl"
+    monkeypatch.setattr(patchrun.record, "REPO", root / "source-repo")
+    results.parent.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(patchrun.quarters, "build_quarter_image",
+                        lambda *args: type("Image", (), {"tag": "image", "reason": None})())
+    monkeypatch.setattr(patchrun.quarters, "start_container",
+                        lambda *args: "container")
+    monkeypatch.setattr(patchrun.quarters, "install_reporter", lambda *args: None)
+    monkeypatch.setattr(patchrun.quarters, "stop_container", lambda *args: None)
+    monkeypatch.setattr(patchrun.validate, "split_paths",
+                        lambda files: ([files[-1]], [files[0]]))
+    monkeypatch.setattr(patchrun.validate, "make_patch", lambda *args: "gold")
+
+    def fake_run_one(container, cap, provenance, patch_text, logs,
+                     gold_baseline, patch_path=None):
+        return {
+            "sha": cap["sha"], "quarter": cap["quarter"],
+            "provenance": provenance, "oracle_ids": list(cap["f2p"]),
+            "verdict": "survived", "reason": None,
+            "phase_reached": "phase2", "phase2_after_map": {
+                cap["f2p"][0]: outcomes.PASSED,
+            }, "total_ms": 0,
+        }
+
+    monkeypatch.setattr(patchrun, "run_one", fake_run_one)
+    patchrun.run_candidates(
+        [capsule], patchrun.load_manifest_candidates(manifest),
+        patchruns_path=results,
+    )
+
+    records = [json.loads(line) for line in results.read_text(encoding="utf-8").splitlines()]
+    row = next(record for record in records if record.get("patch_path") == candidate["patch_path"])
+    for key in (
+        "experiment_id", "run_id", "request_id", "provider", "model",
+        "served_model_alias", "model_repository", "model_revision",
+        "recipe_hash",
+    ):
+        assert row[key] == candidate[key]
+    assert row["provenance"] == candidate["provenance"]
+    assert row["patch_path"] == candidate["patch_path"]
+
+
+def test_legacy_candidate_manifest_does_not_change_default_record_shape(
+        tmp_path, monkeypatch):
+    root = _task7_repo(tmp_path, monkeypatch)
+    manifest, candidate, capsule, _patch_text = _task7_fixture(root)
+    legacy = dict(candidate)
+    for key in (
+        "experiment_id", "run_id", "request_id", "provider",
+        "model_repository", "model_revision", "served_model_alias",
+        "recipe_hash",
+    ):
+        legacy.pop(key)
+    legacy["model"] = "sonnet"
+    manifest.write_text(json.dumps(legacy) + "\n", encoding="utf-8")
+    results = root / "miner" / "out" / "legacy-patchruns.jsonl"
+    monkeypatch.setattr(patchrun.record, "REPO", root / "source-repo")
+    monkeypatch.setattr(patchrun.quarters, "build_quarter_image",
+                        lambda *args: type("Image", (), {"tag": None, "reason": "no docker"})())
+
+    patchrun.run_candidates(
+        [capsule], patchrun.load_manifest_candidates(manifest),
+        patchruns_path=results,
+    )
+
+    row = json.loads(results.read_text(encoding="utf-8").splitlines()[0])
+    assert row["provenance"] == legacy["provenance"]
+    assert "model" not in row
+    assert "experiment_id" not in row
+
+
+def test_explicit_results_are_independent_resume_domains(tmp_path, monkeypatch):
+    root = _task7_repo(tmp_path, monkeypatch)
+    manifest, _candidate, capsule, _patch_text = _task7_fixture(root)
+    monkeypatch.setattr(patchrun.record, "REPO", root / "source-repo")
+    monkeypatch.setattr(patchrun.quarters, "build_quarter_image",
+                        lambda *args: type("Image", (), {"tag": "image", "reason": None})())
+    monkeypatch.setattr(patchrun.quarters, "start_container",
+                        lambda *args: "container")
+    monkeypatch.setattr(patchrun.quarters, "install_reporter", lambda *args: None)
+    monkeypatch.setattr(patchrun.quarters, "stop_container", lambda *args: None)
+    monkeypatch.setattr(patchrun.validate, "split_paths",
+                        lambda files: ([files[-1]], [files[0]]))
+    monkeypatch.setattr(patchrun.validate, "make_patch", lambda *args: "gold")
+    monkeypatch.setattr(
+        patchrun, "run_one",
+        lambda container, cap, provenance, patch_text, logs, gold_baseline,
+               patch_path=None: {
+                   "sha": cap["sha"], "quarter": cap["quarter"],
+                   "provenance": provenance, "oracle_ids": list(cap["f2p"]),
+                   "verdict": "survived", "reason": None,
+                   "phase_reached": "phase2", "phase2_after_map": {
+                       cap["f2p"][0]: outcomes.PASSED,
+                   }, "total_ms": 0,
+               })
+    candidates = patchrun.load_manifest_candidates(manifest)
+    results_a = root / "miner" / "out" / "inference" / "qwen-arm-a" / "patchruns.jsonl"
+    results_b = root / "miner" / "out" / "inference" / "qwen-arm-b" / "patchruns.jsonl"
+    patchrun.run_candidates([capsule], candidates, patchruns_path=results_a)
+    patchrun.run_candidates([capsule], candidates, patchruns_path=results_b,
+                            resume=True)
+
+    rows_a = [json.loads(line) for line in results_a.read_text(encoding="utf-8").splitlines()]
+    rows_b = [json.loads(line) for line in results_b.read_text(encoding="utf-8").splitlines()]
+    assert any(row.get("patch_path") == candidates[0]["patch_path"] for row in rows_a)
+    assert any(row.get("patch_path") == candidates[0]["patch_path"] for row in rows_b)
+
+
+def test_all_existing_decide_fixture_arms_remain_immutable():
+    cases = [
+        (_m(infra_error="container lost", applied=False, oracle_ids=[],
+             phase1_oracle={}, phase2_oracle=None), "apparatus"),
+        (_m(applied=False, apply_error="hunk failed"), "invalid"),
+        (_m(oracle_ids=[], phase1_oracle={}, phase2_oracle=None), "error"),
+        (_m(phase1_oracle={ORACLE: outcomes.FAILURE}, phase2_oracle=None), "killed"),
+        (_m(phase2_oracle=None), "error"),
+        (_m(phase2_oracle={ORACLE: outcomes.FAILURE}), "unstable"),
+        (_m(phase2_after={ORACLE: outcomes.PASSED, OTHER: outcomes.FAILURE}),
+         "killed:regression"),
+        (_ok(), "survived"),
+    ]
+    assert [patchrun.decide(measurement).verdict for measurement, _ in cases] == [
+        expected for _measurement, expected in cases
+    ]

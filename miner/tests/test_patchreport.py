@@ -435,3 +435,31 @@ def test_cli_unknown_flag_is_an_error(monkeypatch):
         patchreport.main(["--not-a-real-flag"])
     assert excinfo.value.code == 2
 
+
+def test_explicit_results_path_is_the_only_report_input(tmp_path, capsys):
+    selected = _write_patchruns(tmp_path, [
+        {"sha": "selected", "family": "operator", "provenance": "operator:1",
+         "verdict": "survived", "patch_path": "selected.patch"},
+    ])
+    patchreport.main([str(selected)])
+    output = capsys.readouterr().out
+
+    assert "Family: operator (attempted denominator: 1)" in output
+    assert "Capsules admitting at least one surviving candidate patch: 1 / 1" in output
+
+
+def test_additive_experiment_provenance_does_not_change_report_totals(tmp_path):
+    base = [
+        {"sha": "selected", "family": "operator", "provenance": "operator:1",
+         "verdict": "survived", "patch_path": "selected.patch"},
+        {"sha": "selected", "family": "operator", "provenance": "operator:2",
+         "verdict": "killed", "patch_path": "selected-2.patch"},
+    ]
+    enriched = [dict(row, experiment_id="exp-a", run_id="generation-a",
+                     request_id="request-a", provider="qwen",
+                     model_repository="Qwen/Qwen3.8-27B",
+                     model_revision="revision-a", served_model_alias=None,
+                     recipe_hash=None) for row in base]
+
+    assert patchreport.generate_report_text(base) == patchreport.generate_report_text(enriched)
+

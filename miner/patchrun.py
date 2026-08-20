@@ -199,7 +199,7 @@ import json
 import threading
 import time
 from datetime import datetime, timezone
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 import quarters
 import record
@@ -211,6 +211,17 @@ PILOT = (Path(__file__).resolve().parents[1] / 'docs' / 'miner'
 PATCHRUNS = record.OUT / 'patchruns.jsonl'
 MANIFEST = record.OUT / 'patches' / 'manifest.jsonl'
 
+_WINDOWS_DEVICE_NAMES = {
+    'CON', 'PRN', 'AUX', 'NUL',
+    *(f'COM{i}' for i in range(1, 10)),
+    *(f'LPT{i}' for i in range(1, 10)),
+}
+_CANDIDATE_PROVENANCE_FIELDS = (
+    'experiment_id', 'run_id', 'request_id', 'provider',
+    'model_repository', 'model_revision', 'served_model_alias',
+    'recipe_hash',
+)
+
 record_lock = threading.Lock()
 gold_lock = threading.Lock()
 
@@ -218,6 +229,113 @@ gold_lock = threading.Lock()
 def record_append(path, rec):
     with record_lock:
         record.append(path, rec)
+
+
+def _repo_root():
+    return Path(record.BENCH).resolve()
+
+
+def _raw_path_parts(value):
+    """Return path components using both native and Windows separators."""
+    return [part for part in str(value).replace('\\', '/').split('/')
+            if part]
+
+
+def _reserved_component(component):
+    stem = component.rstrip(' .').split('.', 1)[0].upper()
+    return stem in _WINDOWS_DEVICE_NAMES
+
+
+def _safe_repo_file(value, role, *, must_exist):
+    """Resolve one user-supplied file path inside the repository.
+
+    Explicit CLI paths may be repository-relative or absolute-inside.  They
+    may not contain ``..`` components, reserved Windows device names, or any
+    symlink component.  Existing targets must be regular files; a missing
+    results target is allowed so append-only creation remains lazy.
+    """
+    if not isinstance(value, (str, Path)) or not str(value).strip():
+        raise ValueError(f'{role} path must be a non-empty file path')
+    raw = str(value)
+    parts = _raw_path_parts(raw)
+    if '..' in parts:
+        raise ValueError(f'{role} path traversal is not allowed: {raw}')
+    if any(_reserved_component(part) for part in parts):
+        raise ValueError(f'{role} path uses a reserved Windows device name: {raw}')
+
+    native = Path(raw)
+    windows = PureWindowsPath(raw)
+    if native.is_absolute():
+        target = native
+    elif windows.is_absolute() or windows.drive:
+        raise ValueError(f'{role} path is outside the repository root: {raw}')
+    else:
+        target = _repo_root() / native
+
+    root = _repo_root()
+    try:
+        relative = target.relative_to(root)
+    except ValueError as exc:
+        raise ValueError(f'{role} path is outside the repository root: {raw}') from exc
+
+    probe = root
+    for part in relative.parts:
+        probe = probe / part
+        if probe.is_symlink():
+            raise ValueError(f'{role} path may not contain symlinks: {raw}')
+
+    resolved = target.resolve(strict=False)
+    try:
+        resolved.relative_to(root)
+    except ValueError as exc:
+        raise ValueError(f'{role} path is outside the repository root: {raw}') from exc
+
+    if target.exists() and not target.is_file():
+        raise ValueError(f'{role} path must be a file, not a directory: {raw}')
+    if must_exist and not target.is_file():
+        raise ValueError(f'{role} path must be an existing file: {raw}')
+    return target
+
+
+def _manifest_patch_path(patch_path, manifest_path):
+    """Validate a manifest patch path and return its repository path.
+
+    Candidate manifests use repository-relative patch paths.  A patch must be
+    inside the directory containing its owning manifest, which is the stable
+    experiment root for both legacy and Qwen manifests.  Missing patch files
+    remain the runner's existing apparatus case; existing directories and
+    symlink escapes are rejected at manifest load time.
+    """
+    if not isinstance(patch_path, str) or not patch_path.strip():
+        raise ValueError('manifest patch_path must be a non-empty string')
+    raw = patch_path
+    native = Path(raw)
+    if native.is_absolute() or PureWindowsPath(raw).is_absolute() \
+            or PureWindowsPath(raw).drive:
+        raise ValueError(f'manifest patch_path must be repository-relative: {raw}')
+    target = _safe_repo_file(raw, 'manifest patch_path', must_exist=False)
+    expected_root = Path(manifest_path).resolve().parent
+    try:
+        target.resolve(strict=False).relative_to(expected_root)
+    except ValueError as exc:
+        raise ValueError(
+            f'manifest patch_path must stay inside its expected experiment root: {raw}'
+        ) from exc
+    return target
+
+
+def _copy_candidate_provenance(out, candidate):
+    """Copy generation provenance exactly, including explicit JSON nulls."""
+    if any(key in candidate for key in _CANDIDATE_PROVENANCE_FIELDS):
+        for key in _CANDIDATE_PROVENANCE_FIELDS:
+            if key in candidate:
+                out[key] = candidate[key]
+        # ``model`` predates Task 7 and is present on legacy Claude rows.  It
+        # is copied only when the additive provenance envelope is present, so
+        # the old default route keeps its exact record shape and bytes.
+        if 'model' in candidate:
+            out['model'] = candidate['model']
+    return out
 
 
 def manifest_for_capsules(capsules_path):
@@ -322,11 +440,16 @@ def load_pilot(path=PILOT):
 def load_manifest_candidates(manifest_path=MANIFEST):
     """Load candidate patch records from manifest.jsonl.
 
-    Filters to records with a non-null patch_path.
+    Filters to records with a non-null patch_path and validates each path
+    against the manifest's owning experiment directory.
     """
-    p = Path(manifest_path)
-    if not p.exists():
+    raw_path = Path(manifest_path)
+    if not raw_path.exists():
+        # Preserve the legacy default route: a not-yet-created default
+        # manifest means there are no candidates.  Explicit CLI manifests are
+        # validated before this function is called.
         return []
+    p = _safe_repo_file(raw_path, 'manifest', must_exist=True)
     records = []
     with open(p, encoding='utf-8') as fh:
         for line in fh:
@@ -334,6 +457,7 @@ def load_manifest_candidates(manifest_path=MANIFEST):
             if line:
                 rec = json.loads(line)
                 if rec.get('patch_path'):
+                    _manifest_patch_path(rec['patch_path'], p)
                     records.append(rec)
     return records
 
@@ -666,7 +790,7 @@ def run_candidates(capsules, candidate_records, dry_run=False, limit=None,
                     with record_lock:
                         if resume and cand_patch_path in done_candidate_paths:
                             continue
-                    rec = {
+                    rec = _copy_candidate_provenance({
                         'sha': sha, 'quarter': q,
                         'family': cand['family'], 'provenance': prov,
                         'angle': cand.get('angle'), 'patch_sha256': cand['patch_sha256'],
@@ -677,7 +801,7 @@ def run_candidates(capsules, candidate_records, dry_run=False, limit=None,
                         'reason': ('image build: %s' % img.reason)[:300],
                         'regressions': [], 'n_regressions': 0, 'phase_reached': 'none',
                         'total_ms': 0,
-                    }
+                    }, cand)
                     record_append(patchruns, rec)
                     with record_lock:
                         done_candidate_paths.add(cand_patch_path)
@@ -742,7 +866,7 @@ def run_candidates(capsules, candidate_records, dry_run=False, limit=None,
 
                     ok, text_or_err = verify_patch_file(cand_patch_path, cand['patch_sha256'])
                     if not ok:
-                        rec = {
+                        rec = _copy_candidate_provenance({
                             'sha': sha,
                             'quarter': q,
                             'family': cand['family'],
@@ -758,7 +882,7 @@ def run_candidates(capsules, candidate_records, dry_run=False, limit=None,
                             'n_regressions': 0,
                             'phase_reached': 'none',
                             'total_ms': 0,
-                        }
+                        }, cand)
                         record_append(patchruns, rec)
                         with record_lock:
                             done_candidate_paths.add(cand_patch_path)
@@ -773,7 +897,7 @@ def run_candidates(capsules, candidate_records, dry_run=False, limit=None,
                         g_base = gold_baselines.get(sha, {})
 
                     if not g_reached:
-                        rec = {
+                        rec = _copy_candidate_provenance({
                             'sha': sha,
                             'quarter': q,
                             'family': cand['family'],
@@ -789,7 +913,7 @@ def run_candidates(capsules, candidate_records, dry_run=False, limit=None,
                             'n_regressions': 0,
                             'phase_reached': 'none',
                             'total_ms': 0,
-                        }
+                        }, cand)
                         record_append(patchruns, rec)
                         with record_lock:
                             done_candidate_paths.add(cand_patch_path)
@@ -805,6 +929,7 @@ def run_candidates(capsules, candidate_records, dry_run=False, limit=None,
                     rec['angle'] = cand.get('angle')
                     rec['patch_sha256'] = cand['patch_sha256']
                     rec['patch_path'] = cand_patch_path
+                    _copy_candidate_provenance(rec, cand)
                     record_append(patchruns, rec)
                     with record_lock:
                         done_candidate_paths.add(cand_patch_path)
@@ -840,6 +965,10 @@ def main(argv=None):
                              'derived from its name')
     parser.add_argument('--candidates', action='store_true',
                         help='run candidate patches catalogued in manifest.jsonl')
+    parser.add_argument('--manifest', default=None,
+                        help='candidate manifest path override; valid only with --candidates')
+    parser.add_argument('--results', default=None,
+                        help='append-only patchruns output path override')
     parser.add_argument('--resume', action='store_true',
                         help='skip (sha, provenance) pairs already present in patchruns.jsonl')
     parser.add_argument('--dry-run', action='store_true',
@@ -853,23 +982,60 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if not args.pilot and not args.candidates:
         parser.error('nothing to do: pass --pilot or --candidates')
+    if args.manifest is not None and not args.candidates:
+        parser.error('--manifest is only valid with --candidates')
+
+    manifest_override = None
+    results_override = None
+    try:
+        if args.manifest is not None:
+            manifest_override = _safe_repo_file(
+                args.manifest, 'manifest', must_exist=True)
+        if args.results is not None:
+            results_override = _safe_repo_file(
+                args.results, 'results', must_exist=False)
+        if (manifest_override is not None and results_override is not None
+                and manifest_override.resolve() == results_override.resolve()):
+            parser.error(
+                'ambiguous output: --manifest and --results must be different files')
+    except ValueError as exc:
+        parser.error(str(exc))
 
     capsules_path = args.capsules
+    selected_manifest_path = (
+        manifest_override if manifest_override is not None
+        else manifest_for_capsules(capsules_path)
+    )
+    if results_override is not None:
+        protected_inputs = [
+            selected_manifest_path, PILOT, record.VALIDATED,
+            record.CANDIDATES,
+        ]
+        if capsules_path is not None:
+            protected_inputs.append(capsules_path)
+        result_target = results_override.resolve()
+        for protected in protected_inputs:
+            if result_target == Path(protected).resolve():
+                parser.error(
+                    'ambiguous output: --results may not overwrite a '
+                    f'protected input file ({protected})')
     _header, capsules = load_pilot(PILOT if capsules_path is None
                                    else capsules_path)
-    patchruns_path = patchruns_path_for(capsules_path)
+    patchruns_path = (results_override if results_override is not None
+                      else patchruns_path_for(capsules_path))
     if args.quarter:
         capsules = [c for c in capsules if c['quarter'] == args.quarter]
-    record.OUT.mkdir(parents=True, exist_ok=True)
-    record.LOGS.mkdir(parents=True, exist_ok=True)
 
     if args.candidates:
         # The manifest routes with the capsule source, exactly as the results
         # file does. Reading the PILOT manifest for a --capsules run silently
         # finds no matching capsules and reports 0 patches -- routing applied
         # to one side but not the other.
-        candidate_records = load_manifest_candidates(
-            manifest_for_capsules(capsules_path))
+        manifest_path = selected_manifest_path
+        try:
+            candidate_records = load_manifest_candidates(manifest_path)
+        except ValueError as exc:
+            parser.error(str(exc))
         return run_candidates(capsules, candidate_records, dry_run=args.dry_run,
                               limit=args.limit, resume=args.resume,
                               quarter=args.quarter,
