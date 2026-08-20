@@ -7,9 +7,11 @@ only optional subprocess check.
 
 from __future__ import annotations
 
+import json
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -36,6 +38,40 @@ EVIDENCE_SCRIPT_NAMES = (
 
 def _script(name: str) -> str:
     return (OPS / name).read_text(encoding="utf-8")
+
+
+def _collector_runtime_probe() -> str:
+    source = _script("collect_evidence_vllm_gh200.sh")
+    marker = "python3 -c '"
+    assert marker in source, "collector runtime probe is not implemented"
+    start = source.index(marker) + len(marker)
+    end = source.index("\n'\n)", start)
+    return source[start:end]
+
+
+def _run_collector_runtime_probe(payload: object) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, "-c", _collector_runtime_probe()],
+        input=json.dumps(payload),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def _safe_runtime_inspect() -> dict[str, object]:
+    return {
+        "Id": "container-id-123",
+        "State": {"Status": "running", "StartedAt": "2026-08-20T20:00:00Z"},
+        "Config": {
+            "Image": "benchme/vllm-gh200:0.27.1-6e448d0",
+            "Entrypoint": ["/usr/local/bin/vllm"],
+            "Cmd": ["serve", "--reasoning-parser", "qwen3"],
+            "Env": [],
+        },
+        "Path": "/usr/local/bin/vllm",
+        "Args": ["serve", "--reasoning-parser", "qwen3"],
+    }
 
 
 def _all_artifacts() -> str:
@@ -419,19 +455,66 @@ def test_structured_outputs_parser_probe_validates_exact_dotted_launch_form_with
             assert probe_start < source.index("sudo install -d -m 700 /opt/benchme/hf-cache")
 
 
-def test_startup_preflight_and_evidence_attest_false_structured_outputs_reasoning():
-    for name in (
-        "run_vllm_gh200.sh",
-        "preflight_vllm_gh200.sh",
-        "collect_evidence_vllm_gh200.sh",
-    ):
-        evidence_source = _script(name)
+def test_collector_runtime_attestation_accepts_safe_running_container():
+    result = _run_collector_runtime_probe(_safe_runtime_inspect())
 
-        assert "structured_outputs_enable_in_reasoning" in evidence_source
-        assert "false" in evidence_source.lower()
-        assert 'record structured_outputs_enable_in_reasoning "false"' in evidence_source
-        assert "VLLM_STRUCTURED_OUTPUTS_CONFIG" not in evidence_source
-        assert "STRUCTURED_OUTPUTS_CONFIG=" not in evidence_source
+    assert result.returncode == 0, result.stderr
+    attestation = json.loads(result.stdout)
+    assert attestation["structured_outputs_enable_in_reasoning"] is False
+    assert attestation["state"] == "running"
+    assert attestation["image"] == "benchme/vllm-gh200:0.27.1-6e448d0"
+    assert attestation["container_id"] == "container-id-123"
+    assert attestation["started_at"] == "2026-08-20T20:00:00Z"
+    assert attestation["launch_arguments"] == [
+        "/usr/local/bin/vllm",
+        "serve",
+        "--reasoning-parser",
+        "qwen3",
+    ]
+
+
+def test_collector_runtime_attestation_rejects_unsafe_true_runtime_args():
+    payload = _safe_runtime_inspect()
+    payload["Args"] = [
+        "serve",
+        "--reasoning-parser",
+        "qwen3",
+        "--structured-outputs-config.enable_in_reasoning=True",
+    ]
+
+    result = _run_collector_runtime_probe(payload)
+
+    assert result.returncode != 0
+    assert "unsafe" in result.stderr.lower()
+    assert "enable_in_reasoning" in result.stderr
+
+
+def test_collector_runtime_attestation_rejects_absent_runtime_evidence():
+    result = _run_collector_runtime_probe(
+        {
+            "State": {"Status": "running"},
+            "Config": {
+                "Image": "benchme/vllm-gh200:0.27.1-6e448d0",
+                "Cmd": ["serve", "--reasoning-parser", "qwen3"],
+            },
+            "Path": "/usr/local/bin/vllm",
+            "Args": ["serve", "--reasoning-parser", "qwen3"],
+        }
+    )
+
+    assert result.returncode != 0
+    assert "unavailable" in result.stderr.lower()
+
+
+def test_collector_records_false_only_after_runtime_attestation():
+    source = _script("collect_evidence_vllm_gh200.sh")
+
+    assert "'" not in _collector_runtime_probe()
+    assert 'record structured_outputs_enable_in_reasoning "unavailable"' in source
+    assert 'record structured_outputs_enable_in_reasoning "false"' in source
+    assert source.index('record structured_outputs_enable_in_reasoning "false"') > source.index(
+        "CONTAINER_INSPECT_JSON="
+    )
 
 
 def test_runbook_documents_false_structured_outputs_recovery_contract():

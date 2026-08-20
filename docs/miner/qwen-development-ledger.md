@@ -1338,3 +1338,37 @@ unavailable because the current Codex tool surface exposes no subagent/reviewer
 dispatch capability; no delegated approval is claimed. The exact-message
 commit and complete report are recorded at
 `.superpowers/sdd/2026-08-20-qwen-thinking-optimization/task-5-report.md`.
+
+## Checkpoint 2026-08-20 — Task 5 independent-review fix: runtime evidence
+
+The independent Task 5 review returned REQUEST CHANGES with one Important
+finding: `collect_evidence_vllm_gh200.sh` hard-coded the false attestation before
+proving the named container's runtime. The fix is based on committed
+`65ec957ea17f57011df22e06044d652431160ac8` and is a separate commit.
+
+Strict fix-loop TDD evidence:
+
+- New focused runtime-attestation tests were RED at `4 failed in 0.11s`:
+  the collector had no embedded JSON runtime probe and no unavailable-before-
+  false ordering guard.
+- GREEN was `4 passed in 0.17s`.
+- The full Qwen operations suite passed `35 passed in 1.28s`. A follow-up
+  missing-`Config.Env` test was RED at `1 failed in 0.14s`, and a shell-quoting
+  guard was RED at `1 failed in 0.08s`; the focused set was GREEN at `4 passed
+  in 0.20s` after both corrections. Final pre-commit verification was `35
+  passed in 1.22s`, relevant regressions `148 passed in 5.65s`, Git Bash syntax
+  exit `0`, and `git diff --check` exit `0`.
+
+The collector now reads one JSON Docker-inspect document for the named
+container, requires running state and the exact pinned image, validates actual
+path/args plus configured command and environment, rejects unsafe true or
+unsupported structured-output settings and config disagreement, records
+`runtime_launch_arguments`, and writes the false attestation only after those
+checks pass. Absent, stopped, mismatched, incomplete, or unsafe runtime
+evidence records `runtime_evidence_status=unavailable` and
+`structured_outputs_enable_in_reasoning=unavailable`, then exits nonzero.
+
+No SSH, Lambda/container action, model call, historical mutation, push, PR,
+merge, or Task 6 work occurred. The complete fix-loop evidence and separate
+commit hash are recorded in
+`.superpowers/sdd/2026-08-20-qwen-thinking-optimization/task-5-report.md`.

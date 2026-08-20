@@ -41,6 +41,41 @@ model-independent.
 
 ## Session register
 
+### codex agent 2 - 2026-08-20 (Task 5 review fix: runtime evidence attestation)
+
+- **Scope**: Address the Important independent-review finding on Task 5:
+  prevent the evidence collector from claiming a false structured-output
+  setting without proving the actual named-container runtime.
+- **Inputs read**: the complete review finding, committed Task 5 collector,
+  tests, runbook, Task 5 report, and the approved false-envelope contract.
+  The fix stayed on BASE `65ec957ea17f57011df22e06044d652431160ac8` in the
+  isolated `codex/qwen-thinking-optimization` checkout.
+- **TDD evidence**: new hermetic runtime-validator tests were RED at
+  `4 failed in 0.11s` because the collector had no embedded runtime probe and
+  no unavailable ordering guard. GREEN was `4 passed in 0.17s`. The full Qwen
+  operations suite then passed `35 passed in 1.28s`. A follow-up missing-
+  `Config.Env` test was RED at `1 failed in 0.14s`, and a shell-quoting guard
+  was RED at `1 failed in 0.08s`; the focused set was GREEN at `4 passed in
+  0.20s` after both corrections. Final pre-commit verification was `35 passed
+  in 1.22s`, relevant regressions `148 passed in 5.65s`, Git Bash syntax exit
+  `0`, and `git diff --check` exit `0`.
+- **Decision made**: validate one JSON Docker-inspect document with Python;
+  require the named container to be running and use the pinned image; require
+  resolved path/args, configured command, and environment data; scan both
+  configured and resolved arguments for unsafe structured-output settings;
+  reject unsafe relevant environment overrides and disagreement; record
+  `runtime_launch_arguments`; and write false only after verified attestation.
+  Failure writes `runtime_evidence_status=unavailable` and
+  `structured_outputs_enable_in_reasoning=unavailable`, then exits nonzero.
+- **Review finding addressed**: the collector no longer hard-codes a false
+  value before runtime inspection and cannot report success for absent,
+  stopped, mismatched, incomplete, or unsafe runtime evidence.
+- **Review / concerns**: no SSH, Lambda/container action, model call,
+  historical mutation, push, PR, merge, or Task 6 work occurred. Delegated
+  re-review remains unavailable in this Codex tool surface; no delegated
+  approval is claimed.
+- **Commit**: separate fix commit with hash recorded in the Task 5 report.
+
 ### codex agent 2 - 2026-08-20 (Task 5 corrected Qwen serving envelope)
 
 - **Scope**: Implement Task 5 from the approved Qwen thinking optimization plan:

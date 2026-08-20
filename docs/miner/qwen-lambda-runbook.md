@@ -573,9 +573,20 @@ ssh -i $env:LAMBDA_SSH_KEY "ubuntu@$env:LAMBDA_HOST" "sudo -n bash /opt/benchme/
 The collector records UTC start/end, vLLM source tag/commit, model revision,
 recipe hash, ARM64/kernel, driver, host CUDA, Docker, image ID, repository
 digest when available, named-container state, GPU memory, and bounded disk
-measurements. It uses formatted Docker fields only; it never dumps Docker
-environment, command secrets, SSH material, tokens, credential-bearing URLs,
-or public host data.
+measurements. Before it reports success, it inspects the actual running
+`benchme-qwen38` container as one JSON Docker-inspect document and requires the
+pinned image, running state, resolved path/arguments, configured command, and
+environment evidence. It rejects the unsafe
+`--structured-outputs-config.enable_in_reasoning=True` argument, true JSON
+structured-output configuration, unsupported child forms, unsafe relevant
+environment overrides, and disagreements between configured and resolved
+arguments. It records the JSON `runtime_launch_arguments` attestation and only
+then writes `structured_outputs_enable_in_reasoning=false`. If the named
+container is absent, stopped, mismatched, or any runtime evidence is missing or
+unsafe, it records `runtime_evidence_status=unavailable`, never writes a false
+attestation, and exits nonzero. It never dumps unrelated environment values,
+command secrets, SSH material, tokens, credential-bearing URLs, or public host
+data.
 
 The evidence directory is `root:<SUDO_GID>` mode `0750`. The allowlisted
 `build-*.txt`, `preflight-*.txt`, `server-*.txt`, `runtime-*.txt`, and
