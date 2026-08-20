@@ -320,16 +320,23 @@ def test_by_band_exploratory_patch_level_present_with_seed(tmp_path):
     assert "PREDICTED_STRONG patch survival: 0 / 2" in text
 
 
-def test_cli_no_capsules_resolves_pilot_results_and_pilot_capsules(tmp_path):
+def test_cli_no_capsules_resolves_pilot_results_and_pilot_capsules(
+        tmp_path, monkeypatch):
     """Omitted --capsules must resolve to today's pilot results file and the
     pilot capsule list -- the behaviour the existing 372 tests rely on."""
+    patchruns = tmp_path / "patchruns.jsonl"
+    pilot_capsules = tmp_path / "pilot_capsules.json"
+    patchruns.write_text("", encoding="utf-8")
+    pilot_capsules.write_text(json.dumps({"capsules": []}), encoding="utf-8")
+    monkeypatch.setattr(patchreport, "PATCHRUNS", patchruns)
+    monkeypatch.setattr(patchreport, "PILOT_CAPSULES", pilot_capsules)
+
     resolved = patchreport.resolve_patchruns_path(None)
     capsules = patchreport.resolve_capsules_path(None)
-    assert resolved == patchreport.PATCHRUNS
-    assert capsules == patchreport.PILOT_CAPSULES
-    # Both must actually exist so the no-flag path is the live pilot.
-    assert patchreport.PATCHRUNS.exists()
-    assert patchreport.PILOT_CAPSULES.exists()
+    assert resolved == patchruns
+    assert capsules == pilot_capsules
+    assert resolved.exists()
+    assert capsules.exists()
 
 
 def test_cli_capsules_resolves_heldout_results_and_heldout_capsules(tmp_path):

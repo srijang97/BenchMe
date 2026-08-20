@@ -828,7 +828,10 @@ def test_explicit_manifest_and_results_dry_run_is_read_only(tmp_path, monkeypatc
         ("manifest", "outside.jsonl", "outside the repository"),
         ("manifest", "miner/out", "must be a file"),
         ("manifest", "CON.jsonl", "reserved"),
+        ("manifest", "CON:", "reserved"),
+        ("manifest", "COM1:", "reserved"),
         ("results", "miner/out", "must be a file"),
+        ("results", "NUL:", "reserved"),
     ],
 )
 def test_explicit_override_paths_fail_closed(tmp_path, monkeypatch, capsys,
@@ -880,6 +883,30 @@ def test_explicit_override_rejects_symlink_escape_and_ambiguous_results(
         assert expected in capsys.readouterr().err
 
 
+def test_override_rejects_symlink_component_without_os_symlink(
+        tmp_path, monkeypatch, capsys):
+    root = _task7_repo(tmp_path, monkeypatch)
+    _manifest, _candidate, capsule, _patch_text = _task7_fixture(root)
+    monkeypatch.setattr(patchrun, "load_pilot", lambda path: ({}, [capsule]))
+    symlink_component = root / "miner" / "out" / "fake-link"
+    manifest = symlink_component / "manifest.jsonl"
+    real_is_symlink = Path.is_symlink
+
+    def fake_is_symlink(path):
+        if path == symlink_component:
+            return True
+        return real_is_symlink(path)
+
+    monkeypatch.setattr(Path, "is_symlink", fake_is_symlink)
+    with pytest.raises(SystemExit) as excinfo:
+        patchrun.main([
+            "--candidates", "--dry-run", "--manifest", str(manifest),
+        ])
+
+    assert excinfo.value.code == 2
+    assert "symlink" in capsys.readouterr().err
+
+
 def test_results_cannot_overwrite_selected_default_manifest(
         tmp_path, monkeypatch, capsys):
     root = _task7_repo(tmp_path, monkeypatch)
@@ -914,6 +941,43 @@ def test_manifest_patch_path_must_be_a_non_empty_string(tmp_path, monkeypatch):
     manifest.write_text(json.dumps(candidate) + "\n", encoding="utf-8")
 
     with pytest.raises(ValueError, match="non-empty string"):
+        patchrun.load_manifest_candidates(manifest)
+
+
+@pytest.mark.parametrize("device_name", ["CON:", "NUL:", "COM1:"])
+def test_manifest_patch_path_rejects_trailing_colon_device_names(
+        tmp_path, monkeypatch, device_name):
+    root = _task7_repo(tmp_path, monkeypatch)
+    manifest, candidate, _capsule, _patch_text = _task7_fixture(root)
+    candidate["patch_path"] = (
+        manifest.parent.relative_to(root).as_posix()
+        + "/" + device_name + "/candidate.patch"
+    )
+    manifest.write_text(json.dumps(candidate) + "\n", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="reserved"):
+        patchrun.load_manifest_candidates(manifest)
+
+
+def test_manifest_patch_path_rejects_symlink_component_without_os_symlink(
+        tmp_path, monkeypatch):
+    root = _task7_repo(tmp_path, monkeypatch)
+    manifest, candidate, _capsule, _patch_text = _task7_fixture(root)
+    symlink_component = manifest.parent / "fake-link"
+    candidate["patch_path"] = (
+        symlink_component.relative_to(root).as_posix()
+        + "/candidate.patch"
+    )
+    manifest.write_text(json.dumps(candidate) + "\n", encoding="utf-8")
+    real_is_symlink = Path.is_symlink
+
+    def fake_is_symlink(path):
+        if path == symlink_component:
+            return True
+        return real_is_symlink(path)
+
+    monkeypatch.setattr(Path, "is_symlink", fake_is_symlink)
+    with pytest.raises(ValueError, match="symlink"):
         patchrun.load_manifest_candidates(manifest)
 
 

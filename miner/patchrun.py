@@ -242,7 +242,7 @@ def _raw_path_parts(value):
 
 
 def _reserved_component(component):
-    stem = component.rstrip(' .').split('.', 1)[0].upper()
+    stem = component.rstrip(' .:').split('.', 1)[0].upper()
     return stem in _WINDOWS_DEVICE_NAMES
 
 
