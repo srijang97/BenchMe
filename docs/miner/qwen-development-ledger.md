@@ -147,3 +147,379 @@ Before that commit, Codex Agent 2 must append the whole-branch Gemini review res
 run the requested local verification, inspect the final diff/status, and confirm that
 the pre-registration was frozen before any real Qwen generation. Push, PR, merge, and
 deployment decisions remain with the founder.
+
+## Checkpoint 2026-08-20T04:01:22Z — committed pre-registration and first host gate
+
+This checkpoint appends later evidence; it does not rewrite the earlier pre-commit
+boundary. The pre-registration and Agent Log were committed as `18a7643` before the
+first SSH command. Fresh controller verification then passed `608` tests with one
+known privilege-dependent skip; the exact Qwen dry-run planned `186` calls, executed
+zero, created no experiment output path, and left only the founder-owned `.codex/`
+untracked.
+
+The first read-only SSH attestation succeeded and observed:
+
+| field | observed value |
+|---|---|
+| architecture / OS | `aarch64`; Ubuntu `24.04` |
+| GPU | NVIDIA GH200 480GB; `97871 MiB` visible total memory |
+| NVIDIA driver | `580.105.08` |
+| host CUDA toolkit | `12.8` |
+| Docker server / architecture | `29.2.1`; `aarch64` |
+| root filesystem | `3.9T` total, `3.9T` available at observation time |
+| noninteractive sudo | available |
+| pinned image before build | absent |
+| pinned vLLM source checkout before build | absent |
+| evidence directory before build | absent |
+| named server container before build | absent |
+
+Only the six reviewed operations scripts were copied, hash-verified, installed under
+`/opt/benchme/ops/qwen`, and removed from the temporary upload directory. No BenchMe
+repository, prompt, test, capsule, manifest, patch, generation, or secret was copied.
+
+The first build command followed the committed runbook and failed immediately:
+
+```text
+bash /opt/benchme/ops/qwen/build_vllm_gh200.sh
+mkdir: cannot create directory '/opt/benchme/qwen-evidence': Permission denied
+```
+
+Post-failure inspection confirmed that the evidence directory, vLLM checkout, and
+pinned image were still absent. Therefore no builder pull, vLLM clone, image build,
+model download, endpoint call, smoke result, or paid generation occurred. The failure
+is classified as an apparatus defect: the runbook invoked an unprivileged shell while
+the scripts intentionally own state below root-controlled `/opt`. Systematic debugging
+and tests-first correction are in progress; the stale installed scripts must not be
+retried until the reviewed privilege-contract fix is committed and reinstalled.
+
+## Checkpoint 2026-08-20 — reviewed privilege-contract correction
+
+Luna reproduced the live failure under tests before changing production artifacts.
+Commit `701aba1` made all six scripts fail before mutation unless invoked as root and
+changed every runbook script command to noninteractive `sudo -n bash`. The RED run was
+`2 failed, 18 passed`; GREEN was `20 passed`; the then-current full suite was
+`610 passed, 1 skipped`.
+
+Independent Gemini security/operations review returned `CHANGES_REQUIRED`: root-owned
+mode `0700/0600` evidence would make the documented unprivileged `scp` allowlist
+unreadable. This was accepted as an apparatus blocker, not waived. Luna added another
+failing test first and committed `2fcb194`, which requires a numeric sudo-caller GID,
+keeps the evidence directory `root:<operator-group>` mode `0750`, makes only allowlisted
+`.txt` evidence `root:<operator-group>` mode `0640`, and keeps the unallowlisted build
+`.log` root-only mode `0600`. The second RED run was `3 failed, 20 passed`; GREEN was
+`23 passed`; the full suite was `613 passed, 1 skipped`; all Bash syntax and diff checks
+passed. Gemini's scoped re-review returned `APPROVE_FOR_REINSTALL` with no new blocker.
+
+No remote retry occurred during these corrections. The six installed scripts from the
+earlier commit remain stale until their local/remote hashes are re-verified against
+`2fcb194`.
+
+## Checkpoint 2026-08-20T04:16:41Z — first privileged build attempt
+
+After Gemini returned `APPROVE_FOR_REINSTALL`, all six remote scripts were replaced and
+verified byte-for-byte against local commit `2fcb194`. The new unprivileged guard exited
+before mutation as designed; `sudo` propagated numeric operator GID `1000`; evidence,
+source, and pinned image were absent before the privileged retry.
+
+The privileged build passed the architecture, driver, and CUDA 13 compatibility gate.
+It pulled the ARM64 builder
+`pytorch/manylinuxaarch64-builder@sha256:4c06d37c1aa8542fba4233a8dfd12af2e2675e98db10fa6f340a3cde9f2754ae`
+and cloned a clean vLLM checkout at exact commit
+`6e448d0ea9bf3d88d898b65449ca6dc2aec170ac`. The group-scoped evidence contract also
+worked: the failed build evidence is `root:ubuntu` mode `0640` and readable through the
+operator account; the build log remains outside the allowlist.
+
+The Docker build then failed from `04:16:41Z` to `04:18:20Z` before producing the pinned
+BenchMe image:
+
+```text
+/bin/sh: apt-get: command not found
+Dockerfile:140
+status=failed
+```
+
+Root-cause evidence from the exact pinned source is unambiguous: its Dockerfile defaults
+`BUILD_OS=ubuntu`, but instructs operators to set `BUILD_OS=manylinux` with a manylinux
+base. Its own ARM64 CUDA 13 release command pairs
+`--build-arg BUILD_OS=manylinux` with
+`pytorch/manylinuxaarch64-builder:cuda13.0`. The pulled builder exposes `dnf`, not
+`apt-get`. The committed BenchMe script set the manylinux base but omitted the paired
+build-OS argument, causing the wrong package-manager branch. This is an apparatus recipe
+defect. The image remains absent; no model download, endpoint, smoke, or generation call
+occurred. A tests-first one-argument correction is in progress and must be reviewed before
+another build retry.
+
+## Checkpoint 2026-08-20 — reviewed manylinux build-OS correction
+
+Luna added the build-OS contract tests first (`2 failed, 23 passed`) and committed the
+minimal correction as `fb0362d`: declare immutable `BUILD_OS=manylinux`, record it in
+build evidence, and pass it to Docker through the declared variable. The runbook now pins
+the build OS beside the unchanged ARM64 CUDA 13 builder. No other builder, vLLM, CUDA,
+architecture, parallelism, target-image, model, or serving setting changed. GREEN was
+`25 passed`; the full miner suite was `615 passed, 1 skipped`; all Bash syntax and diff
+checks passed. Independent Gemini review returned `APPROVE_FOR_REINSTALL` and found no
+likely blocker introduced by the change.
+
+No retry occurred during this correction. The remote build script remains stale until all
+six installed-script hashes are re-verified against local `fb0362d`.
+
+## Checkpoint 2026-08-20T04:24:08Z — native build completed; wheel-size gate failed
+
+All six remote scripts were reinstalled from commit `fb0362d` and matched their local
+SHA-256 hashes before the next privileged retry. The corrected Docker invocation used
+`build_os=manylinux`, the unchanged ARM64 CUDA 13 builder, and the exact clean vLLM
+commit `6e448d0ea9bf3d88d898b65449ca6dc2aec170ac`. The build passed the former package-
+manager failure, completed all `452/452` native CUDA/C++ objects, completed Rust
+compilation, linked the extension modules, and assembled the Python wheel.
+
+The attempt ran from `04:24:08Z` to `04:56:27Z` and then failed at the pinned vLLM
+Dockerfile's packaging-size check:
+
+```text
+Not allowed: Wheel dist/vllm-0.27.1-cp38-abi3-linux_aarch64.whl is larger
+(579.70 MB) than the limit (500 MB).
+Dockerfile:594
+status=failed
+```
+
+The largest uncompressed members reported by the gate were the CUDA 13 native modules:
+`_vllm_fa3_C.abi3.so` at `1023.84 MB`, `_vllm_fa2_C.abi3.so` at `389.42 MB`, and
+`_C_stable_libtorch.abi3.so` at `357.37 MB`. The pinned BenchMe image is still absent.
+The host retained about `3.8T` free space after the failed attempt. No model was
+downloaded, no endpoint was started, and no inference or paid generation call occurred.
+
+This is currently classified as an apparatus packaging-gate failure, not a compiler or
+GH200 runtime failure. The build settings remain frozen while Luna verifies the exact
+pinned-upstream release control for this size check and implements a tests-first change
+only if upstream evidence justifies narrowly disabling the packaging check for the
+private digest-pinned image. Any correction requires independent review and remote hash
+verification before another retry.
+
+## Checkpoint 2026-08-20 — reviewed wheel-gate correction and successful image build
+
+Luna verified that pinned upstream `docker/Dockerfile:588-599` labels this as the CUDA 13
+wheel-size check for artifacts uploaded to PyPI, declares `ARG RUN_WHEEL_CHECK=true`, and
+gates only `.buildkite/check-wheel-size.py`. That script only compares wheel byte size to
+the configured `500 MB` threshold. Luna added focused RED tests (`2 failed, 25
+deselected`) and committed `ee58943`, which declares and records
+`RUN_WHEEL_CHECK=false` and passes that exact build argument for the private container
+image. Focused GREEN was `2 passed`; the Qwen operations suite was `27 passed`; Bash and
+diff checks passed. The controller independently ran the full miner suite with
+`617 passed, 1 skipped`.
+
+Gemini independently reviewed the exact patch and pinned upstream controls and returned
+`APPROVE_FOR_REINSTALL`, with no critical or important finding. The reviewer confirmed
+that compilation, wheel assembly and checksum, source/commit and architecture gates,
+image identity evidence, networking boundary, and later serving preflight remain active.
+
+All six remote scripts were then reinstalled from commit `ee58943`, matched their local
+SHA-256 hashes, and the temporary upload was removed. The cached retry ran from
+`05:03:33Z` to `05:08:55Z`, reused the completed compile layers, and succeeded:
+
+```text
+run_wheel_check=false
+image_id=sha256:a938eb2a050f0965018b4e6647e347572bb8566fa41c36144c0db1f080f624b9
+repo_digest=benchme/vllm-gh200@sha256:a938eb2a050f0965018b4e6647e347572bb8566fa41c36144c0db1f080f624b9
+status=success
+```
+
+Independent inspection reports Linux `arm64` and image size `9497378858` bytes. The
+image exists locally under the frozen tag; no model had been downloaded and no server or
+inference had run at this checkpoint.
+
+## Checkpoint 2026-08-20T05:09:29Z — preflight hard stop on incomplete help mode
+
+The first image preflight inspected the exact successful image and then failed before
+model start:
+
+```text
+ERROR: pinned image does not advertise required flag: --language-model-only
+status=failed
+```
+
+The evidence records the expected source/model revisions, ARM64 image architecture, and
+the exact image ID and repository digest above. No named server container, model download,
+endpoint, or inference followed the failure.
+
+Read-only diagnosis against the exact pinned source shows that `--language-model-only`
+does exist in `vllm/engine/arg_utils.py` and that vLLM 0.27.1 explicitly documents
+`vllm serve --help=all` for the full argument list. The committed preflight instead uses
+ordinary `--help`, which omits grouped engine arguments. Running the image with
+`--help=all` exposes `--language-model-only`, `--reasoning-parser`, and
+`--enable-per-request-metrics`. The structured-output child setting requires separate
+validation because full help advertises the parent `--structured-outputs-config` JSON
+argument and its default `enable_in_reasoning=False`, while pinned upstream documentation
+also describes the dotted child form. The serving hard stop remains active while Luna
+performs tests-first diagnosis; no help gate will be weakened without independent review.
+
+## Checkpoint 2026-08-20 — reviewed semantic preflight correction
+
+Luna first committed `f218f72` to query `vllm serve --help=all`. Controller review
+rejected that commit as incomplete before remote installation: live full help exposes
+three direct flags and parent `--structured-outputs-config`, but intentionally does not
+render the dotted child `--structured-outputs-config.enable_in_reasoning`. The unchanged
+fourth literal grep would therefore have produced another false hard stop.
+
+Luna accepted the finding and added a regression test reproducing the exact pinned live
+parent/child distinction. Follow-up commit `14d8e5c` checks the three direct flags plus
+the parent in full help, then runs the exact OpenAI serve parser with the exact dotted
+launch form in an ephemeral `--pull=never --network none` container with no model argument
+or cache mount. The gate requires a real `StructuredOutputsConfig` and strict boolean
+`enable_in_reasoning is True`. The actual launch syntax and text-only boundary remain
+unchanged.
+
+RED was `1 failed, 29 deselected`; focused GREEN was `2 passed, 28 deselected`; the Qwen
+suite was `30 passed`; the full miner suite was `620 passed, 1 skipped`; all six Bash
+scripts and diff checks passed. Independent Gemini review of `f218f72` plus `14d8e5c`
+returned `APPROVE_FOR_REINSTALL` with no critical or important finding.
+
+All six scripts were reinstalled and hash-matched against `14d8e5c`. The live preflight
+ran from `05:31:29Z` to `05:31:59Z` and passed against image
+`sha256:a938eb2a050f0965018b4e6647e347572bb8566fa41c36144c0db1f080f624b9`.
+Its evidence records:
+
+```text
+structured_outputs_parser=StructuredOutputsConfig(... enable_in_reasoning=True) + True
+container_state=absent
+status=success
+```
+
+## Checkpoint 2026-08-20T05:32:32Z — server ready; smoke CLI hard stop
+
+The reviewed start script created only named container `benchme-qwen38` with loopback
+publish `127.0.0.1:8000:8000`. Its evidence records the frozen image/source/model
+identities, semantic structured-output parser proof, container ID, and `status=started`.
+Runtime logs independently confirm:
+
+- vLLM `0.27.1`, model `Qwen/Qwen3.8-27B`, exact frozen revision, BF16, served alias
+  `benchme-qwen3.8-27b-bf16`, and maximum model length `131072`;
+- `language_model_only=True`, all multimodal modality limits set to zero, and text-only
+  mode active;
+- reasoning parser `qwen3` and `enable_in_reasoning=True` in the engine config;
+- checkpoint size `51.75 GiB`, 18/18 shards loaded, model memory `50.22 GiB`;
+- `33.69 GiB` KV cache, `530314` KV tokens, and estimated `4.05x` concurrency at the
+  full 131072-token request length;
+- model download `28.02 s`, model load `34.12 s`, engine warmup `90.85 s`, no OOM;
+- `/version`, `/v1/models`, and `/metrics` reachable through the local SSH tunnel with
+  the exact expected version, alias, root repository, and context length.
+
+The first documented smoke command then failed locally in argparse before constructing a
+provider or making any endpoint call:
+
+```text
+qwen_probe.py: error: unrecognized arguments: --recipe ... --experiment-id ...
+```
+
+Diagnosis found a preregistration/apparatus mismatch. The implemented `synthetic`
+subcommand is local generated-string round-trip only and accepts no live recipe or
+experiment ID. The live `longest` subcommand requires `--alternate-specs` and
+`--tokenizer-counts`, but the preregistered command omits both, and no real immutable
+tokenizer-count artifact exists yet. No generation call has run. The healthy endpoint
+remains idle while Luna performs a tests-first repair; the controller will not bypass the
+missing measured context gate or improvise unregistered smoke inputs.
+
+## Checkpoint 2026-08-20T08:32:37Z — Fable contract frozen; tokenizer implementation reviewed
+
+The permanent Fable Council seat reviewed the live-state mismatch and issued the binding
+recovery contract. Commit `820bd90` freezes that contract in the design and execution
+plan; commit `ecaf130` freezes its RED tests. The contract requires:
+
+- exactly one optionless, local-only `python miner/qwen_probe.py synthetic` run;
+- tokenize-only measurement of every unique eligible payload under both exact recipe
+  hashes before generation, with `/version` and `/v1/models` identity checks first;
+- one no-overwrite preregistration artifact at
+  `docs/miner/2026-08-20-qwen-tokenizer-counts.json`, covering the exact two maps and all
+  `(family,prompt_sha256)` identities;
+- the approved eleven-field tokenizer hash input, plus a separate post-commit whole-file
+  hash recorded only in this ledger and `docs/AGENTS_LOG.md`;
+- an all-payload `count + 65536 <= 131072` gate before provider construction;
+- six live smoke calls only after the artifact commit: the longest `spec`, `semantic`,
+  and `alternate` payload under each of the nonthinking and thinking recipes;
+- no adaptation of prompts, recipes, eligibility, output budget, or predictions after
+  observing outcomes.
+
+Luna implemented the tokenize-only artifact generator without any live request. Its
+focused suite is `16 passed`; the combined contract suite is `31 passed` with only three
+intentional Task 3 RED failures. Gemini found one Important route defect: the vLLM
+tokenizer endpoint is root `/tokenize`, not `/v1/tokenize`. Luna reproduced it test-first,
+corrected exactly the production route and expectation, and Gemini returned `ADDRESSED`
+with no new Critical or Important finding. The endpoint remains idle and no Qwen
+generation call has occurred. Task 3 smoke-runner integration and the independent
+documentation alignment are now proceeding in disjoint Luna scopes.
+
+## Checkpoint 2026-08-20T09:33:42Z — reviewed smoke/tokenizer code committed
+
+Commit `4474f089242159dd59d8aa83b2b2493554d1c068` contains exactly the reviewed
+tokenizer creator, smoke loader/controller, their two test files, and the three aligned
+documentation files. The live tokenizer artifact, this ledger, `docs/AGENTS_LOG.md`,
+founder-owned `.codex/`, and test temporary output were excluded.
+
+The final implementation now:
+
+- derives all 186 logical prompts through one frozen production path and proves 30 spec,
+  120 semantic, 36 alternate, and 168 unique `(family,prompt_sha256)` identities;
+- refuses existing output before network, checks `/version` and `/v1/models`, uses root
+  `/tokenize` only, never calls chat completions, and writes only after all measurements
+  validate;
+- binds both exact recipe hashes, the exact eleven-field tokenizer digest, both complete
+  maps, canonical identity order, and deterministic byte replay;
+- exposes the exact validated identity-response bodies reversibly on successful CLI
+  stdout, without embedding them, a host, or a whole-file hash in the artifact;
+- loads and gates every eligible identity before provider construction, then persists all
+  three family-longest selections before the first generation call;
+- records a failed family attempt, stops later families immediately, emits a structured
+  stop, and returns nonzero so the second recipe cannot run after the first recipe fails;
+- keeps `synthetic` optionless, generated in memory, local-only, and write-free.
+
+Luna used RED-first fixes for the exact tokenizer digest, hard-stop propagation, pinned
+non-selected recipe hash, explicit unknown status, shared eligibility derivation, and raw
+identity evidence. Final controller evidence is `49 passed` focused and `653 passed, 1
+skipped` across `miner/tests`; `git diff --check` passed. Gemini returned
+`APPROVE_FOR_CODE_COMMIT`. Fable's component and whole-diff reviews found and then
+re-reviewed the same issues; its final verdict is also `APPROVE_FOR_CODE_COMMIT` with no
+remaining finding. No `/tokenize` request and no Qwen generation request has yet occurred.
+
+## Checkpoint 2026-08-20T09:39:04Z — tokenizer artifact measured and committed
+
+The one permitted optionless local synthetic command had already run exactly once during
+the final pre-commit verification against the bytes subsequently committed in `4474f08`.
+It exited `0`, emitted valid UTF-8 JSON round trips containing Unicode, quotes,
+backslashes, and triple backticks, and made no environment read, write, endpoint, or model
+call. It was not repeated.
+
+At `2026-08-20T09:34:42Z`, the endpoint again reported vLLM `0.27.1`, the exact served
+alias and repository, and model length `131072`. The pinned container was running on host
+loopback only; the GH200 reported `86990 / 97871 MiB` used and 0% utilization. The explicit
+72-hour stop-loss is `2026-08-23T09:34:42Z` if this deployment does not progress to its
+committed evidence gate.
+
+The exact reviewed tokenize-only command then made two identity GETs and 336 root
+`/tokenize` POSTs: 168 unique identities under each of the nonthinking and thinking maps.
+It made no `/v1/chat/completions` request. The artifact was exclusively created at
+`2026-08-20T09:35:22.391379Z`, only after every response passed count/list validation.
+The exact identity bodies that gated creation were:
+
+```json
+{"version":"0.27.1"}
+{"object":"list","data":[{"id":"benchme-qwen3.8-27b-bf16","object":"model","created":1787218523,"owned_by":"vllm","root":"Qwen/Qwen3.8-27B","parent":null,"max_model_len":131072,"permission":[{"id":"modelperm-a835228f9d2aeb14","object":"model_permission","created":1787218523,"allow_create_engine":false,"allow_sampling":true,"allow_logprobs":true,"allow_search_indices":false,"allow_view":true,"allow_fine_tuning":false,"organization":"*","group":null,"is_blocking":false}]}]}
+```
+
+Their SHA-256 values are respectively
+`87223cbc5331882e3193d819017b91a0adf0b43fb73e8a742cce75e166303194` and
+`04e5545a207405a83929db2beb93ec632f9f2902e0dfd666730718a049815174`.
+
+Strict post-measurement loading proved 186 logical payloads and 168 complete identity
+rows in each map. Nonthinking input counts range from 481 to 39112, leaving at least
+26424 tokens after the fixed 65536-token output reservation. Thinking counts range from
+521 to 39152, leaving at least 26384 tokens. Both all-payload context gates pass. The
+worst prompt hash in both maps is
+`688914bc2508c8a5e937f13e91129c4334a7c18e027eb36246c2c597ff978a1d`.
+
+Commit `2e56a76a3abe08fdcd38dc56850ef0d8888bc243` contains exactly
+`docs/miner/2026-08-20-qwen-tokenizer-counts.json`; its commit timestamp is
+`2026-08-20T10:38:36+01:00`. Re-reading the 60212 committed blob bytes gives whole-file
+SHA-256 `6cdfd08805a1c0537775c0cf3517decea346de0b36273b74f3e7c4c91038f1af`.
+The embedded eleven-field tokenizer identity digest is
+`7452d434d3e17ffb653c385435c8378f20122174c5fbb001f87d5f15678ff62d`.
+No Qwen generation request has occurred; the artifact commit therefore precedes every
+future smoke `calls.jsonl` row.

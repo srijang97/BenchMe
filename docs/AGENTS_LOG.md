@@ -41,6 +41,47 @@ model-independent.
 
 ## Session register
 
+### codex agent 2 - 2026-08-20 (Qwen tokenizer artifact checkpoint)
+
+- **Model / surface**: `GPT-5 Codex` via Codex desktop, orchestrating GPT-5.6 Luna
+  extra-high implementation, Gemini 3.6 Flash max review, and binding Fable Council
+  review.
+- **Scope**: Repair the preregistered smoke/tokenizer mismatch, prove all frozen prompt
+  identities fit the GH200 context, and commit the tokenizer evidence before any Qwen
+  generation request.
+- **Inputs read**: Fable's frozen 2026-08-20 smoke/tokenizer design and plan; both exact
+  Qwen recipes; frozen pilot and paired alternate inputs; probe, tokenizer, prompt,
+  inference, runbook, prediction, ledger, and Agent Log contracts; live loopback-only vLLM
+  identity responses.
+- **Artifacts produced**: reviewed code/docs commit `4474f08`; tokenizer artifact commit
+  `2e56a76`; `docs/miner/2026-08-20-qwen-tokenizer-counts.json`; append-only evidence in
+  `docs/miner/qwen-development-ledger.md`.
+- **Decisions made**:
+  - Use one canonical frozen derivation for both measurement and smoke: 186 logical
+    payloads (30 spec, 120 semantic, 36 alternate) and 168 unique family/hash identities.
+  - Require exact `/version` and `/v1/models` identity, root `/tokenize`, both pinned recipe
+    hashes, the eleven-field tokenizer digest, complete two-map coverage, exclusive output,
+    and zero chat-completion calls during measurement.
+  - Reserve the full 65,536-token output for every prompt. Maximum measured input is 39,112
+    tokens nonthinking and 39,152 thinking, leaving 26,424 and 26,384 tokens of minimum
+    headroom under the 131,072-token server window.
+  - Keep synthetic exactly once and local-only. Any failed longest-family call must persist
+    its attempt, stop later families, emit structured stop evidence, and return nonzero.
+  - The exact 60,212 committed artifact bytes have whole-file SHA-256
+    `6cdfd08805a1c0537775c0cf3517decea346de0b36273b74f3e7c4c91038f1af`; its embedded
+    tokenizer identity digest is
+    `7452d434d3e17ffb653c385435c8378f20122174c5fbb001f87d5f15678ff62d`.
+- **Conclusions overturned**: the old one-global-longest smoke and duplicate eligibility
+  builders were insufficient. The approved contract is three family-longest calls per
+  recipe, and measurement/smoke now share one exact eligibility implementation.
+- **Open questions left**: six live smoke calls remain; any non-stop finish, invalid schema,
+  reasoning leakage, OOM, missing attempt evidence, or nonzero CLI exit stops before the
+  pilot. No pilot or concurrency run is authorized by this checkpoint.
+- **Cost / effort**: GH200 remained at `$2.29/hour`. Tokenize-only measurement made 336
+  `/tokenize` requests plus two identity GETs and no generation request. Final controller
+  verification passed 49 focused tests and 653 full miner tests with one existing
+  privilege-dependent skip; Fable and Gemini both returned `APPROVE_FOR_CODE_COMMIT`.
+
 ### codex agent 2 - 2026-08-20 (Qwen pipeline Task 9 pre-registration checkpoint)
 
 - **Model / surface**: `GPT-5 Codex` via Codex desktop, orchestrating GPT-5.6 Luna
@@ -1119,6 +1160,7 @@ Round 1 ruled on the oracle contract; round 2 revised round 1 on evidence from r
 | `docs/miner/2026-08-19-qwen-paired-alternate-specs.json` | codex agent 2 + GPT-5.6 Luna | Hash-addressed 30-row Claude/Sonnet specification freeze; 20 loader-eligible rows, 18 alternate-callable rows, and no hidden fix/test/oracle payload |
 | `docs/miner/2026-08-19-qwen-pilot-predictions.md` | codex agent 2 + GPT-5.6 Luna | Pre-call paired-pilot identities, hashes, predictions, explicit family denominators, winner rule, concurrency stop rule, and conditional follow-up gates |
 | `docs/miner/qwen-development-ledger.md` | codex agent 2 + GPT-5.6 Luna | Append-friendly Qwen development/deployment evidence ledger with independent-review chronology and pending live-smoke fields |
+| `docs/miner/2026-08-20-qwen-tokenizer-counts.json` | codex agent 2 + GPT-5.6 Luna | Committed two-map Qwen tokenizer preregistration: 168 frozen identities per mode, exact endpoint/tokenizer/recipe hashes, and measured context counts before generation |
 
 ---
 
