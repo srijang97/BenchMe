@@ -133,6 +133,49 @@ def test_dry_run_makes_no_calls(monkeypatch, capsys):
     assert "=== Mutant and Alternate Generation Plan (DRY RUN) ===" in captured.out
     assert "Summary of planned work:" in captured.out
     assert "Total LLM calls:" in captured.out
+
+
+def test_default_claude_dry_run_reports_unavailable_operator_sources(
+    tmp_path, monkeypatch, capsys
+):
+    """An unpopulated git repo must not abort the legacy Claude dry-run plan."""
+    sha = "a" * 40
+    capsules_file = tmp_path / "unpopulated.json"
+    capsules_file.write_text(
+        json.dumps({"header": {}, "capsules": [_capsule(sha)]}),
+        encoding="utf-8",
+    )
+    _monkeypatch_out(tmp_path, monkeypatch)
+    monkeypatch.setattr(generate.record, "read_all", lambda kind: _corpus_for([sha]))
+
+    provider_calls = []
+    monkeypatch.setattr(
+        generate.llm,
+        "call",
+        lambda *args, **kwargs: provider_calls.append((args, kwargs)),
+    )
+
+    def unpopulated_repo(*args, **kwargs):
+        raise RuntimeError("git show failed: object unavailable")
+
+    monkeypatch.setattr(generate, "get_file_content", unpopulated_repo)
+    before = sorted(str(path.relative_to(tmp_path)) for path in tmp_path.rglob("*"))
+
+    # provider is intentionally omitted: this exercises the default Claude path.
+    generate.run_generation(
+        pilot=False,
+        limit=1,
+        dry_run=True,
+        capsules_path=str(capsules_file),
+    )
+
+    captured = capsys.readouterr().out
+    after = sorted(str(path.relative_to(tmp_path)) for path in tmp_path.rglob("*"))
+    assert provider_calls == []
+    assert before == after
+    assert "[operator]" in captured
+    assert "source path(s) unavailable: 1" in captured
+    assert "Operator mutants: 0" in captured
 def _patch_preimage_lines(patch_text):
     """Context and minus lines of a unified diff: the lines that must exist in
     the pre-image for the patch to apply. Plus lines are the patch's own

@@ -1600,6 +1600,7 @@ def run_generation(pilot=True, family=None, limit=None, dry_run=False,
         "capsules": len(capsules),
         "spec_calls": 0,
         "operator_mutants": 0,
+        "operator_unavailable_paths": 0,
         "semantic_calls": 0,
         "alternate_calls": 0,
     }
@@ -1761,14 +1762,31 @@ def run_generation(pilot=True, family=None, limit=None, dry_run=False,
         run_op = family in (None, "operator")
         if run_op:
             all_op_mutants = []
+            if provider == "claude" and dry_run:
+                op_sources, op_skipped = readable_parent_paths(
+                    record.REPO, sha, code_paths
+                )
+                if op_skipped:
+                    print(
+                        "  [operator] source path(s) unavailable: %d (%s)"
+                        % (len(op_skipped), ", ".join(sorted(op_skipped)))
+                    )
+            else:
+                op_sources, op_skipped = None, {}
             for p in code_paths:
-                src_sha = get_file_content(record.REPO, sha, p)
+                if op_sources is not None:
+                    if p not in op_sources:
+                        continue
+                    src_sha = op_sources[p]
+                else:
+                    src_sha = get_file_content(record.REPO, sha, p)
                 lines_added = regions.changed_lines(record.REPO, parent, sha, p, added_only=True)
                 muts = mutate_operator.mutants_for(src_sha, p, lines_added, cap=12)
                 if muts != mutate_operator.NO_SITES and isinstance(muts, list):
                     all_op_mutants.extend(muts)
 
             planned["operator_mutants"] += len(all_op_mutants)
+            planned["operator_unavailable_paths"] += len(op_skipped)
             if dry_run:
                 print(f"  [operator] Planned: {len(all_op_mutants)} mechanical mutants (cap=12)")
             else:
@@ -2176,7 +2194,15 @@ def run_generation(pilot=True, family=None, limit=None, dry_run=False,
         print("\nSummary of planned work:")
         print(f"  Total capsules: {planned['capsules']}")
         print(f"  Spec calls: {planned['spec_calls']}")
-        print(f"  Operator mutants: {planned['operator_mutants']} (mechanical, 0 LLM calls)")
+        operator_unavailable = (
+            f"; source path(s) unavailable: {planned['operator_unavailable_paths']}"
+            if planned["operator_unavailable_paths"]
+            else ""
+        )
+        print(
+            f"  Operator mutants: {planned['operator_mutants']} "
+            f"(mechanical, 0 LLM calls{operator_unavailable})"
+        )
         print(f"  Semantic calls: {planned['semantic_calls']}")
         print(f"  Alternate calls: {planned['alternate_calls']}")
         total_llm = planned['spec_calls'] + planned['semantic_calls'] + planned['alternate_calls']
