@@ -864,7 +864,10 @@ def test_diagnostic_cli_uses_authoritative_sources_without_derived_payload_input
             for profile in (*THINKING_PROFILES, "nonthinking-v2")
         },
     )
-    monkeypatch.setattr(qwen_probe, "enforce_context_budget", lambda *args, **kwargs: None)
+    def reject_redundant_cli_context_gate(*_args, **_kwargs):
+        raise AssertionError("CLI must delegate panel context checks to run_diagnostic")
+
+    monkeypatch.setattr(qwen_probe, "enforce_context_budget", reject_redundant_cli_context_gate)
 
     def fake_run_diagnostic(**kwargs):
         captured.update(kwargs)

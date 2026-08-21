@@ -386,13 +386,17 @@ family order `spec, semantic, alternate` inside each profile. A candidate is
 eliminated on its own structural failure; the other candidates still receive
 their pre-registered three calls:
 
+`qwen38-thinking-diagnostic-v1` is retired after a pre-provider CLI context
+gate failure. It made zero calls and created no transaction root. The fresh
+diagnostic, selection, and paired chain below uses `v2` IDs.
+
 ```powershell
-python miner/qwen_probe.py diagnostic --recipe-set docs/miner/2026-08-20-qwen-thinking-recipe-set.json --experiment-prefix qwen38-thinking-diagnostic-v1 --capsules docs/miner/2026-08-15-pilot-capsules.json --validated miner/out/validated.jsonl --alternate-specs docs/miner/2026-08-19-qwen-paired-alternate-specs.json --tokenizer-counts docs/miner/2026-08-20-qwen-thinking-tokenizer-counts-v2.json --output-root miner/out/inference
+python miner/qwen_probe.py diagnostic --recipe-set docs/miner/2026-08-20-qwen-thinking-recipe-set.json --experiment-prefix qwen38-thinking-diagnostic-v2 --capsules docs/miner/2026-08-15-pilot-capsules.json --validated miner/out/validated.jsonl --alternate-specs docs/miner/2026-08-19-qwen-paired-alternate-specs.json --tokenizer-counts docs/miner/2026-08-20-qwen-thinking-tokenizer-counts-v2.json --output-root miner/out/inference
 ```
 
 Audit the diagnostic JSON, then freeze one structurally eligible exact profile.
 The diagnostic transaction root is
-`miner/out/inference/qwen38-thinking-diagnostic-v1/`; its panel, per-profile
+`miner/out/inference/qwen38-thinking-diagnostic-v2/`; its panel, per-profile
 probe-only stores, calls ledgers, raw bytes, comparison JSON/Markdown, and
 terminal `status.json` all remain inside that root. A root is claimed by one
 atomic `mkdir`; rerunning the same ID/prefix fails before provider construction,
@@ -402,10 +406,10 @@ again. Replace the profile and recipe only with values present in that
 diagnostic artifact:
 
 ```powershell
-python miner/qwen_probe.py select --diagnostic miner/out/inference/qwen38-thinking-diagnostic-v1/comparison-comparison.json --profile-id <eligible-profile-id> --recipe <eligible-recipe-path> --selection-experiment-id qwen38-thinking-selection-v1 --selection-output-root miner/out/inference
+python miner/qwen_probe.py select --diagnostic miner/out/inference/qwen38-thinking-diagnostic-v2/comparison-comparison.json --profile-id <eligible-profile-id> --recipe <eligible-recipe-path> --selection-experiment-id qwen38-thinking-selection-v2 --selection-output-root miner/out/inference
 ```
 
-This creates `miner/out/inference/qwen38-thinking-selection-v1/` containing
+This creates `miner/out/inference/qwen38-thinking-selection-v2/` containing
 `selection.json` and terminal `status.json`; both selection and diagnostic
 hashes are authenticated before paired preflight. A failed selection root is
 retained without status and requires a fresh selection ID.
@@ -417,7 +421,7 @@ pass all nine structural gates; failures remain rendered with final answers
 only and reasoning excluded:
 
 ```powershell
-python miner/qwen_probe.py paired --thinking-recipe <selected-thinking-recipe> --nonthinking-recipe miner/recipes/qwen3.8-27b-bf16-nonthinking-v2.json --selection miner/out/inference/qwen38-thinking-selection-v1/selection.json --experiment-prefix qwen38-thinking-paired-smoke-v1 --capsules docs/miner/2026-08-15-pilot-capsules.json --validated miner/out/validated.jsonl --alternate-specs docs/miner/2026-08-19-qwen-paired-alternate-specs.json --tokenizer-counts docs/miner/2026-08-20-qwen-thinking-tokenizer-counts-v2.json --output-root miner/out/inference
+python miner/qwen_probe.py paired --thinking-recipe <selected-thinking-recipe> --nonthinking-recipe miner/recipes/qwen3.8-27b-bf16-nonthinking-v2.json --selection miner/out/inference/qwen38-thinking-selection-v2/selection.json --experiment-prefix qwen38-thinking-paired-smoke-v2 --capsules docs/miner/2026-08-15-pilot-capsules.json --validated miner/out/validated.jsonl --alternate-specs docs/miner/2026-08-19-qwen-paired-alternate-specs.json --tokenizer-counts docs/miner/2026-08-20-qwen-thinking-tokenizer-counts-v2.json --output-root miner/out/inference
 ```
 
 The SALVAGE runner creates exactly one retained transaction root per probe

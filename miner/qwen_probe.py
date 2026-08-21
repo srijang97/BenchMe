@@ -1653,14 +1653,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         all_recipes, recipe_paths = _load_recipe_set_manifest(args.recipe_set)
         recipes = {profile: all_recipes[profile] for profile in qwen_thinking_probe.DIAGNOSTIC_PROFILE_ORDER}
         counters = load_recipe_set_tokenizer_counts(Path(args.tokenizer_counts), recipes=all_recipes, payloads=payloads)
-        panel = qwen_thinking_probe.select_diagnostic_panel(payloads)
-        for profile in qwen_thinking_probe.DIAGNOSTIC_PROFILE_ORDER:
-            enforce_context_budget(
-                panel,
-                tokenizer=counters[profile],
-                max_output_tokens=DEFAULT_MAX_OUTPUT_TOKENS,
-                server_max_model_length=DEFAULT_MAX_MODEL_LENGTH,
-            )
         result = qwen_thinking_probe.run_diagnostic(
             source_paths=source_paths,
             recipe_paths={profile: recipe_paths[profile] for profile in recipes},
@@ -1694,9 +1686,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         all_recipes, _recipe_paths = _load_recipe_set_manifest(manifest_path)
         counters = load_recipe_set_tokenizer_counts(Path(args.tokenizer_counts), recipes=all_recipes, payloads=payloads)
         profile = selection["profile_id"]
-        panel = qwen_thinking_probe.select_paired_panel(payloads)
-        enforce_context_budget(panel, tokenizer=counters[profile], max_output_tokens=DEFAULT_MAX_OUTPUT_TOKENS, server_max_model_length=DEFAULT_MAX_MODEL_LENGTH)
-        enforce_context_budget(panel, tokenizer=counters["nonthinking-v2"], max_output_tokens=DEFAULT_MAX_OUTPUT_TOKENS, server_max_model_length=DEFAULT_MAX_MODEL_LENGTH)
         result = qwen_thinking_probe.run_paired_smoke(
             source_paths=source_paths,
             recipe_paths=recipe_paths,
