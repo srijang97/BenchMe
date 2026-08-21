@@ -13,16 +13,18 @@ import hashlib
 import inspect
 import json
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
 try:
-    from . import experiment, generate, inference, qwen, qwen_probe, splice, validate_response
+    from . import experiment, generate, inference, qwen, qwen_probe, regions, splice, validate_response
 except ImportError:  # pragma: no cover - supports ``python miner/...py`` imports
     import experiment  # type: ignore
     import generate  # type: ignore
     import inference  # type: ignore
     import qwen  # type: ignore
     import qwen_probe  # type: ignore
+    import regions  # type: ignore
     import splice  # type: ignore
     import validate_response  # type: ignore
 
@@ -66,12 +68,11 @@ class ImmutableReservationError(ValueError):
 
 @dataclass(frozen=True)
 class ProbeReservation:
-    """Exclusive, retained reservation made before provider construction."""
+    """The single transaction root exclusively owned by one probe invocation."""
 
-    marker_path: Path
+    root_path: Path
     output_root: Path
-    experiment_ids: tuple[str, ...]
-    artifact_paths: tuple[Path, ...]
+    experiment_id: str
 
 
 @dataclass
@@ -128,65 +129,19 @@ def _reserve_outputs(
     output_root: Path | str | None,
     probe: str,
     identity: str,
-    experiment_ids: Iterable[str],
-    artifact_paths: Iterable[Path | str] = (),
+    experiment_id: str | None = None,
 ) -> ProbeReservation:
-    """Atomically retain one reservation and all experiment roots.
-
-    The marker is never removed, including after construction or provider
-    errors. A later invocation therefore fails before it can construct a
-    provider or make a call.
-    """
+    """Atomically create the one retained transaction root before providers."""
 
     base = (Path(output_root) if output_root is not None else experiment.DEFAULT_OUTPUT_ROOT).resolve()
     base.mkdir(parents=True, exist_ok=True)
-    reservation_dir = base / ".task7-reservations"
-    if reservation_dir.exists() and reservation_dir.is_symlink():
-        raise ImmutableReservationError("Task 7 reservation directory must not be a symlink")
-    reservation_dir.mkdir(exist_ok=True)
-    experiment_ids = tuple(experiment.validate_experiment_id(value) for value in experiment_ids)
-    roots = tuple(experiment.experiment_root(value, output_root=base) for value in experiment_ids)
-    artifacts = tuple(
-        (Path(value) if Path(value).is_absolute() else base / Path(value)).resolve()
-        for value in artifact_paths
-    )
-    for artifact in artifacts:
-        try:
-            artifact.relative_to(base)
-        except ValueError:
-            raise ImmutableReservationError("Task 7 artifacts must remain under output_root")
-    marker = reservation_dir / f"{probe}-{experiment.validate_experiment_id(identity)}.json"
-    marker_bytes = _canonical_bytes(
-        {
-            "schema_version": 1,
-            "probe": probe,
-            "identity": identity,
-            "experiment_ids": list(experiment_ids),
-            "artifact_paths": [path.as_posix() for path in artifacts],
-        }
-    )
+    transaction_id = experiment.validate_experiment_id(experiment_id or identity)
+    root = base / transaction_id
     try:
-        with open(marker, "xb") as handle:
-            handle.write(marker_bytes)
-            handle.flush()
+        root.mkdir(parents=False, exist_ok=False)
     except FileExistsError as exc:
-        raise ImmutableReservationError(f"Task 7 reservation already exists: {marker}") from exc
-    try:
-        for root in roots:
-            root.mkdir(parents=False, exist_ok=False)
-    except FileExistsError as exc:
-        raise ImmutableReservationError("Task 7 experiment-root reservation raced") from exc
-    for artifact in artifacts:
-        if artifact.exists():
-            raise ImmutableReservationError(f"Task 7 artifact already exists: {artifact}")
-        claim = artifact.with_name(f".{artifact.name}.task7-claim")
-        try:
-            with open(claim, "x", encoding="utf-8", newline="\n") as handle:
-                handle.write(marker.as_posix() + "\n")
-                handle.flush()
-        except FileExistsError as exc:
-            raise ImmutableReservationError(f"Task 7 artifact reservation raced: {artifact}") from exc
-    return ProbeReservation(marker, base, experiment_ids, artifacts)
+        raise ImmutableReservationError(f"Task 7 transaction root already exists: {root}") from exc
+    return ProbeReservation(root, base, transaction_id)
 
 
 @dataclass(frozen=True)
@@ -396,6 +351,32 @@ def _write_exclusive(path: Path, data: bytes) -> Path:
     except FileExistsError:
         raise ImmutableReservationError(f"immutable Task 7 artifact already exists: {path}")
     return path
+
+
+def _write_terminal_status(
+    root: Path,
+    *,
+    probe: str,
+    experiment_id: str,
+    call_count: int,
+    comparison_json: Path,
+    comparison_markdown: Path,
+) -> Path:
+    """Write the terminal marker last; absence means the transaction failed."""
+
+    status_path = root / "status.json"
+    payload = {
+        "schema_version": 1,
+        "status": "completed",
+        "probe": probe,
+        "experiment_id": experiment_id,
+        "call_count": call_count,
+        "comparison_json": comparison_json.as_posix(),
+        "comparison_json_sha256": hashlib.sha256(comparison_json.read_bytes()).hexdigest(),
+        "comparison_markdown": comparison_markdown.as_posix(),
+        "comparison_markdown_sha256": hashlib.sha256(comparison_markdown.read_bytes()).hexdigest(),
+    }
+    return _write_exclusive(status_path, _canonical_bytes(payload))
 
 
 def select_diagnostic_panel(
@@ -775,31 +756,25 @@ def _start_store(
     experiment_id: str,
     recipe: Any,
     *,
-    output_root: Path | str | None,
+    transaction_root: Path,
+    store_root: Path | None = None,
     probe: str,
     profile_id: str,
     recipe_path: Path | str | None,
 ) -> _ProbeStore:
-    metadata = {
-        "probe": probe,
-        "profile_id": profile_id,
-        "recipe": {"name": str(recipe_path) if recipe_path is not None else None, "hash": recipe.recipe_hash},
-        "model": dict(recipe.identity),
-        "server": dict(recipe.server),
-        "requested_jobs": 1,
-        "instance_price_usd_per_hour": INSTANCE_PRICE_USD_PER_HOUR,
-        "runtime_versions": {"engine": dict(recipe.engine)},
-    }
-    root = experiment.experiment_root(experiment_id, output_root=output_root)
-    if not root.exists() or not root.is_dir():
-        raise ImmutableReservationError(f"Task 7 experiment root was not reserved: {root}")
+    root = Path(transaction_root)
+    if not root.is_dir():
+        raise ImmutableReservationError(f"Task 7 transaction root was not reserved: {root}")
+    # The transaction root is the exclusive invocation identity.  The
+    # existing attempt schema still requires a UUID run identifier, so keep a
+    # schema-compatible in-root run id without creating another root.
     run_id = experiment.new_run_id()
-    # Keep the probe-only path shallow on Windows; experiment identity remains
-    # in the root and run.json, while no production ``runs/patches/specs`` tree
-    # is created.
-    run_dir = root / run_id
-    raw_dir = root / ".task7-raw"
-    run_dir.mkdir(parents=True, exist_ok=False)
+    run_dir = root if store_root is None else Path(store_root)
+    if run_dir != root:
+        run_dir.mkdir(parents=True, exist_ok=True)
+        if not run_dir.is_dir():
+            raise ImmutableReservationError(f"Task 7 arm store is not a directory: {run_dir}")
+    raw_dir = run_dir / "raw"
     raw_dir.mkdir(parents=False, exist_ok=False)
     run_json_path = run_dir / "run.json"
     calls_path = run_dir / "calls.jsonl"
@@ -918,6 +893,63 @@ def prepare_quality_contexts(capsules: Any, validated_records: Any, frozen_sourc
     for family in DIAGNOSTIC_FAMILIES:
         for context in generate._prepare_qwen_contexts(capsules, validated_records, frozen_source, family):
             contexts[(family, context.sha)] = context
+    return contexts
+
+
+def _serialize_quality_contexts(contexts: Mapping[tuple[str, str], Any] | None) -> dict[str, Any]:
+    """Persist only the frozen, pure inputs used by the quality helpers."""
+
+    serialized: dict[str, Any] = {}
+    for (family, capsule_sha), context in sorted((contexts or {}).items()):
+        regions_by_path = {}
+        for path, entries in getattr(context, "regions_by_path", {}).items():
+            regions_by_path[path] = [
+                [int(entry.start), int(entry.end), str(entry.kind), str(entry.name)]
+                for entry in entries
+            ]
+        serialized[f"{family}:{capsule_sha}"] = {
+            "family": family,
+            "capsule_sha": capsule_sha,
+            "sources_parent": dict(getattr(context, "sources_parent", {})),
+            "regions_by_path": regions_by_path,
+            "mutable_paths": list(getattr(context, "mutable_paths", ())),
+        }
+    return serialized
+
+
+def _deserialize_quality_contexts(value: Any) -> dict[tuple[str, str], Any]:
+    if value in (None, {}):
+        return {}
+    if not isinstance(value, Mapping):
+        raise ImmutableSelectionError("diagnostic quality contexts are not an object")
+    contexts: dict[tuple[str, str], Any] = {}
+    for key, record in value.items():
+        if not isinstance(key, str) or not isinstance(record, Mapping):
+            raise ImmutableSelectionError("diagnostic quality context record is invalid")
+        family = record.get("family")
+        capsule_sha = record.get("capsule_sha")
+        if key != f"{family}:{capsule_sha}" or family not in DIAGNOSTIC_FAMILIES:
+            raise ImmutableSelectionError("diagnostic quality context identity is invalid")
+        sources_parent = record.get("sources_parent")
+        regions_by_path = record.get("regions_by_path")
+        mutable_paths = record.get("mutable_paths")
+        if not isinstance(sources_parent, Mapping) or not isinstance(regions_by_path, Mapping) or not isinstance(mutable_paths, list):
+            raise ImmutableSelectionError("diagnostic quality context fields are invalid")
+        decoded_regions = {}
+        for path, entries in regions_by_path.items():
+            if not isinstance(path, str) or not isinstance(entries, list):
+                raise ImmutableSelectionError("diagnostic quality regions are invalid")
+            decoded = []
+            for entry in entries:
+                if not isinstance(entry, list) or len(entry) != 4:
+                    raise ImmutableSelectionError("diagnostic quality region entry is invalid")
+                decoded.append(regions.Region(*entry))
+            decoded_regions[path] = decoded
+        contexts[(family, capsule_sha)] = SimpleNamespace(
+            sources_parent=dict(sources_parent),
+            regions_by_path=decoded_regions,
+            mutable_paths=tuple(mutable_paths),
+        )
     return contexts
 
 
@@ -1076,6 +1108,7 @@ def _validate_attempt_evidence(
     expected_experiment_id: str,
     *,
     expected_rows: Sequence[Mapping[str, Any]] | None = None,
+    expected_root: Path | None = None,
 ) -> tuple[Mapping[str, Any], ...]:
     """Authenticate the complete calls ledger, never a filtered projection."""
 
@@ -1089,13 +1122,14 @@ def _validate_attempt_evidence(
     if len(calls_paths) != 1:
         raise ImmutableSelectionError("diagnostic call ledger path is inconsistent")
     calls_path = next(iter(calls_paths))
+    if expected_root is not None and not calls_path.resolve().is_relative_to(expected_root.resolve()):
+        raise ImmutableSelectionError("diagnostic calls ledger is outside its transaction root")
     if not calls_path.is_file():
         raise ImmutableSelectionError(f"diagnostic calls artifact is missing: {calls_path}")
     try:
         persisted = tuple(
             json.loads(line)
             for line in calls_path.read_text(encoding="utf-8").splitlines()
-            if line.strip()
         )
     except (OSError, UnicodeError, ValueError) as exc:
         raise ImmutableSelectionError("diagnostic calls artifact is not strict JSONL") from exc
@@ -1129,6 +1163,7 @@ def _validate_attempt_evidence(
 
 
 def _validate_diagnostic_artifact(diagnostic_path: Path) -> Mapping[str, Any]:
+    diagnostic_path = Path(diagnostic_path).resolve()
     diagnostic = _read_json_artifact(diagnostic_path)
     if diagnostic.get("schema_version") != 1 or diagnostic.get("probe") != "diagnostic":
         raise ImmutableSelectionError("diagnostic artifact schema is invalid")
@@ -1136,11 +1171,31 @@ def _validate_diagnostic_artifact(diagnostic_path: Path) -> Mapping[str, Any]:
         raise ImmutableSelectionError("diagnostic profile order is not exact")
     if diagnostic.get("call_count") != 12 or not isinstance(diagnostic.get("calls"), list):
         raise ImmutableSelectionError("diagnostic call count/schema is not exact")
-    _validate_panel_for_diagnostic(diagnostic)
+    transaction_root = Path(diagnostic.get("experiment_root", "")).resolve()
+    if not transaction_root.is_dir() or transaction_root != diagnostic_path.resolve().parent:
+        raise ImmutableSelectionError("diagnostic transaction root is missing or mismatched")
+    status_path = transaction_root / "status.json"
+    if not status_path.is_file():
+        raise ImmutableSelectionError("diagnostic transaction has no terminal status")
+    status = _read_json_artifact(status_path)
+    if status.get("status") != "completed" or status.get("experiment_id") != diagnostic.get("experiment_id"):
+        raise ImmutableSelectionError("diagnostic terminal status is invalid")
+    if status.get("comparison_json") != diagnostic_path.as_posix():
+        raise ImmutableSelectionError("diagnostic terminal status points to another comparison")
+    panel_path, _panel_records = _validate_panel_for_diagnostic(diagnostic)
+    if not panel_path.resolve().is_relative_to(transaction_root):
+        raise ImmutableSelectionError("diagnostic panel is outside its transaction root")
     candidates = diagnostic.get("candidates")
     if not isinstance(candidates, Mapping) or set(candidates) != set(DIAGNOSTIC_PROFILE_ORDER):
         raise ImmutableSelectionError("diagnostic candidates are not exactly the four profiles")
+    expected_experiment_id = diagnostic.get("experiment_id") or diagnostic.get("experiment_prefix")
+    if not isinstance(expected_experiment_id, str) or not expected_experiment_id:
+        raise ImmutableSelectionError("diagnostic transaction experiment identity is missing")
+    if "quality_contexts" not in diagnostic:
+        raise ImmutableSelectionError("diagnostic quality contexts are missing")
+    quality_contexts = _deserialize_quality_contexts(diagnostic["quality_contexts"])
     expected_calls: list[Mapping[str, Any]] = []
+    recomputed_quality_by_profile: dict[str, list[dict[str, Any]]] = {}
     expected_recipe_identity = _approved_recipe_set_identity()
     repo_recipe_root = Path(__file__).resolve().parent / "recipes"
     for profile in DIAGNOSTIC_PROFILE_ORDER:
@@ -1163,11 +1218,13 @@ def _validate_diagnostic_artifact(diagnostic_path: Path) -> Mapping[str, Any]:
             raise ImmutableSelectionError("diagnostic candidate records are not exactly three")
         _validate_attempt_evidence(
             records[0],
-            f"{diagnostic.get('experiment_prefix')}-{profile}",
+            expected_experiment_id,
             expected_rows=records,
+            expected_root=transaction_root,
         )
         structural_passes = 0
         failure_reasons: set[str] = set()
+        recomputed_quality_by_profile[profile] = []
         for index, (family, panel_row) in enumerate(zip(DIAGNOSTIC_FAMILIES, _validate_panel_for_diagnostic(diagnostic)[1])):
             row = records[index]
             if not isinstance(row, Mapping):
@@ -1196,8 +1253,19 @@ def _validate_diagnostic_artifact(diagnostic_path: Path) -> Mapping[str, Any]:
             if row.get("channel_classification") != recomputed_channel:
                 raise ImmutableSelectionError("diagnostic channel classification was forged")
             quality = row.get("quality")
-            if not isinstance(quality, Mapping) or not isinstance(quality.get("flags"), list) or quality.get("substantive") is not (not quality.get("flags")):
-                raise ImmutableSelectionError("diagnostic quality evidence is internally inconsistent")
+            valid_json, _validation_reason, parsed = _strict_json_result(
+                final_attempt.get("raw_response_text", ""),
+                family,
+            )
+            if not valid_json:
+                parsed = None
+            context = quality_contexts.get((family, row.get("capsule_sha")))
+            recomputed_quality = _quality_flags(family, parsed, context)
+            if quality != recomputed_quality:
+                raise ImmutableSelectionError(
+                    f"diagnostic quality mismatch: {profile}/{family}/{row.get('slot')}"
+                )
+            recomputed_quality_by_profile[profile].append(recomputed_quality)
             if row.get("structural_pass") is True:
                 structural_passes += 1
             elif row.get("structural_pass") is not False:
@@ -1218,8 +1286,8 @@ def _validate_diagnostic_artifact(diagnostic_path: Path) -> Mapping[str, Any]:
     ranked = sorted(
         eligible,
         key=lambda profile: (
-            -sum(row["quality"]["substantive"] for row in candidates[profile]["records"]),
-            sum(len(row["quality"]["flags"]) for row in candidates[profile]["records"]),
+            -sum(item["substantive"] for item in recomputed_quality_by_profile[profile]),
+            sum(len(item["flags"]) for item in recomputed_quality_by_profile[profile]),
             0 if "xhigh" in profile else 1,
             0 if "baseline" in profile else 1,
             DIAGNOSTIC_PROFILE_ORDER.index(profile),
@@ -1238,13 +1306,16 @@ def _validate_paired_selection(
     thinking_recipe: Any,
     nonthinking_recipe: Any,
 ) -> tuple[Mapping[str, Any], Mapping[str, Any]]:
-    selection_path = Path(selection_path)
+    selection_path = Path(selection_path).resolve()
     selection = _read_json_artifact(selection_path)
     if selection.get("schema_version") != 1:
         raise ImmutableSelectionError("selection artifact schema is invalid")
     diagnostic_path = Path(selection.get("diagnostic_path", ""))
     if not diagnostic_path.is_file() or hashlib.sha256(diagnostic_path.read_bytes()).hexdigest() != selection.get("diagnostic_sha256"):
         raise ImmutableSelectionError("selection diagnostic hash/path does not match")
+    diagnostic_path = diagnostic_path.resolve()
+    if selection_path.name != "selection.json" or selection_path.parent != diagnostic_path.parent:
+        raise ImmutableSelectionError("selection must be the immutable diagnostic transaction-root selection.json")
     diagnostic = _validate_diagnostic_artifact(diagnostic_path)
     approved = _approved_recipe_set_identity()
     if selection.get("approved_recipe_set") != approved:
@@ -1293,21 +1364,25 @@ def run_tripwire(
     panel = (item,)
     _context_gate(panel, tokenizer, tokenizer_count)
     base = Path(output_root) if output_root is not None else experiment.DEFAULT_OUTPUT_ROOT
-    tripwire_root = base / experiment_id
-    panel_path = tripwire_root / "tripwire-panel.json"
-    comparison_json_path = tripwire_root / "tripwire-comparison.json"
-    comparison_markdown_path = tripwire_root / "tripwire-comparison.md"
-    _reserve_outputs(
+    reservation = _reserve_outputs(
         output_root=base,
         probe="tripwire",
         identity=experiment_id,
-        experiment_ids=(experiment_id,),
-        artifact_paths=(panel_path, comparison_json_path, comparison_markdown_path),
+        experiment_id=experiment_id,
     )
+    tripwire_root = reservation.root_path
+    panel_path = tripwire_root / "panel.json"
     panel_path = persist_probe_panel(panel_path, panel)
     if provider_factory is not None:
         provider = provider_factory()
-    store = _start_store(experiment_id, recipe, output_root=output_root, probe="tripwire", profile_id="tripwire", recipe_path=recipe_path)
+    store = _start_store(
+        experiment_id,
+        recipe,
+        transaction_root=tripwire_root,
+        probe="tripwire",
+        profile_id="tripwire",
+        recipe_path=recipe_path,
+    )
     call = _new_call(arm="tripwire", profile_id="tripwire", recipe=recipe, item=item, index=0, store=store, panel_path=panel_path)
     row = _run_call(store, call, provider, clock=clock)
     result = {
@@ -1315,6 +1390,7 @@ def run_tripwire(
         "probe": "tripwire",
         "experiment_id": experiment_id,
         "run_id": store.run_id,
+        "experiment_root": tripwire_root.as_posix(),
         "panel_path": panel_path.as_posix(),
         "panel_sha256": _panel_sha256(panel_path),
         "calls_path": store.calls_path.as_posix(),
@@ -1323,12 +1399,18 @@ def run_tripwire(
         "failure_reasons": row["failure_reasons"],
         "call": row,
     }
-    comparison_json, comparison_markdown, diagnostic_sha256 = _write_comparison(
-        store.experiment_dir, "tripwire", result
-    )
+    comparison_json, comparison_markdown, diagnostic_sha256 = _write_comparison(tripwire_root, "comparison", result)
     result["comparison_json"] = comparison_json.as_posix()
     result["comparison_markdown"] = comparison_markdown.as_posix()
     result["diagnostic_sha256"] = diagnostic_sha256
+    result["status_path"] = _write_terminal_status(
+        tripwire_root,
+        probe="tripwire",
+        experiment_id=experiment_id,
+        call_count=1,
+        comparison_json=comparison_json,
+        comparison_markdown=comparison_markdown,
+    ).as_posix()
     return result
 
 
@@ -1373,18 +1455,26 @@ def run_diagnostic(
     contexts = quality_contexts
     if contexts is None and quality_inputs is not None:
         contexts = prepare_quality_contexts(*quality_inputs)
-    experiment_ids = tuple(f"{experiment_prefix}-{profile}" for profile in DIAGNOSTIC_PROFILE_ORDER)
-    panel_path = base / f"{experiment_prefix}-panel.json"
-    comparison_json_path = base / f"{experiment_prefix}-comparison.json"
-    comparison_markdown_path = base / f"{experiment_prefix}-comparison.md"
-    _reserve_outputs(
+    reservation = _reserve_outputs(
         output_root=base,
         probe="diagnostic",
         identity=experiment_prefix,
-        experiment_ids=experiment_ids,
-        artifact_paths=(panel_path, comparison_json_path, comparison_markdown_path),
+        experiment_id=experiment_prefix,
     )
-    panel_path = persist_probe_panel(panel_path, panel)
+    transaction_root = reservation.root_path
+    panel_path = persist_probe_panel(transaction_root / "panel.json", panel)
+    stores = {
+        profile: _start_store(
+            experiment_prefix,
+            recipes[profile],
+            transaction_root=transaction_root,
+            store_root=transaction_root / "profiles" / profile,
+            probe="diagnostic",
+            profile_id=profile,
+            recipe_path=(recipe_paths or {}).get(profile),
+        )
+        for profile in DIAGNOSTIC_PROFILE_ORDER
+    }
     if provider_factories is not None:
         providers = {profile: provider_factories[profile]() for profile in DIAGNOSTIC_PROFILE_ORDER}
     assert providers is not None
@@ -1392,8 +1482,7 @@ def run_diagnostic(
     all_calls: list[dict[str, Any]] = []
     for profile in DIAGNOSTIC_PROFILE_ORDER:
         recipe = recipes[profile]
-        experiment_id = f"{experiment_prefix}-{profile}"
-        store = _start_store(experiment_id, recipe, output_root=base, probe="diagnostic", profile_id=profile, recipe_path=(recipe_paths or {}).get(profile))
+        store = stores[profile]
         candidate_records: list[dict[str, Any]] = []
         for index, item in enumerate(panel):
             call = _new_call(arm="diagnostic", profile_id=profile, recipe=recipe, item=item, index=index, store=store, panel_path=panel_path)
@@ -1432,6 +1521,8 @@ def run_diagnostic(
         "schema_version": 1,
         "probe": "diagnostic",
         "experiment_prefix": experiment_prefix,
+        "experiment_id": experiment_prefix,
+        "experiment_root": transaction_root.as_posix(),
         "jobs": 1,
         "panel_path": panel_path.as_posix(),
         "panel_sha256": _panel_sha256(panel_path),
@@ -1441,12 +1532,21 @@ def run_diagnostic(
         "candidates": candidates,
         "eligible_profiles": eligible_profiles,
         "recommended_profile": ranked[0] if ranked else None,
+        "quality_contexts": _serialize_quality_contexts(contexts),
         "tie_hierarchy": list(TIE_HIERARCHY),
     }
-    json_path, markdown_path, diagnostic_sha = _write_comparison(base, experiment_prefix, comparison)
+    json_path, markdown_path, diagnostic_sha = _write_comparison(transaction_root, "comparison", comparison)
     comparison["comparison_json"] = json_path.as_posix()
     comparison["comparison_markdown"] = markdown_path.as_posix()
     comparison["diagnostic_sha256"] = diagnostic_sha
+    comparison["status_path"] = _write_terminal_status(
+        transaction_root,
+        probe="diagnostic",
+        experiment_id=experiment_prefix,
+        call_count=len(all_calls),
+        comparison_json=json_path,
+        comparison_markdown=markdown_path,
+    ).as_posix()
     return comparison
 
 
@@ -1458,8 +1558,13 @@ def freeze_selection(
     output_path: Path | str,
     clock: Callable[[], Any] | None = None,
 ) -> Path:
-    diagnostic_path = Path(diagnostic_path)
-    output_path = Path(output_path)
+    diagnostic_path = Path(diagnostic_path).resolve()
+    output_path = Path(output_path).resolve()
+    transaction_root = diagnostic_path.resolve().parent
+    if output_path.resolve().parent != transaction_root:
+        raise ImmutableSelectionError("selection artifact must live inside its diagnostic transaction root")
+    if output_path.name != "selection.json":
+        raise ImmutableSelectionError("selection artifact must use the transaction-root selection.json path")
     try:
         diagnostic = _validate_diagnostic_artifact(diagnostic_path)
     except ImmutableSelectionError:
@@ -1561,19 +1666,17 @@ def run_paired_smoke(
     if contexts is None and quality_inputs is not None:
         contexts = prepare_quality_contexts(*quality_inputs)
     base = Path(output_root) if output_root is not None else experiment.DEFAULT_OUTPUT_ROOT
-    panel_paths = {
-        arm: base / f"{experiment_prefix}-{arm}" / "paired-panel.json"
-        for arm in PAIRED_ARM_ORDER
-    }
-    comparison_json_path = base / f"{experiment_prefix}-comparison.json"
-    comparison_markdown_path = base / f"{experiment_prefix}-comparison.md"
-    _reserve_outputs(
+    reservation = _reserve_outputs(
         output_root=base,
         probe="paired",
         identity=experiment_prefix,
-        experiment_ids=(f"{experiment_prefix}-thinking", f"{experiment_prefix}-nonthinking"),
-        artifact_paths=(*panel_paths.values(), comparison_json_path, comparison_markdown_path),
+        experiment_id=experiment_prefix,
     )
+    transaction_root = reservation.root_path
+    panel_paths = {
+        arm: transaction_root / arm / "panel.json"
+        for arm in PAIRED_ARM_ORDER
+    }
     panel_paths = {
         arm: persist_probe_panel(path, panel)
         for arm, path in panel_paths.items()
@@ -1584,7 +1687,15 @@ def run_paired_smoke(
     arm_providers = {"thinking": thinking_provider, "nonthinking": nonthinking_provider}
     arm_paths = {"thinking": (recipe_paths or {}).get("thinking"), "nonthinking": (recipe_paths or {}).get("nonthinking")}
     stores = {
-        arm: _start_store(f"{experiment_prefix}-{arm}", recipe, output_root=base, probe="paired", profile_id=arm, recipe_path=arm_paths[arm])
+        arm: _start_store(
+            experiment_prefix,
+            recipe,
+            transaction_root=transaction_root,
+            store_root=transaction_root / arm,
+            probe="paired",
+            profile_id=arm,
+            recipe_path=arm_paths[arm],
+        )
         for arm, recipe in arm_recipes.items()
     }
     all_calls: list[dict[str, Any]] = []
@@ -1621,6 +1732,8 @@ def run_paired_smoke(
         "schema_version": 1,
         "probe": "paired",
         "experiment_prefix": experiment_prefix,
+        "experiment_id": experiment_prefix,
+        "experiment_root": transaction_root.as_posix(),
         "jobs": 1,
         "panel_paths": {arm: path.as_posix() for arm, path in panel_paths.items()},
         "panel_sha256": {arm: _panel_sha256(path) for arm, path in panel_paths.items()},
@@ -1630,10 +1743,18 @@ def run_paired_smoke(
         "pairs": pairs,
         "arms": arms,
     }
-    json_path, markdown_path, diagnostic_sha = _write_comparison(base, experiment_prefix, comparison)
+    json_path, markdown_path, diagnostic_sha = _write_comparison(transaction_root, "comparison", comparison)
     comparison["comparison_json"] = json_path.as_posix()
     comparison["comparison_markdown"] = markdown_path.as_posix()
     comparison["diagnostic_sha256"] = diagnostic_sha
+    comparison["status_path"] = _write_terminal_status(
+        transaction_root,
+        probe="paired",
+        experiment_id=experiment_prefix,
+        call_count=len(all_calls),
+        comparison_json=json_path,
+        comparison_markdown=markdown_path,
+    ).as_posix()
     return comparison
 
 
