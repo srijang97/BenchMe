@@ -1589,3 +1589,38 @@ actual supplied-store paths, with reasoning excluded and cost fixed at
 
 Repair TDD evidence and final verification are recorded in the Task 7 report;
 the prior 1968c276 completion claim is superseded by this repair checkpoint.
+
+## Checkpoint 2026-08-21 — Task 7 second Sol re-review repair
+
+The second independent Sol re-review returned `REQUEST CHANGES` on six
+remaining findings. Codex Agent 2 repaired only those findings in separate
+commit `5e4c497e5faff5406ffa60be1efe99ab45f7f1d3`:
+
+- calls JSONL and comparison rows now share one full authenticated callback
+  attempt representation and digest; validation covers the entire ledger in
+  exact call/request/attempt/retry order and rejects unknown, duplicate, extra,
+  missing, or reordered rows;
+- tripwire, diagnostic, and paired panel/comparison JSON and Markdown targets
+  are claimed before provider construction, with retained exclusive claims on
+  collision or later failure;
+- Qwen persistence callback exceptions escape unchanged after one finalized
+  attempt and cannot be reclassified or retried;
+- paired selection is mandatory and both recipe objects/paths must match the
+  authenticated approved Task 3 entries before reservation/factory creation;
+- all Qwen-shaped telemetry and nullable token fields remain in canonical
+  attempts, measured elapsed/cost sums across transport attempts, and rejected
+  final text is not rendered in Markdown;
+- the canonical alternate schema's empty `approach` is accepted while the
+  complete trimmed single-JSON gate remains strict.
+
+Strict fix-loop evidence: the combined six-finding RED run was `7 failed, 87
+passed, 2 skipped`; the grouped repair run was `24 passed, 2 skipped, 18
+deselected`. Task 7/probe passed `95 passed, 2 skipped`; relevant tokenizer,
+probe, generation, inference, and Qwen regressions passed `226`; RunStore/splice
+passed `54`; and the full miner suite passed `815 passed, 3 skipped`. Modified
+file `py_compile` and `git diff --check` exited `0`.
+
+No live endpoint/model/tokenizer call, SSH/Lambda/container action, experiment,
+historical mutation, pilot, concurrency, push, PR, merge, or Task 8 work
+occurred. No post-repair independent Sol approval is claimed; the live gate
+remains closed.

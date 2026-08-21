@@ -332,7 +332,13 @@ apparatus or transport evidence is preserved. No token count, smoke result, or
 generation outcome altered prompt text, either recipe, `max_tokens=65536`,
 eligibility, or predictions.
 
-## Task 7 thinking calibration runner (reviewed implementation; DO NOT RUN without the live gate)
+## Task 7 thinking calibration runner (implementation under independent review; DO NOT RUN without the live gate)
+
+The second independent Sol re-review of the first repair returned `REQUEST
+CHANGES` on six implementation findings. The local repair commit is verified by
+the controller test suites, but no post-repair independent approval is claimed;
+the live gate remains closed. This runner has made no live model, tokenizer,
+endpoint, Lambda, SSH, or container call.
 
 Task 7 adds a separate, serial calibration surface. It is not the production
 pilot and it does not consume historical v2/v3/v4 smoke IDs. The only reviewed

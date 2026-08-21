@@ -41,6 +41,46 @@ model-independent.
 
 ## Session register
 
+### codex agent 2 - 2026-08-21 (Task 7 second Sol re-review repair)
+
+- **Model / surface**: GPT-5 Codex desktop
+- **Scope**: Repair exactly the six findings from the second independent Sol
+  `REQUEST CHANGES` re-review; Task 8 and live work remain out of scope.
+- **Inputs read**: the first repair implementation, Sol's six findings, Qwen
+  callback/probe/CLI code and tests, and the Task 7 report, runbook, predictions,
+  and development ledger.
+- **Artifacts produced**: canonical authenticated attempt reconciliation,
+  complete retained artifact reservations, callback-exception boundary,
+  mandatory paired selection/recipe authentication, full telemetry/cost and
+  rejection-only rendering, empty-alternate acceptance, and grouped tests.
+- **Decisions made**:
+  - use one full callback-attempt representation and digest in both calls JSONL
+    and comparison evidence; reject every unknown, duplicate, extra, missing,
+    or reordered ledger row;
+  - atomically claim panel, comparison JSON, and comparison Markdown targets
+    before any provider/client construction and retain claims after failure;
+  - propagate a persistence callback exception unchanged after one finalized
+    attempt, with no transport reclassification or retry;
+  - require authenticated selection and exact approved recipe bytes/paths for
+    both paired arms before reservation or factory construction;
+  - sum measured transport elapsed/cost across attempts, preserve nulls, and
+    hide rejected final text from Markdown.
+- **Conclusions overturned**: the prior repair's completion claim is superseded
+  by Sol's second `REQUEST CHANGES`; no post-repair independent approval is
+  claimed.
+- **TDD / verification**: RED `7 failed, 87 passed, 2 skipped`; focused repair
+  GREEN `24 passed, 2 skipped, 18 deselected`; Task 7/probe `95 passed, 2
+  skipped`; relevant regressions `226 passed`; RunStore/splice `54 passed`; full
+  miner `815 passed, 3 skipped`; modified-file `py_compile` and `git diff
+  --check` exited `0`.
+- **Boundaries**: no live model/tokenizer/endpoint call, SSH, Lambda/container,
+  experiment execution, historical mutation, pilot, concurrency, push, PR,
+  merge, or Task 8 work.
+- **Commit**: `5e4c497e5faff5406ffa60be1efe99ab45f7f1d3`
+  (`fix(miner): repair Task 7 review findings`).
+- **Open questions left**: post-repair independent Sol review/approval remains
+  pending; the live gate remains closed.
+
 ### codex agent 2 - 2026-08-21 (Task 7 deep-review repair)
 
 - **Model / surface**: GPT-5 Codex desktop

@@ -13,6 +13,13 @@ maps; one complete schema-conforming JSON value with prose/fence/multiple-value
 outputs rejected; and quality flags based on generated diffs, no-change, gutters,
 syntax, and drift. No predictions, denominator, recipe, prompt, seed, or
 historical artifact is changed by this repair; no live call has occurred.
+**Task 7 second-review amendment (2026-08-21):** The independent Sol re-review
+of the first repair returned `REQUEST CHANGES` on six findings covering the
+canonical attempt ledger, complete pre-call Markdown/artifact reservations,
+successful-attempt callback exceptions, mandatory paired selection, complete
+telemetry/cost and rejection-only rendering, and the valid empty alternate
+`approach`. The separate repair commit is controller-verified, but no
+post-repair independent approval is claimed and the live gate remains closed.
 **Task 7 implementation amendment (2026-08-21):** the retired six-call smoke is not
 being resumed or repaired. The reviewed calibration surface is a new, uncalled
 sequence: one corrected-serving tripwire, exactly 12 serial diagnostic calls
