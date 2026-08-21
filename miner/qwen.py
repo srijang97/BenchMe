@@ -851,15 +851,6 @@ class QwenClient:
             recipe_hash=self.recipe.recipe_hash,
         )
 
-        def record_attempt(attempt: dict[str, Any]) -> None:
-            attempts.append(attempt)
-            if attempt_callback is not None:
-                try:
-                    attempt_callback(dict(attempt))
-                except Exception as error:
-                    setattr(error, "_qwen_attempt_callback_failure", True)
-                    raise
-
         for attempt_number in range(1, max_attempts + 1):
             http_request_id = self.http_request_id_factory()
             attempt = self._new_attempt(
@@ -892,6 +883,12 @@ class QwenClient:
                 method="POST",
             )
             response = None
+            terminal = False
+            result_failure: Optional[str] = None
+            result_reason: Optional[str] = None
+            result_state: Optional[_StreamState] = None
+            parsed_json: Optional[Mapping[str, Any]] = None
+            retry_delay: Optional[float] = None
             try:
                 with self.opener(
                     request,
@@ -912,55 +909,32 @@ class QwenClient:
                 text = state.text
                 if state.finish_reason == "length":
                     attempt.update({"failure": "apparatus", "inference_reason": "output_limit", "outcome": "apparatus"})
-                    record_attempt(attempt)
-                    return self._result(
-                        attempt=attempt,
-                        attempts=attempts,
-                        state=state,
-                        failure="apparatus",
-                        reason="output_limit",
-                        parsed_json=None,
-                        provenance=provenance,
-                    )
-                if state.finish_reason != "stop":
+                    terminal = True
+                    result_failure = "apparatus"
+                    result_reason = "output_limit"
+                    result_state = state
+                elif state.finish_reason != "stop":
                     attempt.update({"failure": "apparatus", "inference_reason": "unknown_finish_reason", "outcome": "apparatus"})
-                    record_attempt(attempt)
-                    return self._result(
-                        attempt=attempt,
-                        attempts=attempts,
-                        state=state,
-                        failure="apparatus",
-                        reason="unknown_finish_reason",
-                        parsed_json=None,
-                        provenance=provenance,
-                    )
-                valid, validation_reason, parsed = self._classify_content(text, family)
-                attempt["validation_ok"] = valid
-                attempt["validation_reason"] = validation_reason
-                if not valid:
-                    reason = validation_reason or "unparseable"
-                    attempt.update({"failure": "invalid", "inference_reason": reason, "outcome": "invalid"})
-                    record_attempt(attempt)
-                    return self._result(
-                        attempt=attempt,
-                        attempts=attempts,
-                        state=state,
-                        failure="invalid",
-                        reason=reason,
-                        parsed_json=None,
-                        provenance=provenance,
-                    )
-                attempt.update({"outcome": "completed"})
-                record_attempt(attempt)
-                return self._result(
-                    attempt=attempt,
-                    attempts=attempts,
-                    state=state,
-                    failure=None,
-                    reason=None,
-                    parsed_json=parsed,
-                    provenance=provenance,
-                )
+                    terminal = True
+                    result_failure = "apparatus"
+                    result_reason = "unknown_finish_reason"
+                    result_state = state
+                else:
+                    valid, validation_reason, parsed = self._classify_content(text, family)
+                    attempt["validation_ok"] = valid
+                    attempt["validation_reason"] = validation_reason
+                    if not valid:
+                        reason = validation_reason or "unparseable"
+                        attempt.update({"failure": "invalid", "inference_reason": reason, "outcome": "invalid"})
+                        terminal = True
+                        result_failure = "invalid"
+                        result_reason = reason
+                        result_state = state
+                    else:
+                        attempt.update({"outcome": "completed"})
+                        terminal = True
+                        result_state = state
+                        parsed_json = parsed
             except _StreamFailure as error:
                 state = error.state
                 elapsed_ms = (self.monotonic() - started) * 1000.0
@@ -978,16 +952,10 @@ class QwenClient:
                     "error_text": str(error),
                     "outcome": "apparatus",
                 })
-                record_attempt(attempt)
-                return self._result(
-                    attempt=attempt,
-                    attempts=attempts,
-                    state=state,
-                    failure="apparatus",
-                    reason=error.reason,
-                    parsed_json=None,
-                    provenance=provenance,
-                )
+                terminal = True
+                result_failure = "apparatus"
+                result_reason = error.reason
+                result_state = state
             except _StreamTransportFailure as error:
                 state = error.state
                 transport_error = error.error
@@ -1007,18 +975,13 @@ class QwenClient:
                     "error_text": str(transport_error),
                     "outcome": "error" if retryable else "apparatus",
                 })
-                record_attempt(attempt)
                 if not retryable or attempt_number >= max_attempts:
-                    return self._result(
-                        attempt=attempt,
-                        attempts=attempts,
-                        state=state,
-                        failure="error" if retryable else "apparatus",
-                        reason=transport_reason,
-                        parsed_json=None,
-                        provenance=provenance,
-                    )
-                self.sleeper(RETRY_DELAYS_SECONDS[attempt_number - 1])
+                    terminal = True
+                    result_failure = "error" if retryable else "apparatus"
+                    result_reason = transport_reason
+                    result_state = state
+                else:
+                    retry_delay = RETRY_DELAYS_SECONDS[attempt_number - 1]
             except urllib.error.HTTPError as error:
                 status = int(error.code)
                 server_request_id = _header_value(getattr(error, "headers", None), "X-Request-ID")
@@ -1036,31 +999,17 @@ class QwenClient:
                         "outcome": "error" if retryable else "apparatus",
                     }
                 )
-                record_attempt(attempt)
                 if not retryable:
-                    return self._result(
-                        attempt=attempt,
-                        attempts=attempts,
-                        state=None,
-                        failure="apparatus",
-                        reason=f"http_{status}",
-                        parsed_json=None,
-                        provenance=provenance,
-                    )
-                if attempt_number >= max_attempts:
-                    return self._result(
-                        attempt=attempt,
-                        attempts=attempts,
-                        state=None,
-                        failure="error",
-                        reason=f"http_{status}",
-                        parsed_json=None,
-                        provenance=provenance,
-                    )
-                self.sleeper(RETRY_DELAYS_SECONDS[attempt_number - 1])
+                    terminal = True
+                    result_failure = "apparatus"
+                    result_reason = f"http_{status}"
+                elif attempt_number >= max_attempts:
+                    terminal = True
+                    result_failure = "error"
+                    result_reason = f"http_{status}"
+                else:
+                    retry_delay = RETRY_DELAYS_SECONDS[attempt_number - 1]
             except Exception as error:
-                if getattr(error, "_qwen_attempt_callback_failure", False):
-                    raise
                 retryable, transport_reason = _is_retryable_transport_error(error)
                 attempt.update(
                     {
@@ -1072,18 +1021,34 @@ class QwenClient:
                         "outcome": "error" if retryable else "apparatus",
                     }
                 )
-                record_attempt(attempt)
                 if not retryable or attempt_number >= max_attempts:
-                    return self._result(
-                        attempt=attempt,
-                        attempts=attempts,
-                        state=None,
-                        failure="error" if retryable else "apparatus",
-                        reason=transport_reason,
-                        parsed_json=None,
-                        provenance=provenance,
-                    )
-                self.sleeper(RETRY_DELAYS_SECONDS[attempt_number - 1])
+                    terminal = True
+                    result_failure = "error" if retryable else "apparatus"
+                    result_reason = transport_reason
+                else:
+                    retry_delay = RETRY_DELAYS_SECONDS[attempt_number - 1]
+            finally:
+                # Phase 1 is complete only after this immutable attempt has
+                # entered the in-memory ledger.  No controller callback runs
+                # from this transport/classification block.
+                attempts.append(dict(attempt))
+
+            # Phase 2: controller persistence is outside every transport
+            # handler. Callback failures are never transport outcomes.
+            if attempt_callback is not None:
+                attempt_callback(dict(attempt))
+            if terminal:
+                return self._result(
+                    attempt=attempt,
+                    attempts=attempts,
+                    state=result_state,
+                    failure=result_failure,
+                    reason=result_reason,
+                    parsed_json=parsed_json,
+                    provenance=provenance,
+                )
+            if retry_delay is not None:
+                self.sleeper(retry_delay)
 
         raise AssertionError("bounded retry loop did not return")
 

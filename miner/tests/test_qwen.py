@@ -1154,6 +1154,98 @@ def test_success_callback_exception_escapes_once_without_transport_reclassificat
     assert delays == []
 
 
+def test_success_callback_typed_exception_is_untouched_and_attempt_is_finalized_once():
+    class ImmutableCallbackError(RuntimeError):
+        def __setattr__(self, name, value):
+            raise AssertionError("callback exception was mutated")
+
+    opener = FakeOpener([_response([
+        _sse_event(_chunk(content='{"spec":"ok","unclear":false}')),
+        _sse_event(_terminal()),
+        _sse_event("[DONE]"),
+    ])])
+    callback_rows = []
+    error = ImmutableCallbackError("typed-persistence-failure")
+
+    def callback(attempt):
+        callback_rows.append(dict(attempt))
+        raise error
+
+    client = _client([], opener=opener, sleeper=lambda seconds: pytest.fail("backoff must not run"))
+    with pytest.raises(ImmutableCallbackError) as caught:
+        _complete(client, attempt_callback=callback)
+
+    assert caught.value is error
+    assert len(opener.calls) == 1
+    assert len(callback_rows) == 1
+    assert callback_rows[0]["attempt"] == 1
+    assert callback_rows[0]["outcome"] == "completed"
+    assert callback_rows[0]["failure"] is None
+
+
+def test_retryable_callback_exception_stops_before_backoff_without_retry():
+    opener = FakeOpener([
+        HTTPError("https://qwen.test", 500, "one", {"X-Request-ID": "server-1"}, FakeResponse(b"one", status=500)),
+        _response([
+            _sse_event(_chunk(content='{"spec":"ok","unclear":false}')),
+            _sse_event(_terminal()),
+            _sse_event("[DONE]"),
+        ]),
+    ])
+    callback_rows = []
+    delays = []
+
+    def callback(attempt):
+        callback_rows.append(dict(attempt))
+        raise ValueError("retry-persistence-failure")
+
+    client = _client([], opener=opener, sleeper=delays.append)
+    with pytest.raises(ValueError, match="retry-persistence-failure"):
+        _complete(client, attempt_callback=callback)
+
+    assert len(opener.calls) == 1
+    assert len(callback_rows) == 1
+    assert callback_rows[0]["attempt"] == 1
+    assert callback_rows[0]["failure"] == "error"
+    assert delays == []
+
+
+def test_none_callback_preserves_legacy_result_body_exactly():
+    events = [
+        _sse_event(_chunk(content='{"spec":"ok","unclear":false}')),
+        _sse_event(_terminal()),
+        _sse_event(_usage_metrics()),
+        _sse_event("[DONE]"),
+    ]
+    first = _complete(_client([], opener=FakeOpener([_response(events)])))
+    second = _complete(_client([], opener=FakeOpener([_response(events)])))
+    assert first == second
+    assert first.attempts == second.attempts
+
+
+def test_callback_receives_each_finalized_retry_attempt_once_before_backoff():
+    opener = FakeOpener([
+        HTTPError("https://qwen.test", 500, "one", {"X-Request-ID": "server-1"}, FakeResponse(b"one", status=500)),
+        _response([
+            _sse_event(_chunk(content='{"spec":"ok","unclear":false}')),
+            _sse_event(_terminal()),
+            _sse_event("[DONE]"),
+        ], headers={"X-Request-ID": "server-2"}),
+    ])
+    callback_rows = []
+    observations = []
+    client = _client(
+        [],
+        opener=opener,
+        sleeper=lambda seconds: observations.append((seconds, len(callback_rows))),
+    )
+    result = _complete(client, attempt_callback=lambda attempt: callback_rows.append(dict(attempt)))
+    assert result.ok is True
+    assert [row["attempt"] for row in callback_rows] == [1, 2]
+    assert [row["retry_count"] for row in callback_rows] == [0, 1]
+    assert observations == [(0.5, 1)]
+
+
 @pytest.mark.parametrize(
     "bad_stream,expected_reason",
     [
