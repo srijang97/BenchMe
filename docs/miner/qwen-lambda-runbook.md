@@ -375,14 +375,19 @@ The diagnostic transaction root is
 probe-only stores, calls ledgers, raw bytes, comparison JSON/Markdown, and
 terminal `status.json` all remain inside that root. A root is claimed by one
 atomic `mkdir`; rerunning the same ID/prefix fails before provider construction,
-including when a prior run failed. The selection artifact must also remain in
-that root at `selection.json` and contains the diagnostic hash, approved recipe
-set identity, recipe hash/path, rule-by-rule rationale, and timestamp. Replace
-the profile and recipe only with values present in that diagnostic artifact:
+including when a prior run failed. Selection is a separate transaction with its
+own explicit ID and output root; the completed diagnostic root is never written
+again. Replace the profile and recipe only with values present in that
+diagnostic artifact:
 
 ```powershell
-python miner/qwen_probe.py select --diagnostic miner/out/inference/qwen38-thinking-diagnostic-v1/comparison-comparison.json --profile-id <eligible-profile-id> --recipe <eligible-recipe-path> --output miner/out/inference/qwen38-thinking-diagnostic-v1/selection.json
+python miner/qwen_probe.py select --diagnostic miner/out/inference/qwen38-thinking-diagnostic-v1/comparison-comparison.json --profile-id <eligible-profile-id> --recipe <eligible-recipe-path> --selection-experiment-id qwen38-thinking-selection-v1 --selection-output-root miner/out/inference
 ```
+
+This creates `miner/out/inference/qwen38-thinking-selection-v1/` containing
+`selection.json` and terminal `status.json`; both selection and diagnostic
+hashes are authenticated before paired preflight. A failed selection root is
+retained without status and requires a fresh selection ID.
 
 The paired smoke is then nine fixed identities per arm, eighteen total calls.
 For pair indices 1 through 9 the order is
@@ -394,7 +399,7 @@ only and reasoning excluded:
 python miner/qwen_probe.py paired --thinking-recipe <selected-thinking-recipe> --nonthinking-recipe miner/recipes/qwen3.8-27b-bf16-nonthinking-v2.json --selection miner/out/inference/qwen38-thinking-diagnostic-v1/selection.json --experiment-prefix qwen38-thinking-paired-smoke-v1 --capsules docs/miner/2026-08-15-pilot-capsules.json --alternate-specs docs/miner/2026-08-19-qwen-paired-alternate-specs.json --tokenizer-counts docs/miner/2026-08-20-qwen-thinking-tokenizer-counts-v2.json --output-root miner/out/inference
 ```
 
-The SALVAGE runner creates exactly one retained transaction root per
+The SALVAGE runner creates exactly one retained transaction root per probe
 invocation, atomically and before any provider/client construction. Paired
 smoke uses one root with `thinking/` and `nonthinking/` arm subdirectories;
 there are no sidecar claims and no second top-level arm roots. Panel JSON,
@@ -406,9 +411,14 @@ creates no production `patches`, `specs`, `probes`, or manifests.
 The report records exact prompt/schema/seed identities, output hashes/paths,
 every persisted attempt's outcome/failure/inference reason/queue time/HTTP/
 finish/schema/channel/request and server IDs/retry/token/timing/accounting
-fields, and warm cost at exactly `$2.29/hour`. Qwen retry attempts are persisted
+fields, and warm cost at exactly `$2.29/hour`. Raw bytes are decoded from the
+verified content-addressed artifacts; ledger text is only a cross-check. Freeze
+rebuilds quality contexts from the allowlisted committed capsule, validated
+ledger, and alternate sources using `generate._prepare_qwen_contexts` helpers.
+Qwen retry attempts are persisted
 by a controller callback before retry/backoff; interruption leaves the last
-attempt durable. Structural selection recomputes from the persisted evidence,
+attempt durable. Structural selection recomputes from verified raw bytes and
+committed frozen sources,
 and the paired gate rehashes the diagnostic/selection and authenticates both
 approved recipe entries plus Task-6 tokenizer maps before constructing either
 client. Final content must be one complete trimmed schema-conforming JSON value;

@@ -28,10 +28,14 @@ panel, calls, raw, comparison JSON/Markdown, selection, and terminal status
 artifacts remain inside their root. A root without `status.json` is retained as
 an auditable failed invocation and cannot be reused. Qwen callback persistence
 is phase-separated from transport classification, and diagnostic quality and
-recommendation are recomputed from raw responses and frozen quality contexts.
+recommendation are recomputed from decoded content-addressed raw artifacts and
+fresh contexts rebuilt from the allowlisted committed capsule, validated-ledger,
+and alternate sources. Selection is a separate transaction root with its own
+explicit ID and terminal status; completed diagnostic roots are immutable.
 This amendment changes no frozen prediction, denominator, recipe, prompt, seed,
-or historical artifact; fourth independent Sol approval and the whole-branch
-review remain pending, and no live work is authorized.
+or historical artifact; the fourth Sol review returned `REQUEST CHANGES`, so
+fresh approval and the whole-branch review remain pending, and no live work is
+authorized.
 **Task 7 implementation amendment (2026-08-21):** the retired six-call smoke is not
 being resumed or repaired. The reviewed calibration surface is a new, uncalled
 sequence: one corrected-serving tripwire, exactly 12 serial diagnostic calls

@@ -41,6 +41,42 @@ model-independent.
 
 ## Session register
 
+### codex agent 2 - 2026-08-21 (Task 7 fourth Sol Fable A/C repair)
+
+- **Model / surface**: GPT-5 Codex desktop
+- **Scope**: Repair exactly four incomplete Fable A/C applications after the
+  fourth independent Sol `REQUEST CHANGES`; Task 8 and live work remain out of
+  scope.
+- **Inputs read**: fourth review findings, current probe/client/CLI data flow,
+  committed capsule/validated/alternate source interfaces, and Task 7 tests,
+  runbook, predictions, report, and ledger.
+- **Artifacts produced**: verified raw-byte trust boundary and containment,
+  committed-source quality-context rebuilding, separate immutable selection
+  transactions, explicit selection CLI ID/root arguments, and regressions for
+  all four findings.
+- **Decisions made**:
+  - use decoded content-addressed raw bytes as the only structural/quality
+    model output and compare ledger text against them;
+  - rebuild contexts from allowlisted committed capsule, validated-ledger, and
+    alternate files, treating stored contexts as cross-checks only;
+  - keep completed diagnostic roots immutable and allocate selection JSON/status
+    in a separate explicit transaction root;
+  - reject external, symlinked, wrong-profile, wrong-filename, missing, and
+    extra raw artifacts before recomputation.
+- **Conclusions overturned**: the prior same-root selection and mutable-context
+  validation were incomplete; the fourth Sol rejection remains recorded and no
+  fresh approval is claimed.
+- **TDD / verification**: RED `8 failed, 53 deselected`; focused trust GREEN
+  `8 passed, 1 skipped, 53 deselected`; Task-7/probe `113 passed, 3 skipped`;
+  Qwen `60 passed`; tokenizer/probe `76 passed`; generation/inference/Qwen/
+  report `184 passed`; full miner `837 passed, 4 skipped`; `py_compile` and
+  `git diff --check` exited `0`.
+- **Boundaries**: no live model/tokenizer/endpoint call, SSH, Lambda/container,
+  experiment execution, historical mutation, pilot, concurrency, push, PR,
+  merge, or Task 8 work.
+- **Open questions left**: fresh Sol approval, then whole-branch review PASS,
+  then separate founder live authorization; repair commits are pending.
+
 ### codex agent 2 - 2026-08-21 (Task 7 Fable SALVAGE repair)
 
 - **Model / surface**: GPT-5 Codex desktop

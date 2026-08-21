@@ -1656,3 +1656,30 @@ exited `0`. No live work, Task 8,
 historical mutation, push, PR, or merge occurred. Fourth independent Sol
 approval, whole-branch review PASS, and founder live authorization remain
 separate gates; the Fable repair commit is the next checkpoint action.
+
+## Checkpoint 2026-08-21 — fourth Sol Fable A/C repair
+
+The fresh fourth independent Sol review returned `REQUEST CHANGES` on four
+incomplete applications of the existing Fable A/C ruling. The repair keeps the
+same transaction-root architecture and no sidecars/signatures. Diagnostic
+freeze now reads and decodes only verified content-addressed raw bytes, rejects
+ledger text that differs from those bytes, rebuilds quality contexts from the
+allowlisted committed capsule/validated-ledger/alternate files, and cross-checks
+stored contexts rather than trusting them. Raw paths must be non-symlinked,
+inside the exact profile raw directory, content-addressed, and have no extra
+artifacts.
+
+Selection now reserves a separate explicit transaction root containing
+`selection.json` and terminal `status.json`; completed diagnostic roots receive
+no post-status writes. The CLI requires selection ID/output-root arguments and
+paired validation authenticates the separate selection transaction plus the
+diagnostic hash.
+
+TDD evidence: the new RED group was `8 failed, 53 deselected`; focused trust
+GREEN was `8 passed, 1 skipped, 53 deselected`; committed-source pristine
+freeze was `1 passed`; Task-7/probe was `113 passed, 3 skipped`; Qwen was `60
+passed`; tokenizer/probe was `76 passed`; generation/inference/Qwen/report was
+`184 passed`; and full miner was `837 passed, 4 skipped`. `py_compile` and
+`git diff --check` exited `0`. No live work, Task 8, historical mutation,
+push, PR, or merge occurred. Fresh Sol approval and whole-branch review PASS
+remain required; repair commits are the next checkpoint action.
