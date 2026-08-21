@@ -1500,7 +1500,8 @@ def build_parser() -> argparse.ArgumentParser:
     select.add_argument("--diagnostic", required=True)
     select.add_argument("--profile-id", required=True)
     select.add_argument("--recipe", required=True)
-    select.add_argument("--output", required=True)
+    select.add_argument("--selection-experiment-id", required=True)
+    select.add_argument("--selection-output-root", required=True)
     select.set_defaults(command_handler="select")
 
     paired = subparsers.add_parser("paired", help="run the serial nine-prompt paired smoke")
@@ -1607,7 +1608,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             args.diagnostic,
             args.profile_id,
             recipe_path=args.recipe,
-            output_path=args.output,
+            selection_experiment_id=args.selection_experiment_id,
+            selection_output_root=args.selection_output_root,
         )
         _print_utf8(json.dumps({"selection": str(path)}, sort_keys=True) + "\n")
         return 0
@@ -1657,7 +1659,6 @@ def main(argv: Sequence[str] | None = None) -> int:
             qwen_thinking_probe.generate.record.read_all(qwen_thinking_probe.generate.record.VALIDATED),
             qwen_thinking_probe.generate._load_frozen_alternate_source(args.alternate_specs),
         )
-        quality_contexts = qwen_thinking_probe.prepare_quality_contexts(*quality_inputs)
         result = qwen_thinking_probe.run_diagnostic(
             payloads,
             recipes=recipes,
@@ -1669,7 +1670,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             experiment_prefix=args.experiment_prefix,
             output_root=args.output_root,
             recipe_paths={profile: recipe_paths[profile] for profile in recipes},
-            quality_contexts=quality_contexts,
+            quality_inputs=quality_inputs,
+            quality_source_paths={
+                "capsules": args.capsules,
+                "validated": qwen_thinking_probe.generate.record.VALIDATED,
+                "alternate": args.alternate_specs,
+            },
         )
         _print_utf8(json.dumps(_json_safe(result), ensure_ascii=False, sort_keys=True) + "\n")
         return 0 if result["eligible_profiles"] else 1
@@ -1763,6 +1769,11 @@ def main(argv: Sequence[str] | None = None) -> int:
                 output_root=args.output_root,
                 recipe_paths={profile: recipe_paths[profile] for profile in recipes},
                 quality_inputs=quality_inputs,
+                quality_source_paths={
+                    "capsules": args.capsules,
+                    "validated": qwen_thinking_probe.generate.record.VALIDATED,
+                    "alternate": args.alternate_specs,
+                },
             )
             _print_utf8(json.dumps(result, ensure_ascii=False, sort_keys=True) + "\n")
             return 0 if result["eligible_profiles"] else 1

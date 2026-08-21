@@ -13,18 +13,16 @@ import hashlib
 import inspect
 import json
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
 try:
-    from . import experiment, generate, inference, qwen, qwen_probe, regions, splice, validate_response
+    from . import experiment, generate, inference, qwen, qwen_probe, splice, validate_response
 except ImportError:  # pragma: no cover - supports ``python miner/...py`` imports
     import experiment  # type: ignore
     import generate  # type: ignore
     import inference  # type: ignore
     import qwen  # type: ignore
     import qwen_probe  # type: ignore
-    import regions  # type: ignore
     import splice  # type: ignore
     import validate_response  # type: ignore
 
@@ -48,6 +46,7 @@ TIE_HIERARCHY = (
     "xhigh over medium when quality evidence ties",
     "baseline over self-check when all earlier evidence ties",
 )
+QUALITY_SOURCE_KEYS = ("capsules", "validated", "alternate")
 APPROVED_RECIPE_HASHES = dict(getattr(qwen_probe, "EXPECTED_RECIPE_SET_HASHES", {}))
 APPROVED_RECIPE_PATHS = {
     "thinking-xhigh-baseline-v2": "qwen3.8-27b-bf16-thinking-xhigh-v2.json",
@@ -377,6 +376,26 @@ def _write_terminal_status(
         "comparison_markdown_sha256": hashlib.sha256(comparison_markdown.read_bytes()).hexdigest(),
     }
     return _write_exclusive(status_path, _canonical_bytes(payload))
+
+
+def _write_selection_status(
+    root: Path,
+    *,
+    experiment_id: str,
+    selection_path: Path,
+    diagnostic_path: Path,
+) -> Path:
+    payload = {
+        "schema_version": 1,
+        "status": "completed",
+        "probe": "selection",
+        "experiment_id": experiment_id,
+        "selection_json": selection_path.as_posix(),
+        "selection_json_sha256": hashlib.sha256(selection_path.read_bytes()).hexdigest(),
+        "diagnostic_path": diagnostic_path.as_posix(),
+        "diagnostic_sha256": hashlib.sha256(diagnostic_path.read_bytes()).hexdigest(),
+    }
+    return _write_exclusive(root / "status.json", _canonical_bytes(payload))
 
 
 def select_diagnostic_panel(
@@ -917,39 +936,77 @@ def _serialize_quality_contexts(contexts: Mapping[tuple[str, str], Any] | None) 
     return serialized
 
 
-def _deserialize_quality_contexts(value: Any) -> dict[tuple[str, str], Any]:
-    if value in (None, {}):
+def _approved_quality_source_paths() -> dict[str, Path]:
+    repo_root = Path(__file__).resolve().parents[1]
+    return {
+        "capsules": Path(qwen_probe.PILOT_CAPSULES_PATH).resolve(),
+        "validated": Path(generate.record.VALIDATED).resolve(),
+        "alternate": (repo_root / "docs" / "miner" / "2026-08-19-qwen-paired-alternate-specs.json").resolve(),
+    }
+
+
+def _quality_source_manifest(source_paths: Mapping[str, Path | str] | None) -> dict[str, Any]:
+    if source_paths is None:
         return {}
-    if not isinstance(value, Mapping):
-        raise ImmutableSelectionError("diagnostic quality contexts are not an object")
-    contexts: dict[tuple[str, str], Any] = {}
-    for key, record in value.items():
-        if not isinstance(key, str) or not isinstance(record, Mapping):
-            raise ImmutableSelectionError("diagnostic quality context record is invalid")
-        family = record.get("family")
-        capsule_sha = record.get("capsule_sha")
-        if key != f"{family}:{capsule_sha}" or family not in DIAGNOSTIC_FAMILIES:
-            raise ImmutableSelectionError("diagnostic quality context identity is invalid")
-        sources_parent = record.get("sources_parent")
-        regions_by_path = record.get("regions_by_path")
-        mutable_paths = record.get("mutable_paths")
-        if not isinstance(sources_parent, Mapping) or not isinstance(regions_by_path, Mapping) or not isinstance(mutable_paths, list):
-            raise ImmutableSelectionError("diagnostic quality context fields are invalid")
-        decoded_regions = {}
-        for path, entries in regions_by_path.items():
-            if not isinstance(path, str) or not isinstance(entries, list):
-                raise ImmutableSelectionError("diagnostic quality regions are invalid")
-            decoded = []
-            for entry in entries:
-                if not isinstance(entry, list) or len(entry) != 4:
-                    raise ImmutableSelectionError("diagnostic quality region entry is invalid")
-                decoded.append(regions.Region(*entry))
-            decoded_regions[path] = decoded
-        contexts[(family, capsule_sha)] = SimpleNamespace(
-            sources_parent=dict(sources_parent),
-            regions_by_path=decoded_regions,
-            mutable_paths=tuple(mutable_paths),
-        )
+    if set(source_paths) != set(QUALITY_SOURCE_KEYS):
+        raise ImmutableSelectionError("quality source paths must contain capsules, validated, and alternate")
+    approved = _approved_quality_source_paths()
+    manifest: dict[str, Any] = {}
+    for key in QUALITY_SOURCE_KEYS:
+        path = Path(source_paths[key]).resolve()
+        if path != approved[key]:
+            raise ImmutableSelectionError(f"quality source path is not the committed frozen {key} source")
+        if not path.is_file() or path.is_symlink():
+            raise ImmutableSelectionError(f"quality source is missing or symlinked: {key}")
+        manifest[key] = {
+            "path": path.as_posix(),
+            "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+        }
+    return manifest
+
+
+def _rebuild_quality_contexts(diagnostic: Mapping[str, Any]) -> Mapping[tuple[str, str], Any]:
+    sources = diagnostic.get("quality_sources")
+    if not isinstance(sources, Mapping):
+        raise ImmutableSelectionError("diagnostic committed quality sources are missing")
+    if not sources:
+        return {}
+    if set(sources) != set(QUALITY_SOURCE_KEYS):
+        raise ImmutableSelectionError("diagnostic committed quality sources are not exact")
+    approved = _approved_quality_source_paths()
+    paths: dict[str, Path] = {}
+    for key in QUALITY_SOURCE_KEYS:
+        record = sources.get(key)
+        if not isinstance(record, Mapping):
+            raise ImmutableSelectionError(f"diagnostic committed quality source record is invalid: {key}")
+        path = Path(record.get("path", "")).resolve()
+        if path != approved[key] or not path.is_file() or path.is_symlink():
+            raise ImmutableSelectionError(f"diagnostic committed quality source path is invalid: {key}")
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        if digest != record.get("sha256"):
+            raise ImmutableSelectionError(f"diagnostic committed quality source hash mismatch: {key}")
+        paths[key] = path
+    try:
+        capsules = generate.load_pilot_capsules(paths["capsules"])
+        validated_records = generate.record.read_all(paths["validated"])
+        frozen_source = generate._load_frozen_alternate_source(paths["alternate"])
+        contexts = prepare_quality_contexts(capsules, validated_records, frozen_source)
+    except (OSError, UnicodeError, ValueError, KeyError) as exc:
+        raise ImmutableSelectionError("cannot rebuild quality contexts from committed frozen sources") from exc
+    panel_path, panel = _validate_panel_for_diagnostic(diagnostic)
+    capsule_shas = {capsule.get("sha") for capsule in capsules if isinstance(capsule, Mapping)}
+    for panel_row in panel:
+        if panel_row.get("source") != qwen_probe.PILOT_SOURCE_LABEL:
+            raise ImmutableSelectionError("diagnostic panel source provenance is not the committed pilot")
+        if panel_row.get("capsule_sha") not in capsule_shas:
+            raise ImmutableSelectionError(
+                f"diagnostic panel capsule is not in committed source provenance: {panel_row.get('capsule_sha')}"
+            )
+        for family in DIAGNOSTIC_FAMILIES:
+            if (family, panel_row.get("capsule_sha")) not in contexts:
+                raise ImmutableSelectionError(
+                    f"committed quality context is missing: {family}/{panel_row.get('capsule_sha')}"
+                )
     return contexts
 
 
@@ -1103,6 +1160,65 @@ def _validate_panel_for_diagnostic(diagnostic: Mapping[str, Any]) -> tuple[Path,
     return panel_path, tuple(row for row in records if isinstance(row, Mapping))
 
 
+def _verified_raw_response_text(
+    attempt: Mapping[str, Any],
+    *,
+    expected_root: Path,
+    expected_profile: str,
+    record_label: str,
+) -> str:
+    raw_path = Path(attempt.get("raw_path", ""))
+    raw_dir = (expected_root / "profiles" / expected_profile / "raw").resolve()
+    cursor = raw_path.parent
+    while True:
+        if cursor.is_symlink():
+            raise ImmutableSelectionError(f"diagnostic raw artifact path is symlinked: {record_label}")
+        if cursor == expected_root.resolve() or cursor == cursor.parent:
+            break
+        cursor = cursor.parent
+    if raw_path.is_symlink():
+        raise ImmutableSelectionError(f"diagnostic raw artifact is symlinked: {record_label}")
+    if not raw_path.is_absolute():
+        raw_path = raw_path.resolve()
+    resolved_path = raw_path.resolve()
+    if resolved_path.parent != raw_dir:
+        raise ImmutableSelectionError(f"diagnostic raw artifact is outside its exact profile directory: {record_label}")
+    expected_hash = attempt.get("raw_response_sha256")
+    if not isinstance(expected_hash, str) or len(expected_hash) != 64 or expected_hash.lower() != expected_hash:
+        raise ImmutableSelectionError(f"diagnostic raw artifact hash is invalid: {record_label}")
+    if resolved_path.name != f"{expected_hash}.txt":
+        raise ImmutableSelectionError(f"diagnostic raw artifact filename is not content-addressed: {record_label}")
+    if not resolved_path.is_file() or resolved_path.is_symlink():
+        raise ImmutableSelectionError(f"diagnostic raw artifact is missing or symlinked: {record_label}")
+    try:
+        raw_bytes = resolved_path.read_bytes()
+        raw_text = raw_bytes.decode("utf-8")
+    except (OSError, UnicodeError) as exc:
+        raise ImmutableSelectionError(f"diagnostic raw artifact cannot be decoded: {record_label}") from exc
+    if hashlib.sha256(raw_bytes).hexdigest() != expected_hash:
+        raise ImmutableSelectionError(f"diagnostic raw attempt hash mismatch: {record_label}")
+    if attempt.get("raw_response_text") != raw_text:
+        raise ImmutableSelectionError(f"diagnostic raw response text differs from raw artifact: {record_label}")
+    return raw_text
+
+
+def _reject_extra_raw_artifacts(raw_expectations: Mapping[Path, set[str]]) -> None:
+    for raw_dir, expected_names in raw_expectations.items():
+        if raw_dir.is_symlink() or not raw_dir.is_dir():
+            raise ImmutableSelectionError(f"diagnostic raw directory is missing or symlinked: {raw_dir}")
+        entries = tuple(raw_dir.iterdir())
+        actual_names = set()
+        for entry in entries:
+            if entry.is_symlink() or not entry.is_file():
+                raise ImmutableSelectionError(f"diagnostic extra raw artifact: {entry}")
+            actual_names.add(entry.name)
+        if actual_names != expected_names:
+            extra = sorted(actual_names - expected_names)
+            missing = sorted(expected_names - actual_names)
+            detail = extra[0] if extra else missing[0] if missing else raw_dir.as_posix()
+            raise ImmutableSelectionError(f"diagnostic extra raw artifact or missing raw artifact: {detail}")
+
+
 def _validate_attempt_evidence(
     row: Mapping[str, Any],
     expected_experiment_id: str,
@@ -1134,6 +1250,7 @@ def _validate_attempt_evidence(
     except (OSError, UnicodeError, ValueError) as exc:
         raise ImmutableSelectionError("diagnostic calls artifact is not strict JSONL") from exc
     expected: list[Mapping[str, Any]] = []
+    raw_expectations: dict[Path, set[str]] = {}
     for expected_row in rows:
         attempts = expected_row.get("attempts")
         if not isinstance(attempts, list) or not attempts:
@@ -1149,16 +1266,21 @@ def _validate_attempt_evidence(
                 raise ImmutableSelectionError("diagnostic retry provenance is not exact")
             if attempt.get("attempt_digest_sha256") != _attempt_digest(attempt):
                 raise ImmutableSelectionError("diagnostic attempt digest mismatch")
-            raw_path = Path(attempt.get("raw_path", ""))
-            if not raw_path.is_file():
-                raise ImmutableSelectionError("diagnostic raw attempt artifact is missing")
-            if hashlib.sha256(raw_path.read_bytes()).hexdigest() != attempt.get("raw_response_sha256"):
-                raise ImmutableSelectionError("diagnostic raw attempt hash mismatch")
+            record_label = f"{expected_row.get('profile_id')}/{expected_row.get('family')}/{expected_row.get('slot')}"
+            raw_text = _verified_raw_response_text(
+                attempt,
+                expected_root=expected_root or Path("."),
+                expected_profile=str(expected_row.get("profile_id")),
+                record_label=record_label,
+            )
+            raw_dir = (expected_root / "profiles" / str(expected_row.get("profile_id")) / "raw").resolve() if expected_root is not None else Path(attempt["raw_path"]).resolve().parent
+            raw_expectations.setdefault(raw_dir, set()).add(f"{attempt['raw_response_sha256']}.txt")
             expected.append(attempt)
     if any(not isinstance(item, Mapping) for item in persisted):
         raise ImmutableSelectionError("diagnostic calls ledger contains a non-object row")
     if list(persisted) != expected:
         raise ImmutableSelectionError("diagnostic calls ledger differs in complete order or membership")
+    _reject_extra_raw_artifacts(raw_expectations)
     return tuple(row.get("attempts", ()))
 
 
@@ -1193,7 +1315,10 @@ def _validate_diagnostic_artifact(diagnostic_path: Path) -> Mapping[str, Any]:
         raise ImmutableSelectionError("diagnostic transaction experiment identity is missing")
     if "quality_contexts" not in diagnostic:
         raise ImmutableSelectionError("diagnostic quality contexts are missing")
-    quality_contexts = _deserialize_quality_contexts(diagnostic["quality_contexts"])
+    quality_contexts = _rebuild_quality_contexts(diagnostic)
+    recomputed_context_snapshot = _serialize_quality_contexts(quality_contexts)
+    if diagnostic["quality_contexts"] != recomputed_context_snapshot:
+        raise ImmutableSelectionError("stored quality contexts do not match committed-source recomputation")
     expected_calls: list[Mapping[str, Any]] = []
     recomputed_quality_by_profile: dict[str, list[dict[str, Any]]] = {}
     expected_recipe_identity = _approved_recipe_set_identity()
@@ -1240,11 +1365,19 @@ def _validate_diagnostic_artifact(diagnostic_path: Path) -> Mapping[str, Any]:
             attempts = tuple(row.get("attempts", ()))
             if row.get("attempt_count") != len(attempts):
                 raise ImmutableSelectionError("diagnostic attempt count projection was forged")
+            if row.get("raw_path") != attempts[0].get("raw_path"):
+                raise ImmutableSelectionError("diagnostic raw path projection was forged")
             if row.get("attempts_digest_sha256") != hashlib.sha256(_canonical_bytes(attempts)).hexdigest():
                 raise ImmutableSelectionError("diagnostic attempt ledger digest was forged")
             final_attempt = attempts[-1]
+            raw_text = _verified_raw_response_text(
+                final_attempt,
+                expected_root=transaction_root,
+                expected_profile=profile,
+                record_label=f"{profile}/{family}/{row.get('slot')}",
+            )
             recomputed_pass, recomputed_reasons, recomputed_channel = _structural_gate(
-                {**final_attempt, "text": final_attempt.get("raw_response_text", "")}, family
+                {**final_attempt, "text": raw_text}, family
             )
             if row.get("structural_pass") != recomputed_pass:
                 raise ImmutableSelectionError("diagnostic structural eligibility was forged from attempt evidence")
@@ -1253,10 +1386,7 @@ def _validate_diagnostic_artifact(diagnostic_path: Path) -> Mapping[str, Any]:
             if row.get("channel_classification") != recomputed_channel:
                 raise ImmutableSelectionError("diagnostic channel classification was forged")
             quality = row.get("quality")
-            valid_json, _validation_reason, parsed = _strict_json_result(
-                final_attempt.get("raw_response_text", ""),
-                family,
-            )
+            valid_json, _validation_reason, parsed = _strict_json_result(raw_text, family)
             if not valid_json:
                 parsed = None
             context = quality_contexts.get((family, row.get("capsule_sha")))
@@ -1308,14 +1438,38 @@ def _validate_paired_selection(
 ) -> tuple[Mapping[str, Any], Mapping[str, Any]]:
     selection_path = Path(selection_path).resolve()
     selection = _read_json_artifact(selection_path)
-    if selection.get("schema_version") != 1:
+    if selection.get("schema_version") != 1 or selection.get("probe") != "selection":
         raise ImmutableSelectionError("selection artifact schema is invalid")
+    selection_root = Path(selection.get("selection_root", "")).resolve()
+    if selection_path != selection_root / "selection.json" or selection.get("selection_path") != selection_path.as_posix():
+        raise ImmutableSelectionError("selection artifact path does not match its transaction root")
+    selection_id = selection.get("selection_experiment_id")
+    if not isinstance(selection_id, str) or selection_root.name != selection_id:
+        raise ImmutableSelectionError("selection transaction identity is invalid")
+    try:
+        experiment.validate_experiment_id(selection_id)
+    except ValueError as exc:
+        raise ImmutableSelectionError("selection transaction identity is invalid") from exc
+    status_path = selection_root / "status.json"
+    if not status_path.is_file():
+        raise ImmutableSelectionError("selection transaction has no terminal status")
+    status = _read_json_artifact(status_path)
+    if (
+        status.get("status") != "completed"
+        or status.get("probe") != "selection"
+        or status.get("experiment_id") != selection_id
+        or status.get("selection_json") != selection_path.as_posix()
+        or status.get("selection_json_sha256") != hashlib.sha256(selection_path.read_bytes()).hexdigest()
+        or status.get("diagnostic_path") != selection.get("diagnostic_path")
+        or status.get("diagnostic_sha256") != selection.get("diagnostic_sha256")
+    ):
+        raise ImmutableSelectionError("selection terminal status is invalid")
     diagnostic_path = Path(selection.get("diagnostic_path", ""))
     if not diagnostic_path.is_file() or hashlib.sha256(diagnostic_path.read_bytes()).hexdigest() != selection.get("diagnostic_sha256"):
         raise ImmutableSelectionError("selection diagnostic hash/path does not match")
     diagnostic_path = diagnostic_path.resolve()
-    if selection_path.name != "selection.json" or selection_path.parent != diagnostic_path.parent:
-        raise ImmutableSelectionError("selection must be the immutable diagnostic transaction-root selection.json")
+    if selection_root == diagnostic_path.parent:
+        raise ImmutableSelectionError("selection must use a separate transaction root from the diagnostic")
     diagnostic = _validate_diagnostic_artifact(diagnostic_path)
     approved = _approved_recipe_set_identity()
     if selection.get("approved_recipe_set") != approved:
@@ -1427,6 +1581,7 @@ def run_diagnostic(
     recipe_paths: Mapping[str, Path | str] | None = None,
     quality_contexts: Mapping[tuple[str, str], Any] | None = None,
     quality_inputs: tuple[Any, Any, Any] | None = None,
+    quality_source_paths: Mapping[str, Path | str] | None = None,
     clock: Callable[[], Any] | None = None,
 ) -> dict[str, Any]:
     if (providers is None) == (provider_factories is None):
@@ -1455,6 +1610,7 @@ def run_diagnostic(
     contexts = quality_contexts
     if contexts is None and quality_inputs is not None:
         contexts = prepare_quality_contexts(*quality_inputs)
+    quality_sources = _quality_source_manifest(quality_source_paths)
     reservation = _reserve_outputs(
         output_root=base,
         probe="diagnostic",
@@ -1533,6 +1689,7 @@ def run_diagnostic(
         "eligible_profiles": eligible_profiles,
         "recommended_profile": ranked[0] if ranked else None,
         "quality_contexts": _serialize_quality_contexts(contexts),
+        "quality_sources": quality_sources,
         "tie_hierarchy": list(TIE_HIERARCHY),
     }
     json_path, markdown_path, diagnostic_sha = _write_comparison(transaction_root, "comparison", comparison)
@@ -1555,16 +1712,11 @@ def freeze_selection(
     profile_id: str,
     *,
     recipe_path: Path | str | None = None,
-    output_path: Path | str,
+    selection_experiment_id: str,
+    selection_output_root: Path | str,
     clock: Callable[[], Any] | None = None,
 ) -> Path:
     diagnostic_path = Path(diagnostic_path).resolve()
-    output_path = Path(output_path).resolve()
-    transaction_root = diagnostic_path.resolve().parent
-    if output_path.resolve().parent != transaction_root:
-        raise ImmutableSelectionError("selection artifact must live inside its diagnostic transaction root")
-    if output_path.name != "selection.json":
-        raise ImmutableSelectionError("selection artifact must use the transaction-root selection.json path")
     try:
         diagnostic = _validate_diagnostic_artifact(diagnostic_path)
     except ImmutableSelectionError:
@@ -1583,9 +1735,21 @@ def freeze_selection(
     approved_recipe_set = _approved_recipe_set_identity()
     if approved_recipe_set["recipe_hashes"].get(profile_id) != recipe.recipe_hash:
         raise ImmutableSelectionError("selection recipe is not the approved Task 3 recipe-set entry")
+    reservation = _reserve_outputs(
+        output_root=selection_output_root,
+        probe="selection",
+        identity=selection_experiment_id,
+        experiment_id=selection_experiment_id,
+    )
+    selection_root = reservation.root_path
+    output_path = selection_root / "selection.json"
     document = {
         "schema_version": 1,
+        "probe": "selection",
         "profile_id": profile_id,
+        "selection_experiment_id": selection_experiment_id,
+        "selection_root": selection_root.as_posix(),
+        "selection_path": output_path.as_posix(),
         "diagnostic_path": diagnostic_path.as_posix(),
         "diagnostic_sha256": hashlib.sha256(diagnostic_path.read_bytes()).hexdigest(),
         "recipe_path": Path(chosen_recipe_path).as_posix(),
@@ -1599,13 +1763,13 @@ def freeze_selection(
         },
         "selected_at": _utc_value(clock),
     }
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        with open(output_path, "x", encoding="utf-8", newline="\n") as handle:
-            handle.write(json.dumps(document, ensure_ascii=False, sort_keys=True, separators=(",", ":")) + "\n")
-            handle.flush()
-    except FileExistsError as exc:
-        raise ImmutableSelectionError(f"refusing to overwrite selection artifact: {output_path}") from exc
+    _write_exclusive(output_path, _canonical_bytes(document))
+    _write_selection_status(
+        selection_root,
+        experiment_id=selection_experiment_id,
+        selection_path=output_path,
+        diagnostic_path=diagnostic_path,
+    )
     return output_path
 
 

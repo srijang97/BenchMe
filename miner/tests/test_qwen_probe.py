@@ -1137,6 +1137,31 @@ def test_cli_parser_exposes_complete_reviewed_probe_subcommands():
     }
 
 
+def test_select_cli_requires_explicit_selection_transaction_id_and_root():
+    parser = qwen_probe.build_parser()
+    args = parser.parse_args(
+        [
+            "select",
+            "--diagnostic", "diagnostic.json",
+            "--profile-id", "thinking-xhigh-baseline-v2",
+            "--recipe", "recipe.json",
+            "--selection-experiment-id", "selection-v1",
+            "--selection-output-root", "out",
+        ]
+    )
+    assert args.selection_experiment_id == "selection-v1"
+    assert args.selection_output_root == "out"
+    with pytest.raises(SystemExit):
+        parser.parse_args(
+            [
+                "select",
+                "--diagnostic", "diagnostic.json",
+                "--profile-id", "thinking-xhigh-baseline-v2",
+                "--recipe", "recipe.json",
+            ]
+        )
+
+
 def test_synthetic_cli_is_a_no_call_fixture_and_emits_utf8_json():
     process = subprocess.run(
         [sys.executable, str(Path(qwen_probe.__file__)), "synthetic"],
