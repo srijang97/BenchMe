@@ -1129,6 +1129,31 @@ def test_attempt_callback_receives_each_attempt_with_own_retry_provenance_before
     assert sleeper_observations == [(0.5, 1)]
 
 
+def test_success_callback_exception_escapes_once_without_transport_reclassification_or_retry():
+    opener = FakeOpener([_response([
+        _sse_event(_chunk(content='{"spec":"ok","unclear":false}')),
+        _sse_event(_terminal()),
+        _sse_event("[DONE]"),
+    ])])
+    callback_rows = []
+    delays = []
+
+    def callback(attempt):
+        callback_rows.append(dict(attempt))
+        raise RuntimeError("persist-success-interruption")
+
+    client = _client([], opener=opener, sleeper=delays.append)
+    with pytest.raises(RuntimeError, match="persist-success-interruption"):
+        _complete(client, attempt_callback=callback)
+
+    assert len(opener.calls) == 1
+    assert len(callback_rows) == 1
+    assert callback_rows[0]["attempt"] == 1
+    assert callback_rows[0]["outcome"] == "completed"
+    assert callback_rows[0]["failure"] is None
+    assert delays == []
+
+
 @pytest.mark.parametrize(
     "bad_stream,expected_reason",
     [

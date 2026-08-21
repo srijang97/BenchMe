@@ -1,5 +1,6 @@
 import hashlib
 import json
+from dataclasses import replace
 from pathlib import Path
 import sys
 import threading
@@ -13,6 +14,7 @@ import experiment
 import inference
 import qwen_probe
 import regions
+import validate_response
 try:
     import qwen_thinking_probe
 except ModuleNotFoundError:
@@ -116,6 +118,124 @@ class FakeProvider:
         if self.fail is not None and self.fail(call):
             return _result(call.family, **self.fail(call))
         return _result(call.family)
+
+
+def _callback_attempt(*, family, text, attempt=1, elapsed_ms=8.0, retry_count=None, suffix=""):
+    return {
+        "attempt": attempt,
+        "retry_count": attempt - 1 if retry_count is None else retry_count,
+        "timestamp": f"2026-08-21T00:00:0{attempt}+00:00",
+        "http_status": 200,
+        "finish_reason": "stop",
+        "channel_classification": "content_only",
+        "final_content_empty": False,
+        "validation_ok": True,
+        "validation_reason": None,
+        "outcome": "completed",
+        "failure": None,
+        "inference_reason": None,
+        "http_request_id": f"http-{attempt}-{suffix}",
+        "server_request_id": f"server-{attempt}-{suffix}",
+        "raw_response_text": text,
+        "queue_ms": 4.5 + attempt,
+        "server_ttft_ms": 8.25 + attempt,
+        "client_ttft_ms": 2.25 + attempt,
+        "decode_ms": 19.75 + attempt,
+        "mean_itl_ms": 2.5 + attempt,
+        "tokens_per_second": 42.0 + attempt,
+        "elapsed_ms": elapsed_ms,
+        "prompt_tokens": 11,
+        "reasoning_tokens": None,
+        "completion_tokens": 7 + attempt,
+        "total_tokens": 18 + attempt,
+        "content_tokens": None,
+        "unassigned_tokens": None,
+        "token_accounting_status": "unavailable",
+        "qwen_callback_field": f"preserved-{family}-{attempt}",
+    }
+
+
+class FullCallbackProvider:
+    def __init__(self, *, contaminated=False, multi_attempt=False):
+        self.calls = []
+        self.contaminated = contaminated
+        self.multi_attempt = multi_attempt
+
+    def complete(self, prompt, schema, seed, *, attempt_callback, **kwargs):
+        family = {"spec": "spec", "mutant": "semantic", "alternate": "alternate"}[kwargs["family"]]
+        text = json.dumps(_body(family), ensure_ascii=False)
+        if self.contaminated:
+            text = f"reasoning before {text} after prose"
+        self.calls.append(kwargs["request_id"])
+        attempts = []
+        if self.multi_attempt:
+            first = _callback_attempt(
+                family=family,
+                text="retry response",
+                attempt=1,
+                elapsed_ms=10.0,
+                suffix="multi",
+            )
+            first.update(
+                {
+                    "http_status": 503,
+                    "finish_reason": None,
+                    "channel_classification": "empty",
+                    "final_content_empty": True,
+                    "validation_ok": False,
+                    "validation_reason": "http_503",
+                    "outcome": "error",
+                    "failure": "error",
+                    "inference_reason": "http_503",
+                    "retry_count": 0,
+                }
+            )
+            attempts.append(first)
+            attempt_callback(first)
+        final = _callback_attempt(
+            family=family,
+            text=text,
+            attempt=len(attempts) + 1,
+            elapsed_ms=20.0 if attempts else 8.0,
+            suffix="multi" if attempts else "full",
+        )
+        if self.contaminated:
+            final["validation_ok"] = False
+            final["validation_reason"] = "unparseable:extra prose"
+            final["outcome"] = "invalid"
+            final["failure"] = "invalid"
+        attempts.append(final)
+        attempt_callback(final)
+        result = _result(family)
+        result.update(
+            {
+                "text": text,
+                "raw_response_text": text,
+                "attempts": tuple(attempts),
+                "http_status": final["http_status"],
+                "finish_reason": final["finish_reason"],
+                "channel_classification": final["channel_classification"],
+                "validation_ok": final["validation_ok"],
+                "failure": final["failure"],
+                "elapsed_ms": final["elapsed_ms"],
+            }
+        )
+        return result
+
+
+def _callback_diagnostic(tmp_path, prefix="callback-diagnostic"):
+    recipes = _recipes()
+    providers = {profile: FullCallbackProvider() for profile in THINKING_PROFILES}
+    result = qwen_thinking_probe.run_diagnostic(
+        _payloads(),
+        recipes={profile: recipes[profile] for profile in THINKING_PROFILES},
+        providers=providers,
+        tokenizer_counts={profile: (lambda prompt: 1) for profile in THINKING_PROFILES},
+        experiment_prefix=prefix,
+        output_root=tmp_path / "output",
+        recipe_paths={profile: RECIPE_DIR / RECIPE_FILES[profile] for profile in THINKING_PROFILES},
+    )
+    return recipes, result
 
 
 def test_diagnostic_panel_is_three_lower_medians_in_family_order_and_is_hashable(tmp_path):
@@ -555,6 +675,14 @@ def test_paired_smoke_makes_eighteen_serial_alternating_calls_and_rejects_one_ar
 
     thinking = OrderedProvider(thinking_calls)
     nonthinking = OrderedProvider(nonthinking_calls, fail=lambda call: {"channel": "reasoning_only"} if call.index == 0 else None)
+    _selection_recipes, diagnostic = _callback_diagnostic(tmp_path, prefix="paired-selection-source")
+    selection = tmp_path / "paired-selection.json"
+    qwen_thinking_probe.freeze_selection(
+        diagnostic["comparison_json"],
+        THINKING_PROFILES[0],
+        recipe_path=RECIPE_DIR / RECIPE_FILES[THINKING_PROFILES[0]],
+        output_path=selection,
+    )
     result = qwen_thinking_probe.run_paired_smoke(
         qwen_thinking_probe.select_paired_panel(_payloads()),
         thinking_recipe=recipes[THINKING_PROFILES[0]],
@@ -567,6 +695,7 @@ def test_paired_smoke_makes_eighteen_serial_alternating_calls_and_rejects_one_ar
             "thinking": RECIPE_DIR / RECIPE_FILES[THINKING_PROFILES[0]],
             "nonthinking": RECIPE_DIR / RECIPE_FILES["nonthinking-v2"],
         },
+        selection_path=selection,
     )
 
     assert result["call_count"] == 18
@@ -808,3 +937,262 @@ def test_comparison_markdown_renders_attempt_status_fields_and_store_paths(tmp_p
     assert not list((tmp_path / "actual-output").rglob("patches"))
     assert not list((tmp_path / "actual-output").rglob("specs"))
     assert not list((tmp_path / "actual-output").rglob("manifest.jsonl"))
+
+
+def test_full_qwen_shaped_callback_diagnostic_freezes_with_canonical_attempt_rows(tmp_path):
+    recipes, result = _callback_diagnostic(tmp_path)
+    selection = tmp_path / "selection.json"
+
+    qwen_thinking_probe.freeze_selection(
+        result["comparison_json"],
+        THINKING_PROFILES[0],
+        recipe_path=RECIPE_DIR / RECIPE_FILES[THINKING_PROFILES[0]],
+        output_path=selection,
+    )
+
+    document = json.loads(selection.read_text(encoding="utf-8"))
+    assert document["recipe_sha256"] == recipes[THINKING_PROFILES[0]].recipe_hash
+    assert result["call_count"] == 12
+    assert all(
+        "qwen_callback_field" in row["attempts"][0]
+        and row["attempts"][0]["attempt_digest_sha256"]
+        for row in result["calls"]
+    )
+
+
+@pytest.mark.parametrize("tamper", ["unknown", "duplicate", "extra_retry", "reordered"])
+def test_diagnostic_freeze_rejects_every_calls_ledger_row_tamper(tmp_path, tamper):
+    _recipes_value, result = _callback_diagnostic(tmp_path, prefix=f"ledger-{tamper}")
+    profile = THINKING_PROFILES[0]
+    calls_path = Path(result["candidates"][profile]["records"][0]["calls_path"])
+    rows = [json.loads(line) for line in calls_path.read_text(encoding="utf-8").splitlines()]
+    if tamper == "unknown":
+        rows.append({**rows[0], "request_id": "unknown-request"})
+    elif tamper == "duplicate":
+        rows[1] = dict(rows[0])
+    elif tamper == "extra_retry":
+        rows.append({**rows[0], "attempt": 2, "retry_count": 1})
+    else:
+        rows[0], rows[1] = rows[1], rows[0]
+    calls_path.write_text(
+        "".join(json.dumps(row, ensure_ascii=False, sort_keys=True, separators=(",", ":")) + "\n" for row in rows),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(qwen_thinking_probe.ImmutableSelectionError):
+        qwen_thinking_probe.freeze_selection(
+            result["comparison_json"],
+            profile,
+            recipe_path=RECIPE_DIR / RECIPE_FILES[profile],
+            output_path=tmp_path / "selection.json",
+        )
+
+
+def test_diagnostic_preexisting_markdown_is_reserved_before_provider_factory(tmp_path):
+    recipes = _recipes()
+    base = tmp_path / "diagnostic-output"
+    base.mkdir()
+    (base / "preexisting-comparison.md").write_text("preserve", encoding="utf-8")
+    constructed = []
+
+    def factory():
+        constructed.append("constructed")
+        return FakeProvider()
+
+    with pytest.raises(qwen_thinking_probe.ImmutableReservationError):
+        qwen_thinking_probe.run_diagnostic(
+            _payloads(),
+            recipes={profile: recipes[profile] for profile in THINKING_PROFILES},
+            provider_factories={profile: factory for profile in THINKING_PROFILES},
+            tokenizer_counts={profile: (lambda prompt: 1) for profile in THINKING_PROFILES},
+            experiment_prefix="preexisting",
+            output_root=base,
+            recipe_paths={profile: RECIPE_DIR / RECIPE_FILES[profile] for profile in THINKING_PROFILES},
+        )
+    assert constructed == []
+    assert (base / "preexisting-comparison.md").read_text(encoding="utf-8") == "preserve"
+
+
+def test_paired_preexisting_markdown_is_reserved_before_provider_factory(tmp_path):
+    recipes, diagnostic = _callback_diagnostic(tmp_path, prefix="selection-source")
+    selection = tmp_path / "selection.json"
+    qwen_thinking_probe.freeze_selection(
+        diagnostic["comparison_json"],
+        THINKING_PROFILES[0],
+        recipe_path=RECIPE_DIR / RECIPE_FILES[THINKING_PROFILES[0]],
+        output_path=selection,
+    )
+    base = tmp_path / "paired-output"
+    base.mkdir()
+    (base / "paired-preexisting-comparison.md").write_text("preserve", encoding="utf-8")
+    constructed = []
+
+    def factory():
+        constructed.append("constructed")
+        return FakeProvider()
+
+    with pytest.raises(qwen_thinking_probe.ImmutableReservationError):
+        qwen_thinking_probe.run_paired_smoke(
+            qwen_thinking_probe.select_paired_panel(_payloads()),
+            thinking_recipe=recipes[THINKING_PROFILES[0]],
+            nonthinking_recipe=recipes["nonthinking-v2"],
+            provider_factories={"thinking": factory, "nonthinking": factory},
+            selection_path=selection,
+            experiment_prefix="paired-preexisting",
+            output_root=base,
+            recipe_paths={
+                "thinking": RECIPE_DIR / RECIPE_FILES[THINKING_PROFILES[0]],
+                "nonthinking": RECIPE_DIR / RECIPE_FILES["nonthinking-v2"],
+            },
+            tokenizer_counts={"thinking": lambda prompt: 1, "nonthinking": lambda prompt: 1},
+        )
+    assert constructed == []
+    assert (base / "paired-preexisting-comparison.md").read_text(encoding="utf-8") == "preserve"
+
+
+def test_tripwire_reservation_race_has_one_factory_and_preserves_winner_markdown(tmp_path):
+    recipes = _recipes()
+    barrier = threading.Barrier(2)
+    constructed = []
+    providers = []
+    results = []
+    errors = []
+
+    def factory():
+        constructed.append("constructed")
+        provider = FakeProvider()
+        providers.append(provider)
+        return provider
+
+    def run_once():
+        barrier.wait()
+        return qwen_thinking_probe.run_tripwire(
+            _payloads(),
+            recipe=recipes[THINKING_PROFILES[0]],
+            provider_factory=factory,
+            tokenizer=lambda prompt: 1,
+            experiment_id="tripwire-markdown-race",
+            output_root=tmp_path / "race",
+        )
+
+    threads = [threading.Thread(target=lambda: _capture(run_once, results, errors)) for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert len(results) == 1
+    assert len(errors) == 1
+    assert len(constructed) == 1
+    markdown = Path(results[0]["comparison_markdown"])
+    assert markdown.is_file()
+    assert markdown.read_bytes() == markdown.read_bytes()
+    assert len(providers[0].calls) == 1
+
+
+def test_paired_selection_is_mandatory_before_provider_factory(tmp_path):
+    recipes = _recipes()
+    constructed = []
+
+    def factory():
+        constructed.append("constructed")
+        return FakeProvider()
+
+    with pytest.raises((TypeError, qwen_thinking_probe.ImmutableSelectionError)):
+        qwen_thinking_probe.run_paired_smoke(
+            qwen_thinking_probe.select_paired_panel(_payloads()),
+            thinking_recipe=recipes[THINKING_PROFILES[0]],
+            nonthinking_recipe=recipes["nonthinking-v2"],
+            provider_factories={"thinking": factory, "nonthinking": factory},
+            experiment_prefix="missing-selection",
+            output_root=tmp_path / "paired",
+        )
+    assert constructed == []
+
+
+@pytest.mark.parametrize("tamper", ["wrong_thinking", "wrong_control", "copied_path", "altered_bytes"])
+def test_paired_selection_rejects_recipe_tamper_before_reservation_or_factory(tmp_path, tamper):
+    recipes, diagnostic = _callback_diagnostic(tmp_path, prefix=f"recipe-selection-{tamper}")
+    selection = tmp_path / "selection.json"
+    qwen_thinking_probe.freeze_selection(
+        diagnostic["comparison_json"],
+        THINKING_PROFILES[0],
+        recipe_path=RECIPE_DIR / RECIPE_FILES[THINKING_PROFILES[0]],
+        output_path=selection,
+    )
+    thinking_recipe = recipes[THINKING_PROFILES[0]]
+    nonthinking_recipe = recipes["nonthinking-v2"]
+    thinking_path = RECIPE_DIR / RECIPE_FILES[THINKING_PROFILES[0]]
+    nonthinking_path = RECIPE_DIR / RECIPE_FILES["nonthinking-v2"]
+    if tamper == "wrong_thinking":
+        thinking_recipe = recipes["nonthinking-v2"]
+    elif tamper == "wrong_control":
+        nonthinking_recipe = recipes[THINKING_PROFILES[0]]
+    elif tamper == "copied_path":
+        thinking_path = tmp_path / "copied-thinking.json"
+        thinking_path.write_bytes((RECIPE_DIR / RECIPE_FILES[THINKING_PROFILES[0]]).read_bytes())
+    else:
+        thinking_recipe = replace(
+            thinking_recipe,
+            sampling={**dict(thinking_recipe.sampling), "temperature": 0.123},
+        )
+    constructed = []
+
+    def factory():
+        constructed.append("constructed")
+        return FakeProvider()
+
+    with pytest.raises(qwen_thinking_probe.ImmutableSelectionError):
+        qwen_thinking_probe.run_paired_smoke(
+            qwen_thinking_probe.select_paired_panel(_payloads()),
+            thinking_recipe=thinking_recipe,
+            nonthinking_recipe=nonthinking_recipe,
+            provider_factories={"thinking": factory, "nonthinking": factory},
+            selection_path=selection,
+            experiment_prefix=f"recipe-tamper-{tamper}",
+            output_root=tmp_path / "paired-output",
+            recipe_paths={"thinking": thinking_path, "nonthinking": nonthinking_path},
+        )
+    assert constructed == []
+    assert not (tmp_path / "paired-output" / ".task7-reservations").exists()
+
+
+@pytest.mark.parametrize("family", ["spec", "semantic", "alternate"])
+def test_empty_alternate_approach_is_accepted_by_strict_and_canonical_validators(family):
+    if family != "alternate":
+        pytest.skip("alternate-only contract")
+    text = json.dumps({"full_file": "value = 2\n", "approach": "", "confidence": "high"})
+    valid, reason, parsed = qwen_thinking_probe._strict_json_result(text, "alternate")
+    assert valid is True
+    assert reason is None
+    assert parsed["approach"] == ""
+    assert validate_response.validate(text, "alternate").ok is True
+
+
+def test_multi_attempt_telemetry_cost_is_summed_and_rejected_text_is_not_rendered(tmp_path):
+    provider = FullCallbackProvider(contaminated=True, multi_attempt=True)
+    result = qwen_thinking_probe.run_tripwire(
+        _payloads(),
+        recipe=_recipes()[THINKING_PROFILES[0]],
+        provider=provider,
+        tokenizer=lambda prompt: 1,
+        experiment_id="telemetry-rejection",
+        output_root=tmp_path / "output",
+    )
+    row = result["call"]
+    assert result["eligible"] is False
+    assert [attempt["elapsed_ms"] for attempt in row["attempts"]] == [10.0, 20.0]
+    assert row["elapsed_ms"] == 30.0
+    assert row["warm_cost_usd"] == pytest.approx(30.0 / 3_600_000.0 * 2.29)
+    assert [attempt["warm_cost_usd"] for attempt in row["attempts"]] == [
+        pytest.approx(10.0 / 3_600_000.0 * 2.29),
+        pytest.approx(20.0 / 3_600_000.0 * 2.29),
+    ]
+    assert row["attempts"][0]["queue_ms"] == 5.5
+    assert row["attempts"][1]["mean_itl_ms"] == 4.5
+    markdown = Path(result["comparison_markdown"]).read_text(encoding="utf-8")
+    assert "reasoning before" not in markdown
+    assert "after prose" not in markdown
+    assert "REJECTED" in markdown
+    assert row["final_output_sha256"] in markdown
+    assert row["raw_path"] in markdown

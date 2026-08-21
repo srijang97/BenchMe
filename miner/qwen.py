@@ -854,7 +854,11 @@ class QwenClient:
         def record_attempt(attempt: dict[str, Any]) -> None:
             attempts.append(attempt)
             if attempt_callback is not None:
-                attempt_callback(dict(attempt))
+                try:
+                    attempt_callback(dict(attempt))
+                except Exception as error:
+                    setattr(error, "_qwen_attempt_callback_failure", True)
+                    raise
 
         for attempt_number in range(1, max_attempts + 1):
             http_request_id = self.http_request_id_factory()
@@ -1055,6 +1059,8 @@ class QwenClient:
                     )
                 self.sleeper(RETRY_DELAYS_SECONDS[attempt_number - 1])
             except Exception as error:
+                if getattr(error, "_qwen_attempt_callback_failure", False):
+                    raise
                 retryable, transport_reason = _is_retryable_transport_error(error)
                 attempt.update(
                     {

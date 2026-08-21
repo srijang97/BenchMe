@@ -112,42 +112,11 @@ class _ProbeStore:
         return target.as_posix()
 
     def persist_provider_attempt(self, call: "ProbeCall", attempt: Mapping[str, Any]) -> dict[str, Any]:
-        row = dict(attempt)
-        raw = row.get("raw_response_text", "")
-        if not isinstance(raw, str):
-            raw = str(raw)
-        raw_path = self.store_raw(raw)
-        row.update(
-            {
-                "schema_version": row.get("schema_version", 1),
-                "experiment_id": self.experiment_id,
-                "run_id": self.run_id,
-                "request_id": call.request_id,
-                "attempt": row.get("attempt", len(self._persisted.get(call.request_id, ())) + 1),
-                "retry_count": row.get("retry_count", len(self._persisted.get(call.request_id, ()))),
-                "timestamp": row.get("timestamp") or _utc_value(),
-                "prompt_sha256": call.prompt_sha256,
-                "schema_sha256": call.schema_sha256,
-                "recipe_hash": call.recipe.recipe_hash,
-                "requested_jobs": 1,
-                "arm": call.arm,
-                "profile_id": call.profile_id,
-                "family": call.family,
-                "slot": call.slot,
-                "repetition": call.repetition,
-                "capsule_sha": call.capsule_sha,
-                "sample_index": call.panel_item.sample_index,
-                "source": call.panel_item.source,
-                "provenance": call.panel_item.provenance,
-                "seed": call.seed,
-                "raw_response_text": raw,
-                "raw_response_sha256": hashlib.sha256(raw.encode("utf-8")).hexdigest(),
-                "raw_path": raw_path,
-                "final_output_path": None,
-                "final_output_sha256": None,
-                "downstream_manifest_path": None,
-                "downstream_manifest_key": None,
-            }
+        row = _canonical_attempt_row(
+            self,
+            call,
+            attempt,
+            ordinal=len(self._persisted.get(call.request_id, ())) + 1,
         )
         self.append_attempts([row])
         self._persisted.setdefault(call.request_id, []).append(row)
@@ -169,7 +138,7 @@ def _reserve_outputs(
     provider or make a call.
     """
 
-    base = Path(output_root) if output_root is not None else experiment.DEFAULT_OUTPUT_ROOT
+    base = (Path(output_root) if output_root is not None else experiment.DEFAULT_OUTPUT_ROOT).resolve()
     base.mkdir(parents=True, exist_ok=True)
     reservation_dir = base / ".task7-reservations"
     if reservation_dir.exists() and reservation_dir.is_symlink():
@@ -177,9 +146,14 @@ def _reserve_outputs(
     reservation_dir.mkdir(exist_ok=True)
     experiment_ids = tuple(experiment.validate_experiment_id(value) for value in experiment_ids)
     roots = tuple(experiment.experiment_root(value, output_root=base) for value in experiment_ids)
-    artifacts = tuple(Path(value) for value in artifact_paths)
+    artifacts = tuple(
+        (Path(value) if Path(value).is_absolute() else base / Path(value)).resolve()
+        for value in artifact_paths
+    )
     for artifact in artifacts:
-        if artifact.is_absolute() and artifact.parent != base and not str(artifact).startswith(str(base) + str(Path("\\"))):
+        try:
+            artifact.relative_to(base)
+        except ValueError:
             raise ImmutableReservationError("Task 7 artifacts must remain under output_root")
     marker = reservation_dir / f"{probe}-{experiment.validate_experiment_id(identity)}.json"
     marker_bytes = _canonical_bytes(
@@ -197,17 +171,21 @@ def _reserve_outputs(
             handle.flush()
     except FileExistsError as exc:
         raise ImmutableReservationError(f"Task 7 reservation already exists: {marker}") from exc
-    for root in roots:
-        if root.exists():
-            raise ImmutableReservationError(f"Task 7 experiment root already exists: {root}")
-    for artifact in artifacts:
-        if artifact.exists():
-            raise ImmutableReservationError(f"Task 7 artifact already exists: {artifact}")
     try:
         for root in roots:
             root.mkdir(parents=False, exist_ok=False)
     except FileExistsError as exc:
         raise ImmutableReservationError("Task 7 experiment-root reservation raced") from exc
+    for artifact in artifacts:
+        if artifact.exists():
+            raise ImmutableReservationError(f"Task 7 artifact already exists: {artifact}")
+        claim = artifact.with_name(f".{artifact.name}.task7-claim")
+        try:
+            with open(claim, "x", encoding="utf-8", newline="\n") as handle:
+                handle.write(marker.as_posix() + "\n")
+                handle.flush()
+        except FileExistsError as exc:
+            raise ImmutableReservationError(f"Task 7 artifact reservation raced: {artifact}") from exc
     return ProbeReservation(marker, base, experiment_ids, artifacts)
 
 
@@ -285,6 +263,128 @@ def _canonical_bytes(value: Any) -> bytes:
     return (
         json.dumps(value, ensure_ascii=False, allow_nan=False, sort_keys=True, separators=(",", ":")) + "\n"
     ).encode("utf-8")
+
+
+_ATTEMPT_FIELDS = (
+    "http_status",
+    "finish_reason",
+    "channel_classification",
+    "final_content_empty",
+    "validation_ok",
+    "validation_reason",
+    "outcome",
+    "failure",
+    "inference_reason",
+    "server_request_id",
+    "http_request_id",
+    "reasoning_text",
+    "reasoning_content",
+    "reasoning_content_compatibility",
+    "queue_ms",
+    "server_ttft_ms",
+    "client_ttft_ms",
+    "decode_ms",
+    "mean_itl_ms",
+    "tokens_per_second",
+    "server_batch_size",
+    "elapsed_ms",
+    "prompt_tokens",
+    "reasoning_tokens",
+    "completion_tokens",
+    "total_tokens",
+    "content_tokens",
+    "unassigned_tokens",
+    "token_accounting_status",
+    "reasoning_chars",
+    "reasoning_bytes",
+    "content_chars",
+    "content_bytes",
+    "reasoning_token_ids",
+    "content_token_ids",
+    "unassigned_token_ids",
+)
+
+
+def _attempt_digest(row: Mapping[str, Any]) -> str:
+    payload = dict(row)
+    payload.pop("attempt_digest_sha256", None)
+    return hashlib.sha256(_canonical_bytes(payload)).hexdigest()
+
+
+def _canonical_attempt_row(
+    store: Any,
+    call: "ProbeCall",
+    attempt: Mapping[str, Any],
+    *,
+    ordinal: int,
+    result: Any = None,
+) -> dict[str, Any]:
+    """Create the one authenticated attempt shape used by ledger and result."""
+
+    row = dict(attempt)
+    raw = row.get("raw_response_text", _result_text(result) if result is not None else "")
+    if not isinstance(raw, str):
+        raw = str(raw)
+    raw_path = row.get("raw_path") or store.store_raw(raw)
+    for name in _ATTEMPT_FIELDS:
+        if name not in row:
+            if name == "final_content_empty":
+                row[name] = not bool(raw)
+            elif name == "content_chars":
+                row[name] = len(raw)
+            elif name == "content_bytes":
+                row[name] = len(raw.encode("utf-8"))
+            elif name == "token_accounting_status" and result is not None:
+                row[name] = _telemetry_value(result, "accounting_status") or _telemetry_value(result, name)
+            elif result is not None:
+                row[name] = _telemetry_value(result, name)
+            else:
+                row[name] = None
+    row.update(
+        {
+            "schema_version": row.get("schema_version", 1),
+            "experiment_id": store.experiment_id,
+            "run_id": store.run_id,
+            "request_id": call.request_id,
+            "attempt": row.get("attempt", ordinal),
+            "retry_count": row.get("retry_count", ordinal - 1),
+            "timestamp": row.get("timestamp") or _utc_value(),
+            "prompt_sha256": call.prompt_sha256,
+            "schema_sha256": call.schema_sha256,
+            "recipe_hash": call.recipe.recipe_hash,
+            "recipe_profile": call.profile_id,
+            "profile_id": call.profile_id,
+            "requested_jobs": 1,
+            "arm": call.arm,
+            "family": call.family,
+            "slot": call.slot,
+            "repetition": call.repetition,
+            "capsule_sha": call.capsule_sha,
+            "sample_index": call.panel_item.sample_index,
+            "source": call.panel_item.source,
+            "provenance": call.panel_item.provenance,
+            "seed": call.seed,
+            "raw_response_text": raw,
+            "raw_response_sha256": hashlib.sha256(raw.encode("utf-8")).hexdigest(),
+            "raw_path": raw_path,
+            "final_output_path": row.get("final_output_path"),
+            "final_output_sha256": row.get("final_output_sha256"),
+            "downstream_manifest_path": row.get("downstream_manifest_path"),
+            "downstream_manifest_key": row.get("downstream_manifest_key"),
+        }
+    )
+    elapsed_value = row.get("elapsed_ms")
+    row["warm_cost_usd"] = (
+        row.get("warm_cost_usd")
+        if "warm_cost_usd" in row
+        else None
+        if not isinstance(elapsed_value, (int, float))
+        else float(elapsed_value) / 3_600_000.0 * INSTANCE_PRICE_USD_PER_HOUR
+    )
+    if row.get("outcome") is None:
+        row["outcome"] = "completed" if row.get("validation_ok") is not False else "invalid"
+    row["attempt_digest_sha256"] = _attempt_digest(row)
+    return row
 
 
 def _write_exclusive(path: Path, data: bytes) -> Path:
@@ -473,7 +573,7 @@ def _strict_json_result(text: str, family: str) -> tuple[bool, str | None, Any]:
                 return False, f"schema_invalid:{key} must be boolean", None
         elif not isinstance(value, str):
             return False, f"schema_invalid:{key} must be string", None
-        elif not value.strip() and not (family == "semantic" and key == "approach"):
+        elif not value.strip() and not (family == "alternate" and key == "approach"):
             return False, f"schema_invalid:{key} must be non-empty", None
     if family in {"semantic", "alternate"} and data["confidence"] not in {"high", "medium", "low"}:
         return False, "schema_invalid:confidence enum", None
@@ -550,86 +650,41 @@ def _persist_result(
     already_persisted: Sequence[Mapping[str, Any]] = (),
 ) -> dict[str, Any]:
     text = _result_text(result)
-    raw = _value(result, "raw_response_text", text)
-    if not isinstance(raw, str):
-        raw = str(raw)
     final_sha = hashlib.sha256(text.encode("utf-8")).hexdigest()
     final_path = _final_path(store, text) if text else None
-    elapsed_ms = _numeric(result, "elapsed_ms")
-    warm_cost = None if elapsed_ms is None else float(elapsed_ms) / 3_600_000.0 * INSTANCE_PRICE_USD_PER_HOUR
     attempt_rows = tuple(already_persisted) or (_value(result, "attempts") or ())
     if isinstance(attempt_rows, Mapping):
         attempt_rows = (attempt_rows,)
-    attempt_rows = tuple(row for row in attempt_rows if isinstance(row, Mapping)) or ({},)
+    attempt_rows = tuple(row for row in attempt_rows if isinstance(row, Mapping))
+    if not attempt_rows:
+        attempt_rows = ({},)
     persisted_paths: list[str] = []
     normalized_attempts: list[dict[str, Any]] = []
     for index, attempt in enumerate(attempt_rows, 1):
-        attempt_raw = attempt.get("raw_response_text", raw)
-        if not isinstance(attempt_raw, str):
-            attempt_raw = str(attempt_raw)
-        attempt_raw_path = attempt.get("raw_path") or store.store_raw(attempt_raw)
-        attempt_elapsed_ms = attempt.get("elapsed_ms", elapsed_ms)
-        attempt_channel = attempt.get("channel_classification", channel)
-        attempt_structural = attempt.get("validation_ok", gate_ok)
-        row = {
-            "schema_version": 1,
-            "experiment_id": store.experiment_id,
-            "run_id": store.run_id,
-            "request_id": call.request_id,
-            "attempt": index,
-            "timestamp": attempt.get("timestamp") or _utc_value(clock),
-            "prompt_sha256": call.prompt_sha256,
-            "schema_sha256": call.schema_sha256,
-            "recipe_hash": call.recipe.recipe_hash,
-            "recipe_profile": call.profile_id,
-            "retry_count": attempt.get("retry_count", index - 1),
-            "requested_jobs": 1,
-            "arm": call.arm,
-            "family": call.family,
-            "slot": call.slot,
-            "repetition": call.repetition,
-            "capsule_sha": call.capsule_sha,
-            "sample_index": call.panel_item.sample_index,
-            "source": call.panel_item.source,
-            "provenance": call.panel_item.provenance,
-            "seed": call.seed,
-            "http_status": attempt.get("http_status", _latest_value(result, "http_status")),
-            "finish_reason": attempt.get("finish_reason", _latest_value(result, "finish_reason")),
-            "channel_classification": attempt_channel,
-            "final_content_empty": attempt.get("final_content_empty", not bool(text)),
-            "validation_ok": attempt_structural,
-            "validation_reason": attempt.get("validation_reason", ";".join(failure_reasons) if failure_reasons else None),
-            "outcome": attempt.get("outcome") or ("completed" if gate_ok else (_value(result, "outcome") or "invalid")),
-            "failure": attempt.get("failure", _value(result, "failure")),
-            "inference_reason": attempt.get("inference_reason", _value(result, "reason") or _value(result, "inference_reason")),
-            "server_request_id": attempt.get("server_request_id"),
-            "http_request_id": attempt.get("http_request_id"),
-            "raw_response_text": attempt_raw,
-            "raw_response_sha256": hashlib.sha256(attempt_raw.encode("utf-8")).hexdigest(),
-            "raw_path": attempt_raw_path,
-            "final_output_path": final_path,
-            "final_output_sha256": final_sha if text else None,
-            "prompt_tokens": attempt.get("prompt_tokens", _numeric(result, "prompt_tokens")),
-            "reasoning_tokens": attempt.get("reasoning_tokens", _numeric(result, "reasoning_tokens")),
-            "completion_tokens": attempt.get("completion_tokens", _numeric(result, "completion_tokens")),
-            "total_tokens": attempt.get("total_tokens", _numeric(result, "total_tokens")),
-            "content_tokens": attempt.get("content_tokens", _numeric(result, "content_tokens")),
-            "unassigned_tokens": attempt.get("unassigned_tokens", _numeric(result, "unassigned_tokens")),
-            "token_accounting_status": attempt.get("token_accounting_status", _telemetry_value(result, "accounting_status") or _telemetry_value(result, "token_accounting_status")),
-            "reasoning_chars": attempt.get("reasoning_chars", _telemetry_value(result, "reasoning_chars")),
-            "reasoning_bytes": attempt.get("reasoning_bytes", _telemetry_value(result, "reasoning_bytes")),
-            "content_chars": attempt.get("content_chars", len(text) if text else 0),
-            "content_bytes": attempt.get("content_bytes", len(text.encode("utf-8")) if text else 0),
-            "client_ttft_ms": attempt.get("client_ttft_ms", _numeric(result, "client_ttft_ms")),
-            "server_ttft_ms": attempt.get("server_ttft_ms", _numeric(result, "server_ttft_ms")),
-            "decode_ms": attempt.get("decode_ms", _numeric(result, "decode_ms")),
-            "elapsed_ms": attempt_elapsed_ms,
-            "warm_cost_usd": None if attempt_elapsed_ms is None else float(attempt_elapsed_ms) / 3_600_000.0 * INSTANCE_PRICE_USD_PER_HOUR,
-        }
-        if not already_persisted:
+        if already_persisted:
+            row = dict(attempt)
+        else:
+            row = _canonical_attempt_row(
+                store,
+                call,
+                attempt,
+                ordinal=index,
+                result=result,
+            )
             store.append_attempts([row])
         normalized_attempts.append(row)
-        persisted_paths.append(attempt_raw_path)
+        persisted_paths.append(str(row["raw_path"]))
+    final_attempt = normalized_attempts[-1]
+    elapsed_values = [attempt.get("elapsed_ms") for attempt in normalized_attempts]
+    elapsed_ms = sum(elapsed_values) if all(isinstance(value, (int, float)) for value in elapsed_values) else None
+    if not normalized_attempts:
+        elapsed_ms = _numeric(result, "elapsed_ms")
+    warm_cost = None if elapsed_ms is None else float(elapsed_ms) / 3_600_000.0 * INSTANCE_PRICE_USD_PER_HOUR
+    attempts_digest = hashlib.sha256(_canonical_bytes(normalized_attempts)).hexdigest()
+
+    def final_value(name: str, default: Any = None) -> Any:
+        return final_attempt[name] if name in final_attempt else _telemetry_value(result, name) if name in _ATTEMPT_FIELDS else _value(result, name, default)
+
     return {
         "arm": call.arm,
         "profile_id": call.profile_id,
@@ -646,15 +701,15 @@ def _persist_result(
         "seed": call.seed,
         "request_id": call.request_id,
         "requested_jobs": 1,
-        "http_status": _latest_value(result, "http_status"),
-        "finish_reason": _latest_value(result, "finish_reason"),
-        "outcome": normalized_attempts[-1].get("outcome"),
-        "failure": normalized_attempts[-1].get("failure"),
-        "inference_reason": normalized_attempts[-1].get("inference_reason"),
-        "schema_status": normalized_attempts[-1].get("validation_ok"),
-        "server_request_id": normalized_attempts[-1].get("server_request_id"),
-        "http_request_id": normalized_attempts[-1].get("http_request_id"),
-        "queue_ms": normalized_attempts[-1].get("queue_ms"),
+        "http_status": final_value("http_status"),
+        "finish_reason": final_value("finish_reason"),
+        "outcome": final_attempt.get("outcome"),
+        "failure": final_attempt.get("failure"),
+        "inference_reason": final_attempt.get("inference_reason"),
+        "schema_status": final_attempt.get("validation_ok"),
+        "server_request_id": final_attempt.get("server_request_id"),
+        "http_request_id": final_attempt.get("http_request_id"),
+        "queue_ms": final_attempt.get("queue_ms"),
         "channel_classification": channel,
         "structural_pass": gate_ok,
         "failure_reasons": list(failure_reasons),
@@ -665,22 +720,25 @@ def _persist_result(
         "calls_path": store.calls_path.as_posix(),
         "attempt_count": len(normalized_attempts),
         "attempts": normalized_attempts,
-        "prompt_tokens": _numeric(result, "prompt_tokens"),
-        "reasoning_tokens": _numeric(result, "reasoning_tokens"),
-        "completion_tokens": _numeric(result, "completion_tokens"),
-        "total_tokens": _numeric(result, "total_tokens"),
-        "content_tokens": _numeric(result, "content_tokens"),
-        "unassigned_tokens": _numeric(result, "unassigned_tokens"),
-        "token_accounting_status": _telemetry_value(result, "accounting_status") or _telemetry_value(result, "token_accounting_status"),
-        "reasoning_chars": _telemetry_value(result, "reasoning_chars"),
-        "reasoning_bytes": _telemetry_value(result, "reasoning_bytes"),
-        "content_chars": _telemetry_value(result, "content_chars"),
-        "content_bytes": _telemetry_value(result, "content_bytes"),
-        "client_ttft_ms": _numeric(result, "client_ttft_ms"),
-        "server_ttft_ms": _numeric(result, "server_ttft_ms"),
-        "decode_ms": _numeric(result, "decode_ms"),
+        "attempts_digest_sha256": attempts_digest,
+        "prompt_tokens": final_value("prompt_tokens"),
+        "reasoning_tokens": final_value("reasoning_tokens"),
+        "completion_tokens": final_value("completion_tokens"),
+        "total_tokens": final_value("total_tokens"),
+        "content_tokens": final_value("content_tokens"),
+        "unassigned_tokens": final_value("unassigned_tokens"),
+        "token_accounting_status": final_value("token_accounting_status"),
+        "reasoning_chars": final_value("reasoning_chars"),
+        "reasoning_bytes": final_value("reasoning_bytes"),
+        "content_chars": final_value("content_chars"),
+        "content_bytes": final_value("content_bytes"),
+        "client_ttft_ms": final_value("client_ttft_ms"),
+        "server_ttft_ms": final_value("server_ttft_ms"),
+        "decode_ms": final_value("decode_ms"),
+        "mean_itl_ms": final_value("mean_itl_ms"),
+        "tokens_per_second": final_value("tokens_per_second"),
         "elapsed_ms": elapsed_ms,
-        "retry_count": normalized_attempts[-1].get("retry_count", len(normalized_attempts) - 1),
+        "retry_count": final_attempt.get("retry_count", len(normalized_attempts) - 1),
         "warm_cost_usd": warm_cost,
         "final_output_text": text,
     }
@@ -864,15 +922,19 @@ def prepare_quality_contexts(capsules: Any, validated_records: Any, frozen_sourc
 
 
 def _markdown_record(row: Mapping[str, Any]) -> list[str]:
-    answer = row.get("final_output_text", "")
+    if row.get("structural_pass"):
+        answer = row.get("final_output_text", "")
+        final_display = f"final=`{answer}`"
+    else:
+        final_display = "final=`[REJECTED: structural gate; see raw artifact]`"
     quality = row.get("quality", {})
     lines = [
-        f"- `{row['family']}/{row['slot']}`: structural=`{row['structural_pass']}`, outcome=`{row['outcome']}`, failure=`{row['failure']}`, inference_reason=`{row['inference_reason']}`, HTTP=`{row['http_status']}`, schema=`{row['schema_status']}`, channel=`{row['channel_classification']}`, finish=`{row['finish_reason']}`, request=`{row['http_request_id']}`, server=`{row['server_request_id']}`, final_output_sha256=`{row['final_output_sha256']}`, final_output_path=`{row['final_output_path']}`, final=`{answer}`",
-        f"  - quality_flags=`{quality.get('flags', [])}`, substantive=`{quality.get('substantive')}`, tokens total=`{row['total_tokens']}`, reasoning=`{row['reasoning_tokens']}`, content=`{row['content_tokens']}`, unassigned=`{row['unassigned_tokens']}`, accounting=`{row['token_accounting_status']}`, queue=`{row['queue_ms']}`, TTFT=`{row['client_ttft_ms']}`, latency=`{row['elapsed_ms']}`, retry_count=`{row['retry_count']}`, attempts=`{row['attempt_count']}`, warm_cost=`{row['warm_cost_usd']}`",
+        f"- `{row['family']}/{row['slot']}`: structural=`{row['structural_pass']}`, outcome=`{row['outcome']}`, failure=`{row['failure']}`, inference_reason=`{row['inference_reason']}`, HTTP=`{row['http_status']}`, schema=`{row['schema_status']}`, channel=`{row['channel_classification']}`, finish=`{row['finish_reason']}`, request=`{row['http_request_id']}`, server=`{row['server_request_id']}`, final_output_sha256=`{row['final_output_sha256']}`, final_output_path=`{row['final_output_path']}`, raw_path=`{row['raw_path']}`, {final_display}",
+        f"  - quality_flags=`{quality.get('flags', [])}`, substantive=`{quality.get('substantive')}`, tokens total=`{row['total_tokens']}`, reasoning=`{row['reasoning_tokens']}`, content=`{row['content_tokens']}`, unassigned=`{row['unassigned_tokens']}`, accounting=`{row['token_accounting_status']}`, queue=`{row['queue_ms']}`, client_TTFT=`{row['client_ttft_ms']}`, server_TTFT=`{row['server_ttft_ms']}`, decode=`{row['decode_ms']}`, mean_ITL=`{row['mean_itl_ms']}`, throughput=`{row['tokens_per_second']}`, latency=`{row['elapsed_ms']}`, retry_count=`{row['retry_count']}`, attempts=`{row['attempt_count']}`, warm_cost=`{row['warm_cost_usd']}`",
     ]
     for attempt in row.get("attempts", ()):
         lines.append(
-            f"  - attempt=`{attempt.get('attempt')}` retry=`{attempt.get('retry_count')}` outcome=`{attempt.get('outcome')}` failure=`{attempt.get('failure')}` inference_reason=`{attempt.get('inference_reason')}` HTTP=`{attempt.get('http_status')}` finish=`{attempt.get('finish_reason')}` schema=`{attempt.get('validation_ok')}` channel=`{attempt.get('channel_classification')}` queue=`{attempt.get('queue_ms')}` request=`{attempt.get('http_request_id')}` server=`{attempt.get('server_request_id')}` total_tokens=`{attempt.get('total_tokens')}` reasoning_tokens=`{attempt.get('reasoning_tokens')}` content_tokens=`{attempt.get('content_tokens')}` unassigned_tokens=`{attempt.get('unassigned_tokens')}` accounting=`{attempt.get('token_accounting_status')}` raw_sha256=`{attempt.get('raw_response_sha256')}` raw_path=`{attempt.get('raw_path')}`"
+            f"  - attempt=`{attempt.get('attempt')}` retry=`{attempt.get('retry_count')}` outcome=`{attempt.get('outcome')}` failure=`{attempt.get('failure')}` inference_reason=`{attempt.get('inference_reason')}` HTTP=`{attempt.get('http_status')}` finish=`{attempt.get('finish_reason')}` schema=`{attempt.get('validation_ok')}` channel=`{attempt.get('channel_classification')}` queue=`{attempt.get('queue_ms')}` client_TTFT=`{attempt.get('client_ttft_ms')}` server_TTFT=`{attempt.get('server_ttft_ms')}` decode=`{attempt.get('decode_ms')}` mean_ITL=`{attempt.get('mean_itl_ms')}` throughput=`{attempt.get('tokens_per_second')}` latency=`{attempt.get('elapsed_ms')}` cost=`{attempt.get('warm_cost_usd')}` request=`{attempt.get('http_request_id')}` server=`{attempt.get('server_request_id')}` total_tokens=`{attempt.get('total_tokens')}` reasoning_tokens=`{attempt.get('reasoning_tokens')}` content_tokens=`{attempt.get('content_tokens')}` unassigned_tokens=`{attempt.get('unassigned_tokens')}` accounting=`{attempt.get('token_accounting_status')}` raw_sha256=`{attempt.get('raw_response_sha256')}` raw_path=`{attempt.get('raw_path')}`"
         )
     return lines
 
@@ -1009,36 +1071,61 @@ def _validate_panel_for_diagnostic(diagnostic: Mapping[str, Any]) -> tuple[Path,
     return panel_path, tuple(row for row in records if isinstance(row, Mapping))
 
 
-def _validate_attempt_evidence(row: Mapping[str, Any], expected_experiment_id: str) -> tuple[Mapping[str, Any], ...]:
-    attempts = row.get("attempts")
-    if not isinstance(attempts, list) or not attempts:
-        raise ImmutableSelectionError("diagnostic call is missing attempt evidence")
-    calls_path = Path(row.get("calls_path", ""))
+def _validate_attempt_evidence(
+    row: Mapping[str, Any],
+    expected_experiment_id: str,
+    *,
+    expected_rows: Sequence[Mapping[str, Any]] | None = None,
+) -> tuple[Mapping[str, Any], ...]:
+    """Authenticate the complete calls ledger, never a filtered projection."""
+
+    rows = tuple(expected_rows or (row,))
+    request_ids = [item.get("request_id") for item in rows]
+    if any(not isinstance(request_id, str) or not request_id for request_id in request_ids):
+        raise ImmutableSelectionError("diagnostic call request identity is missing")
+    if len(set(request_ids)) != len(request_ids):
+        raise ImmutableSelectionError("diagnostic call request identity is duplicated")
+    calls_paths = {Path(item.get("calls_path", "")) for item in rows}
+    if len(calls_paths) != 1:
+        raise ImmutableSelectionError("diagnostic call ledger path is inconsistent")
+    calls_path = next(iter(calls_paths))
     if not calls_path.is_file():
         raise ImmutableSelectionError(f"diagnostic calls artifact is missing: {calls_path}")
     try:
-        persisted = tuple(json.loads(line) for line in calls_path.read_text(encoding="utf-8").splitlines() if line.strip())
+        persisted = tuple(
+            json.loads(line)
+            for line in calls_path.read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        )
     except (OSError, UnicodeError, ValueError) as exc:
         raise ImmutableSelectionError("diagnostic calls artifact is not strict JSONL") from exc
-    request_id = row.get("request_id")
-    persisted = tuple(item for item in persisted if isinstance(item, Mapping) and item.get("request_id") == request_id)
-    if len(persisted) != len(attempts):
-        raise ImmutableSelectionError("diagnostic attempt count does not match calls artifact")
-    for index, attempt in enumerate(attempts, 1):
-        if not isinstance(attempt, Mapping):
-            raise ImmutableSelectionError("diagnostic attempt evidence must be objects")
-        if dict(attempt) != dict(persisted[index - 1]):
-            raise ImmutableSelectionError("diagnostic attempt evidence differs from calls artifact")
-        if attempt.get("experiment_id") != expected_experiment_id:
-            raise ImmutableSelectionError("diagnostic attempt experiment identity mismatch")
-        if attempt.get("attempt") != index or attempt.get("retry_count") != index - 1:
-            raise ImmutableSelectionError("diagnostic retry provenance is not exact")
-        raw_path = Path(attempt.get("raw_path", ""))
-        if not raw_path.is_file():
-            raise ImmutableSelectionError("diagnostic raw attempt artifact is missing")
-        if hashlib.sha256(raw_path.read_bytes()).hexdigest() != attempt.get("raw_response_sha256"):
-            raise ImmutableSelectionError("diagnostic raw attempt hash mismatch")
-    return tuple(attempts)
+    expected: list[Mapping[str, Any]] = []
+    for expected_row in rows:
+        attempts = expected_row.get("attempts")
+        if not isinstance(attempts, list) or not attempts:
+            raise ImmutableSelectionError("diagnostic call is missing attempt evidence")
+        for index, attempt in enumerate(attempts, 1):
+            if not isinstance(attempt, Mapping):
+                raise ImmutableSelectionError("diagnostic attempt evidence must be objects")
+            if attempt.get("experiment_id") != expected_experiment_id:
+                raise ImmutableSelectionError("diagnostic attempt experiment identity mismatch")
+            if attempt.get("request_id") != expected_row.get("request_id"):
+                raise ImmutableSelectionError("diagnostic attempt request identity mismatch")
+            if attempt.get("attempt") != index or attempt.get("retry_count") != index - 1:
+                raise ImmutableSelectionError("diagnostic retry provenance is not exact")
+            if attempt.get("attempt_digest_sha256") != _attempt_digest(attempt):
+                raise ImmutableSelectionError("diagnostic attempt digest mismatch")
+            raw_path = Path(attempt.get("raw_path", ""))
+            if not raw_path.is_file():
+                raise ImmutableSelectionError("diagnostic raw attempt artifact is missing")
+            if hashlib.sha256(raw_path.read_bytes()).hexdigest() != attempt.get("raw_response_sha256"):
+                raise ImmutableSelectionError("diagnostic raw attempt hash mismatch")
+            expected.append(attempt)
+    if any(not isinstance(item, Mapping) for item in persisted):
+        raise ImmutableSelectionError("diagnostic calls ledger contains a non-object row")
+    if list(persisted) != expected:
+        raise ImmutableSelectionError("diagnostic calls ledger differs in complete order or membership")
+    return tuple(row.get("attempts", ()))
 
 
 def _validate_diagnostic_artifact(diagnostic_path: Path) -> Mapping[str, Any]:
@@ -1074,6 +1161,11 @@ def _validate_diagnostic_artifact(diagnostic_path: Path) -> Mapping[str, Any]:
         records = candidate.get("records")
         if not isinstance(records, list) or len(records) != 3:
             raise ImmutableSelectionError("diagnostic candidate records are not exactly three")
+        _validate_attempt_evidence(
+            records[0],
+            f"{diagnostic.get('experiment_prefix')}-{profile}",
+            expected_rows=records,
+        )
         structural_passes = 0
         failure_reasons: set[str] = set()
         for index, (family, panel_row) in enumerate(zip(DIAGNOSTIC_FAMILIES, _validate_panel_for_diagnostic(diagnostic)[1])):
@@ -1088,7 +1180,11 @@ def _validate_diagnostic_artifact(diagnostic_path: Path) -> Mapping[str, Any]:
             schema_hash = inference.canonical_sha256(validate_response.json_schema_for(family))
             if row.get("schema_sha256") != schema_hash or row.get("recipe_hash") != recipe_hash or row.get("requested_jobs") != 1:
                 raise ImmutableSelectionError("diagnostic call schema/recipe/jobs identity mismatch")
-            attempts = _validate_attempt_evidence(row, f"{diagnostic.get('experiment_prefix')}-{profile}")
+            attempts = tuple(row.get("attempts", ()))
+            if row.get("attempt_count") != len(attempts):
+                raise ImmutableSelectionError("diagnostic attempt count projection was forged")
+            if row.get("attempts_digest_sha256") != hashlib.sha256(_canonical_bytes(attempts)).hexdigest():
+                raise ImmutableSelectionError("diagnostic attempt ledger digest was forged")
             final_attempt = attempts[-1]
             recomputed_pass, recomputed_reasons, recomputed_channel = _structural_gate(
                 {**final_attempt, "text": final_attempt.get("raw_response_text", "")}, family
@@ -1197,13 +1293,18 @@ def run_tripwire(
     panel = (item,)
     _context_gate(panel, tokenizer, tokenizer_count)
     base = Path(output_root) if output_root is not None else experiment.DEFAULT_OUTPUT_ROOT
+    tripwire_root = base / experiment_id
+    panel_path = tripwire_root / "tripwire-panel.json"
+    comparison_json_path = tripwire_root / "tripwire-comparison.json"
+    comparison_markdown_path = tripwire_root / "tripwire-comparison.md"
     _reserve_outputs(
         output_root=base,
         probe="tripwire",
         identity=experiment_id,
         experiment_ids=(experiment_id,),
+        artifact_paths=(panel_path, comparison_json_path, comparison_markdown_path),
     )
-    panel_path = persist_probe_panel(base / experiment_id / "tripwire-panel.json", panel)
+    panel_path = persist_probe_panel(panel_path, panel)
     if provider_factory is not None:
         provider = provider_factory()
     store = _start_store(experiment_id, recipe, output_root=output_root, probe="tripwire", profile_id="tripwire", recipe_path=recipe_path)
@@ -1273,14 +1374,17 @@ def run_diagnostic(
     if contexts is None and quality_inputs is not None:
         contexts = prepare_quality_contexts(*quality_inputs)
     experiment_ids = tuple(f"{experiment_prefix}-{profile}" for profile in DIAGNOSTIC_PROFILE_ORDER)
+    panel_path = base / f"{experiment_prefix}-panel.json"
+    comparison_json_path = base / f"{experiment_prefix}-comparison.json"
+    comparison_markdown_path = base / f"{experiment_prefix}-comparison.md"
     _reserve_outputs(
         output_root=base,
         probe="diagnostic",
         identity=experiment_prefix,
         experiment_ids=experiment_ids,
-        artifact_paths=(base / f"{experiment_prefix}-panel.json", base / f"{experiment_prefix}-comparison.json"),
+        artifact_paths=(panel_path, comparison_json_path, comparison_markdown_path),
     )
-    panel_path = persist_probe_panel(base / f"{experiment_prefix}-panel.json", panel)
+    panel_path = persist_probe_panel(panel_path, panel)
     if provider_factories is not None:
         providers = {profile: provider_factories[profile]() for profile in DIAGNOSTIC_PROFILE_ORDER}
     assert providers is not None
@@ -1411,7 +1515,7 @@ def run_paired_smoke(
     experiment_prefix: str,
     output_root: Path | str | None = None,
     recipe_paths: Mapping[str, Path | str] | None = None,
-    selection_path: Path | str | None = None,
+    selection_path: Path | str,
     tokenizer_counts: Mapping[str, Callable[[str], int]] | None = None,
     quality_contexts: Mapping[tuple[str, str], Any] | None = None,
     quality_inputs: tuple[Any, Any, Any] | None = None,
@@ -1423,18 +1527,25 @@ def run_paired_smoke(
         raise ValueError("paired smoke accepts providers or provider_factories, not both")
     if provider_factories is not None and tuple(provider_factories) != PAIRED_ARM_ORDER:
         raise ValueError("paired provider factories must use exact arm order")
-    if selection_path is not None:
-        _validate_paired_selection(
-            selection_path,
-            thinking_recipe=thinking_recipe,
-            nonthinking_recipe=nonthinking_recipe,
-        )
-    if thinking_recipe.recipe_hash != APPROVED_RECIPE_HASHES.get("thinking-xhigh-baseline-v2") and selection_path is None:
-        # Direct callers without a frozen selection may use a different
-        # approved thinking profile; its exact Task-3 identity is checked by
-        # the selection-aware path and by the CLI preflight.
-        if thinking_recipe.recipe_hash not in set(APPROVED_RECIPE_HASHES.values()):
-            raise ImmutableSelectionError("paired thinking recipe is not an approved Task 3 entry")
+    selection, _diagnostic = _validate_paired_selection(
+        selection_path,
+        thinking_recipe=thinking_recipe,
+        nonthinking_recipe=nonthinking_recipe,
+    )
+    if recipe_paths is None or set(recipe_paths) != set(PAIRED_ARM_ORDER):
+        raise ImmutableSelectionError("paired recipe paths must contain exactly both approved arms")
+    approved_recipe_root = Path(__file__).resolve().parent / "recipes"
+    expected_recipe_paths = {
+        "thinking": Path(selection["recipe_path"]).resolve(),
+        "nonthinking": (approved_recipe_root / APPROVED_RECIPE_PATHS["nonthinking-v2"]).resolve(),
+    }
+    arm_recipes = {"thinking": thinking_recipe, "nonthinking": nonthinking_recipe}
+    for arm in PAIRED_ARM_ORDER:
+        actual_path = Path(recipe_paths[arm]).resolve()
+        if actual_path != expected_recipe_paths[arm]:
+            raise ImmutableSelectionError(f"paired {arm} recipe path is not the authenticated Task 3 entry")
+        if inference.load_recipe(actual_path) != arm_recipes[arm]:
+            raise ImmutableSelectionError(f"paired {arm} recipe bytes do not match the authenticated Task 3 entry")
     if tokenizer_counts is not None and set(tokenizer_counts) != set(PAIRED_ARM_ORDER):
         raise qwen_probe.ProbeError("paired tokenizer evidence must contain exactly thinking and nonthinking maps")
     panel = tuple(panel)
@@ -1450,21 +1561,26 @@ def run_paired_smoke(
     if contexts is None and quality_inputs is not None:
         contexts = prepare_quality_contexts(*quality_inputs)
     base = Path(output_root) if output_root is not None else experiment.DEFAULT_OUTPUT_ROOT
+    panel_paths = {
+        arm: base / f"{experiment_prefix}-{arm}" / "paired-panel.json"
+        for arm in PAIRED_ARM_ORDER
+    }
+    comparison_json_path = base / f"{experiment_prefix}-comparison.json"
+    comparison_markdown_path = base / f"{experiment_prefix}-comparison.md"
     _reserve_outputs(
         output_root=base,
         probe="paired",
         identity=experiment_prefix,
         experiment_ids=(f"{experiment_prefix}-thinking", f"{experiment_prefix}-nonthinking"),
-        artifact_paths=(base / f"{experiment_prefix}-comparison.json",),
+        artifact_paths=(*panel_paths.values(), comparison_json_path, comparison_markdown_path),
     )
     panel_paths = {
-        arm: persist_probe_panel(base / f"{experiment_prefix}-{arm}" / "paired-panel.json", panel)
-        for arm in PAIRED_ARM_ORDER
+        arm: persist_probe_panel(path, panel)
+        for arm, path in panel_paths.items()
     }
     if provider_factories is not None:
         thinking_provider = provider_factories["thinking"]()
         nonthinking_provider = provider_factories["nonthinking"]()
-    arm_recipes = {"thinking": thinking_recipe, "nonthinking": nonthinking_recipe}
     arm_providers = {"thinking": thinking_provider, "nonthinking": nonthinking_provider}
     arm_paths = {"thinking": (recipe_paths or {}).get("thinking"), "nonthinking": (recipe_paths or {}).get("nonthinking")}
     stores = {

@@ -1796,6 +1796,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 experiment_prefix=args.experiment_prefix,
                 output_root=args.output_root,
                 recipe_paths={"thinking": args.thinking_recipe, "nonthinking": args.nonthinking_recipe},
+                selection_path=args.selection,
                 tokenizer_counts={"thinking": counters[selection["profile_id"]], "nonthinking": counters["nonthinking-v2"]},
                 quality_inputs=quality_inputs,
             )
