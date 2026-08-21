@@ -10,6 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import hashlib
+import inspect
 import json
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Sequence
@@ -45,10 +46,169 @@ TIE_HIERARCHY = (
     "xhigh over medium when quality evidence ties",
     "baseline over self-check when all earlier evidence ties",
 )
+APPROVED_RECIPE_HASHES = dict(getattr(qwen_probe, "EXPECTED_RECIPE_SET_HASHES", {}))
+APPROVED_RECIPE_PATHS = {
+    "thinking-xhigh-baseline-v2": "qwen3.8-27b-bf16-thinking-xhigh-v2.json",
+    "thinking-xhigh-selfcheck-v2": "qwen3.8-27b-bf16-thinking-xhigh-selfcheck-v2.json",
+    "thinking-medium-baseline-v2": "qwen3.8-27b-bf16-thinking-medium-v2.json",
+    "thinking-medium-selfcheck-v2": "qwen3.8-27b-bf16-thinking-medium-selfcheck-v2.json",
+    "nonthinking-v2": "qwen3.8-27b-bf16-nonthinking-v2.json",
+}
 
 
 class ImmutableSelectionError(ValueError):
     """A frozen selection exists or the requested profile is not eligible."""
+
+
+class ImmutableReservationError(ValueError):
+    """A Task 7 output root or reservation already exists."""
+
+
+@dataclass(frozen=True)
+class ProbeReservation:
+    """Exclusive, retained reservation made before provider construction."""
+
+    marker_path: Path
+    output_root: Path
+    experiment_ids: tuple[str, ...]
+    artifact_paths: tuple[Path, ...]
+
+
+@dataclass
+class _ProbeStore:
+    """Task-7-only append-only store with no production generation folders."""
+
+    experiment_id: str
+    run_id: str
+    experiment_dir: Path
+    run_dir: Path
+    run_json_path: Path
+    calls_path: Path
+    raw_dir: Path
+    _persisted: dict[str, list[dict[str, Any]]]
+
+    @property
+    def experiment_root(self) -> Path:
+        return self.experiment_dir
+
+    def new_request_id(self) -> str:
+        return experiment.new_request_id()
+
+    def append_attempts(self, attempts: Iterable[Mapping[str, object]]) -> int:
+        return experiment.append_attempts(self.calls_path, attempts)
+
+    def store_raw(self, value: str | bytes) -> str:
+        data = value.encode("utf-8") if isinstance(value, str) else value
+        digest = hashlib.sha256(data).hexdigest()
+        self.raw_dir.mkdir(parents=True, exist_ok=True)
+        target = self.raw_dir / f"{digest}.txt"
+        try:
+            with open(target, "xb") as handle:
+                handle.write(data)
+                handle.flush()
+        except FileExistsError:
+            if target.read_bytes() != data:
+                raise ValueError(f"Task 7 raw artifact collision: {target}")
+        return target.as_posix()
+
+    def persist_provider_attempt(self, call: "ProbeCall", attempt: Mapping[str, Any]) -> dict[str, Any]:
+        row = dict(attempt)
+        raw = row.get("raw_response_text", "")
+        if not isinstance(raw, str):
+            raw = str(raw)
+        raw_path = self.store_raw(raw)
+        row.update(
+            {
+                "schema_version": row.get("schema_version", 1),
+                "experiment_id": self.experiment_id,
+                "run_id": self.run_id,
+                "request_id": call.request_id,
+                "attempt": row.get("attempt", len(self._persisted.get(call.request_id, ())) + 1),
+                "retry_count": row.get("retry_count", len(self._persisted.get(call.request_id, ()))),
+                "timestamp": row.get("timestamp") or _utc_value(),
+                "prompt_sha256": call.prompt_sha256,
+                "schema_sha256": call.schema_sha256,
+                "recipe_hash": call.recipe.recipe_hash,
+                "requested_jobs": 1,
+                "arm": call.arm,
+                "profile_id": call.profile_id,
+                "family": call.family,
+                "slot": call.slot,
+                "repetition": call.repetition,
+                "capsule_sha": call.capsule_sha,
+                "sample_index": call.panel_item.sample_index,
+                "source": call.panel_item.source,
+                "provenance": call.panel_item.provenance,
+                "seed": call.seed,
+                "raw_response_text": raw,
+                "raw_response_sha256": hashlib.sha256(raw.encode("utf-8")).hexdigest(),
+                "raw_path": raw_path,
+                "final_output_path": None,
+                "final_output_sha256": None,
+                "downstream_manifest_path": None,
+                "downstream_manifest_key": None,
+            }
+        )
+        self.append_attempts([row])
+        self._persisted.setdefault(call.request_id, []).append(row)
+        return row
+
+
+def _reserve_outputs(
+    *,
+    output_root: Path | str | None,
+    probe: str,
+    identity: str,
+    experiment_ids: Iterable[str],
+    artifact_paths: Iterable[Path | str] = (),
+) -> ProbeReservation:
+    """Atomically retain one reservation and all experiment roots.
+
+    The marker is never removed, including after construction or provider
+    errors. A later invocation therefore fails before it can construct a
+    provider or make a call.
+    """
+
+    base = Path(output_root) if output_root is not None else experiment.DEFAULT_OUTPUT_ROOT
+    base.mkdir(parents=True, exist_ok=True)
+    reservation_dir = base / ".task7-reservations"
+    if reservation_dir.exists() and reservation_dir.is_symlink():
+        raise ImmutableReservationError("Task 7 reservation directory must not be a symlink")
+    reservation_dir.mkdir(exist_ok=True)
+    experiment_ids = tuple(experiment.validate_experiment_id(value) for value in experiment_ids)
+    roots = tuple(experiment.experiment_root(value, output_root=base) for value in experiment_ids)
+    artifacts = tuple(Path(value) for value in artifact_paths)
+    for artifact in artifacts:
+        if artifact.is_absolute() and artifact.parent != base and not str(artifact).startswith(str(base) + str(Path("\\"))):
+            raise ImmutableReservationError("Task 7 artifacts must remain under output_root")
+    marker = reservation_dir / f"{probe}-{experiment.validate_experiment_id(identity)}.json"
+    marker_bytes = _canonical_bytes(
+        {
+            "schema_version": 1,
+            "probe": probe,
+            "identity": identity,
+            "experiment_ids": list(experiment_ids),
+            "artifact_paths": [path.as_posix() for path in artifacts],
+        }
+    )
+    try:
+        with open(marker, "xb") as handle:
+            handle.write(marker_bytes)
+            handle.flush()
+    except FileExistsError as exc:
+        raise ImmutableReservationError(f"Task 7 reservation already exists: {marker}") from exc
+    for root in roots:
+        if root.exists():
+            raise ImmutableReservationError(f"Task 7 experiment root already exists: {root}")
+    for artifact in artifacts:
+        if artifact.exists():
+            raise ImmutableReservationError(f"Task 7 artifact already exists: {artifact}")
+    try:
+        for root in roots:
+            root.mkdir(parents=False, exist_ok=False)
+    except FileExistsError as exc:
+        raise ImmutableReservationError("Task 7 experiment-root reservation raced") from exc
+    return ProbeReservation(marker, base, experiment_ids, artifacts)
 
 
 @dataclass(frozen=True)
@@ -134,8 +294,7 @@ def _write_exclusive(path: Path, data: bytes) -> Path:
             handle.write(data)
             handle.flush()
     except FileExistsError:
-        if path.read_bytes() != data:
-            raise ImmutableSelectionError(f"immutable artifact already exists with different content: {path}")
+        raise ImmutableReservationError(f"immutable Task 7 artifact already exists: {path}")
     return path
 
 
@@ -161,7 +320,13 @@ def select_paired_panel(
 
 
 def persist_probe_panel(path: Path | str, panel: Iterable[qwen_probe.PanelItem]) -> Path:
-    return qwen_probe.persist_panel(path, panel)
+    path = Path(path)
+    records = [qwen_probe._panel_record(item) for item in panel]
+    panel_sha256 = hashlib.sha256(
+        json.dumps(records, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+    _write_exclusive(path, _canonical_bytes({"schema_version": PANEL_SCHEMA_VERSION, "panel": records, "panel_sha256": panel_sha256}))
+    return path
 
 
 def _recipe_wire(recipe: Any, prompt: str, schema: Mapping[str, Any], seed: int) -> dict[str, Any]:
@@ -215,13 +380,18 @@ def _new_call(
     )
 
 
-def _invoke(provider: Any, call: ProbeCall, store: experiment.RunStore) -> Any:
+def _invoke(provider: Any, call: ProbeCall, store: _ProbeStore) -> tuple[Any, list[dict[str, Any]]]:
     if callable(provider) and not hasattr(provider, "complete"):
-        return provider(call)
-    return provider.complete(
-        call.prompt,
-        call.schema,
-        call.seed,
+        return provider(call), []
+    persisted: list[dict[str, Any]] = []
+    callback = None
+    try:
+        parameters = inspect.signature(provider.complete).parameters
+    except (TypeError, ValueError):
+        parameters = {}
+    if "attempt_callback" in parameters:
+        callback = lambda attempt: persisted.append(store.persist_provider_attempt(call, attempt))
+    kwargs = dict(
         family=FAMILY_SCHEMA_KIND[call.family],
         experiment_id=store.experiment_id,
         run_id=store.run_id,
@@ -232,6 +402,14 @@ def _invoke(provider: Any, call: ProbeCall, store: experiment.RunStore) -> Any:
         angle=None,
         requested_concurrency=1,
     )
+    if callback is not None:
+        kwargs["attempt_callback"] = callback
+    return provider.complete(
+        call.prompt,
+        call.schema,
+        call.seed,
+        **kwargs,
+    ), persisted
 
 
 def _result_text(result: Any) -> str:
@@ -254,6 +432,54 @@ def _channel(result: Any, text: str) -> str:
     return "empty"
 
 
+def _strict_json_result(text: str, family: str) -> tuple[bool, str | None, Any]:
+    if not isinstance(text, str) or not text.strip():
+        return False, "unparseable:empty response", None
+
+    def reject_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        result: dict[str, Any] = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError(f"duplicate JSON key: {key}")
+            result[key] = value
+        return result
+
+    try:
+        data = json.loads(
+            text.strip(),
+            object_pairs_hook=reject_duplicate_keys,
+            parse_constant=lambda value: (_ for _ in ()).throw(ValueError(f"non-finite JSON: {value}")),
+        )
+    except (TypeError, ValueError, json.JSONDecodeError) as exc:
+        return False, f"unparseable:{str(exc)[:200]}", None
+    if not isinstance(data, dict):
+        return False, f"wrong_type:top level is {type(data).__name__}", None
+    expected = {
+        "spec": {"spec": str, "unclear": bool},
+        "semantic": {
+            "region": str,
+            "why_wrong": str,
+            "distinguishing_input": str,
+            "confidence": str,
+        },
+        "alternate": {"full_file": str, "approach": str, "confidence": str},
+    }[family]
+    if set(data) != set(expected):
+        return False, "schema_invalid:exact object keys required", None
+    for key, kind in expected.items():
+        value = data[key]
+        if kind is bool:
+            if type(value) is not bool:
+                return False, f"schema_invalid:{key} must be boolean", None
+        elif not isinstance(value, str):
+            return False, f"schema_invalid:{key} must be string", None
+        elif not value.strip() and not (family == "semantic" and key == "approach"):
+            return False, f"schema_invalid:{key} must be non-empty", None
+    if family in {"semantic", "alternate"} and data["confidence"] not in {"high", "medium", "low"}:
+        return False, "schema_invalid:confidence enum", None
+    return True, None, data
+
+
 def _structural_gate(result: Any, family: str) -> tuple[bool, list[str], str]:
     reasons: list[str] = []
     http_status = _latest_value(result, "http_status")
@@ -269,9 +495,9 @@ def _structural_gate(result: Any, family: str) -> tuple[bool, list[str], str]:
     if channel not in {"content_only", "reasoning_and_content"}:
         reasons.append(f"channel_{channel}")
     if text:
-        validation = validate_response.validate(text, FAMILY_SCHEMA_KIND[family])
-        if not validation.ok:
-            reasons.append(f"schema_invalid:{validation.reason}")
+        valid_json, validation_reason, _parsed = _strict_json_result(text, family)
+        if not valid_json:
+            reasons.append(validation_reason or "schema_invalid")
     if _value(result, "validation_ok") is False:
         reasons.append("schema_invalid")
     failure = _value(result, "failure")
@@ -313,7 +539,7 @@ def _final_path(store: experiment.RunStore, text: str) -> str:
 
 
 def _persist_result(
-    store: experiment.RunStore,
+    store: _ProbeStore,
     call: ProbeCall,
     result: Any,
     *,
@@ -321,6 +547,7 @@ def _persist_result(
     failure_reasons: Sequence[str],
     channel: str,
     clock: Callable[[], Any] | None,
+    already_persisted: Sequence[Mapping[str, Any]] = (),
 ) -> dict[str, Any]:
     text = _result_text(result)
     raw = _value(result, "raw_response_text", text)
@@ -330,16 +557,20 @@ def _persist_result(
     final_path = _final_path(store, text) if text else None
     elapsed_ms = _numeric(result, "elapsed_ms")
     warm_cost = None if elapsed_ms is None else float(elapsed_ms) / 3_600_000.0 * INSTANCE_PRICE_USD_PER_HOUR
-    attempt_rows = _value(result, "attempts") or ()
+    attempt_rows = tuple(already_persisted) or (_value(result, "attempts") or ())
     if isinstance(attempt_rows, Mapping):
         attempt_rows = (attempt_rows,)
     attempt_rows = tuple(row for row in attempt_rows if isinstance(row, Mapping)) or ({},)
     persisted_paths: list[str] = []
+    normalized_attempts: list[dict[str, Any]] = []
     for index, attempt in enumerate(attempt_rows, 1):
         attempt_raw = attempt.get("raw_response_text", raw)
         if not isinstance(attempt_raw, str):
             attempt_raw = str(attempt_raw)
-        attempt_raw_path = store.store_raw(attempt_raw)
+        attempt_raw_path = attempt.get("raw_path") or store.store_raw(attempt_raw)
+        attempt_elapsed_ms = attempt.get("elapsed_ms", elapsed_ms)
+        attempt_channel = attempt.get("channel_classification", channel)
+        attempt_structural = attempt.get("validation_ok", gate_ok)
         row = {
             "schema_version": 1,
             "experiment_id": store.experiment_id,
@@ -351,7 +582,7 @@ def _persist_result(
             "schema_sha256": call.schema_sha256,
             "recipe_hash": call.recipe.recipe_hash,
             "recipe_profile": call.profile_id,
-            "retry_count": index - 1,
+            "retry_count": attempt.get("retry_count", index - 1),
             "requested_jobs": 1,
             "arm": call.arm,
             "family": call.family,
@@ -364,13 +595,15 @@ def _persist_result(
             "seed": call.seed,
             "http_status": attempt.get("http_status", _latest_value(result, "http_status")),
             "finish_reason": attempt.get("finish_reason", _latest_value(result, "finish_reason")),
-            "channel_classification": channel,
-            "final_content_empty": not bool(text),
-            "validation_ok": gate_ok,
-            "validation_reason": ";".join(failure_reasons) if failure_reasons else None,
-            "outcome": "completed" if gate_ok else (_value(result, "outcome") or "invalid"),
-            "failure": _value(result, "failure"),
-            "inference_reason": _value(result, "reason"),
+            "channel_classification": attempt_channel,
+            "final_content_empty": attempt.get("final_content_empty", not bool(text)),
+            "validation_ok": attempt_structural,
+            "validation_reason": attempt.get("validation_reason", ";".join(failure_reasons) if failure_reasons else None),
+            "outcome": attempt.get("outcome") or ("completed" if gate_ok else (_value(result, "outcome") or "invalid")),
+            "failure": attempt.get("failure", _value(result, "failure")),
+            "inference_reason": attempt.get("inference_reason", _value(result, "reason") or _value(result, "inference_reason")),
+            "server_request_id": attempt.get("server_request_id"),
+            "http_request_id": attempt.get("http_request_id"),
             "raw_response_text": attempt_raw,
             "raw_response_sha256": hashlib.sha256(attempt_raw.encode("utf-8")).hexdigest(),
             "raw_path": attempt_raw_path,
@@ -390,10 +623,12 @@ def _persist_result(
             "client_ttft_ms": attempt.get("client_ttft_ms", _numeric(result, "client_ttft_ms")),
             "server_ttft_ms": attempt.get("server_ttft_ms", _numeric(result, "server_ttft_ms")),
             "decode_ms": attempt.get("decode_ms", _numeric(result, "decode_ms")),
-            "elapsed_ms": attempt.get("elapsed_ms", elapsed_ms),
-            "warm_cost_usd": warm_cost,
+            "elapsed_ms": attempt_elapsed_ms,
+            "warm_cost_usd": None if attempt_elapsed_ms is None else float(attempt_elapsed_ms) / 3_600_000.0 * INSTANCE_PRICE_USD_PER_HOUR,
         }
-        store.append_attempts([row])
+        if not already_persisted:
+            store.append_attempts([row])
+        normalized_attempts.append(row)
         persisted_paths.append(attempt_raw_path)
     return {
         "arm": call.arm,
@@ -407,11 +642,19 @@ def _persist_result(
         "provenance": call.panel_item.provenance,
         "prompt_sha256": call.prompt_sha256,
         "schema_sha256": call.schema_sha256,
+        "recipe_hash": call.recipe.recipe_hash,
         "seed": call.seed,
         "request_id": call.request_id,
         "requested_jobs": 1,
-            "http_status": _latest_value(result, "http_status"),
-            "finish_reason": _latest_value(result, "finish_reason"),
+        "http_status": _latest_value(result, "http_status"),
+        "finish_reason": _latest_value(result, "finish_reason"),
+        "outcome": normalized_attempts[-1].get("outcome"),
+        "failure": normalized_attempts[-1].get("failure"),
+        "inference_reason": normalized_attempts[-1].get("inference_reason"),
+        "schema_status": normalized_attempts[-1].get("validation_ok"),
+        "server_request_id": normalized_attempts[-1].get("server_request_id"),
+        "http_request_id": normalized_attempts[-1].get("http_request_id"),
+        "queue_ms": normalized_attempts[-1].get("queue_ms"),
         "channel_classification": channel,
         "structural_pass": gate_ok,
         "failure_reasons": list(failure_reasons),
@@ -419,6 +662,9 @@ def _persist_result(
         "final_output_sha256": final_sha if text else None,
         "final_output_path": final_path,
         "raw_path": persisted_paths[0],
+        "calls_path": store.calls_path.as_posix(),
+        "attempt_count": len(normalized_attempts),
+        "attempts": normalized_attempts,
         "prompt_tokens": _numeric(result, "prompt_tokens"),
         "reasoning_tokens": _numeric(result, "reasoning_tokens"),
         "completion_tokens": _numeric(result, "completion_tokens"),
@@ -434,20 +680,20 @@ def _persist_result(
         "server_ttft_ms": _numeric(result, "server_ttft_ms"),
         "decode_ms": _numeric(result, "decode_ms"),
         "elapsed_ms": elapsed_ms,
-        "retry_count": _value(result, "retry_count", 0),
+        "retry_count": normalized_attempts[-1].get("retry_count", len(normalized_attempts) - 1),
         "warm_cost_usd": warm_cost,
         "final_output_text": text,
     }
 
 
 def _run_call(
-    store: experiment.RunStore,
+    store: _ProbeStore,
     call: ProbeCall,
     provider: Any,
     *,
     clock: Callable[[], Any] | None = None,
 ) -> dict[str, Any]:
-    result = _invoke(provider, call, store)
+    result, persisted_attempts = _invoke(provider, call, store)
     gate_ok, reasons, channel = _structural_gate(result, call.family)
     record = _persist_result(
         store,
@@ -457,6 +703,7 @@ def _run_call(
         failure_reasons=reasons,
         channel=channel,
         clock=clock,
+        already_persisted=persisted_attempts,
     )
     record["wire"] = dict(call.wire)
     return record
@@ -474,7 +721,7 @@ def _start_store(
     probe: str,
     profile_id: str,
     recipe_path: Path | str | None,
-) -> experiment.RunStore:
+) -> _ProbeStore:
     metadata = {
         "probe": probe,
         "profile_id": profile_id,
@@ -485,7 +732,40 @@ def _start_store(
         "instance_price_usd_per_hour": INSTANCE_PRICE_USD_PER_HOUR,
         "runtime_versions": {"engine": dict(recipe.engine)},
     }
-    return experiment.start_run(experiment_id, metadata, output_root=output_root)
+    root = experiment.experiment_root(experiment_id, output_root=output_root)
+    if not root.exists() or not root.is_dir():
+        raise ImmutableReservationError(f"Task 7 experiment root was not reserved: {root}")
+    run_id = experiment.new_run_id()
+    # Keep the probe-only path shallow on Windows; experiment identity remains
+    # in the root and run.json, while no production ``runs/patches/specs`` tree
+    # is created.
+    run_dir = root / run_id
+    raw_dir = root / ".task7-raw"
+    run_dir.mkdir(parents=True, exist_ok=False)
+    raw_dir.mkdir(parents=False, exist_ok=False)
+    run_json_path = run_dir / "run.json"
+    calls_path = run_dir / "calls.jsonl"
+    record = {
+        "schema_version": 1,
+        "probe": probe,
+        "profile_id": profile_id,
+        "experiment_id": experiment_id,
+        "run_id": run_id,
+        "output_root": str(root.parent),
+        "recipe": {"name": str(recipe_path) if recipe_path is not None else None, "hash": recipe.recipe_hash},
+        "model": dict(recipe.identity),
+        "server": dict(recipe.server),
+        "requested_jobs": 1,
+        "instance_price_usd_per_hour": INSTANCE_PRICE_USD_PER_HOUR,
+        "runtime_versions": {"engine": dict(recipe.engine)},
+        "production_artifacts": False,
+    }
+    with open(run_json_path, "x", encoding="utf-8", newline="\n") as handle:
+        handle.write(json.dumps(record, ensure_ascii=False, sort_keys=True, separators=(",", ":")) + "\n")
+        handle.flush()
+    with open(calls_path, "x", encoding="utf-8", newline="\n"):
+        pass
+    return _ProbeStore(experiment_id, run_id, root, run_dir, run_json_path, calls_path, raw_dir, {})
 
 
 def _context_gate(
@@ -510,6 +790,8 @@ def _validate_diagnostic_recipes(recipes: Mapping[str, Any]) -> None:
         recipe = recipes[profile]
         if getattr(recipe, "schema_version", None) != 2:
             raise ValueError(f"recipe {profile} must be schema version 2")
+        if getattr(recipe, "recipe_hash", None) != APPROVED_RECIPE_HASHES.get(profile):
+            raise ValueError(f"recipe {profile} is not the approved Task 3 recipe entry")
         if "thinking_token_budget" in recipe.sampling or "thinking_token_budget" in recipe.prompt:
             raise ValueError("thinking_token_budget is not supported")
 
@@ -532,7 +814,9 @@ def _quality_flags(family: str, data: Any, context: Any = None) -> dict[str, Any
                 spliced = splice.splice_all(context.sources_parent, context.regions_by_path, returned)
                 for path, new_source in spliced.items():
                     old_source = context.sources_parent[path]
-                    generate.make_unified_diff(old_source, new_source, path)
+                    diff = generate.make_unified_diff(old_source, new_source, path)
+                    if not diff and "no_change" not in flags:
+                        flags.append("no_change")
                     if not generate.check_syntax(new_source):
                         flags.append("syntax_error")
                     if not generate.check_drift(old_source, new_source, context.regions_by_path[path]):
@@ -546,15 +830,28 @@ def _quality_flags(family: str, data: Any, context: Any = None) -> dict[str, Any
         if context is not None and isinstance(returned, str) and context.mutable_paths:
             path = context.mutable_paths[0]
             old_source = context.sources_parent[path]
-            generate.make_unified_diff(old_source, returned, path)
+            diff = generate.make_unified_diff(old_source, returned, path)
+            if not diff:
+                flags.append("no_change")
             if not generate.check_syntax(returned):
                 flags.append("syntax_error")
             if not generate.check_drift(old_source, returned, context.regions_by_path[path]):
                 flags.append("drift_guard")
-    visible_text = json.dumps(data, ensure_ascii=False)
-    for marker, name in (("```", "fence"), ("+++", "diff_marker"), ("---", "diff_marker")):
-        if marker in visible_text and name not in flags:
-            flags.append(name)
+    visible_fields = []
+    for key in ("spec", "region", "full_file", "why_wrong", "distinguishing_input", "approach"):
+        value = data.get(key)
+        if isinstance(value, str):
+            visible_fields.append(value)
+    visible_text = "\n".join(visible_fields)
+    if "```" in visible_text and "fence" not in flags:
+        flags.append("fence")
+    if any(splice.GUTTER.match(line) for line in visible_text.splitlines()):
+        flags.append("line_gutter")
+    if any(
+        line.startswith(("--- ", "+++ ", "@@ ", "diff --git "))
+        for line in visible_text.splitlines()
+    ) and "diff_marker" not in flags:
+        flags.append("diff_marker")
     return {"flags": flags, "substantive": not flags}
 
 
@@ -569,10 +866,15 @@ def prepare_quality_contexts(capsules: Any, validated_records: Any, frozen_sourc
 def _markdown_record(row: Mapping[str, Any]) -> list[str]:
     answer = row.get("final_output_text", "")
     quality = row.get("quality", {})
-    return [
-        f"- `{row['family']}/{row['slot']}`: structural=`{row['structural_pass']}`, channel=`{row['channel_classification']}`, finish=`{row['finish_reason']}`, final_output_sha256=`{row['final_output_sha256']}`, final_output_path=`{row['final_output_path']}`, final=`{answer}`",
-        f"  - quality_flags=`{quality.get('flags', [])}`, substantive=`{quality.get('substantive')}`, tokens total=`{row['completion_tokens']}`, reasoning=`{row['reasoning_tokens']}`, content=`{row['content_tokens']}`, unassigned=`{row['unassigned_tokens']}`, TTFT=`{row['client_ttft_ms']}`, latency=`{row['elapsed_ms']}`, retries=`{row['retry_count']}`, warm_cost=`{row['warm_cost_usd']}`",
+    lines = [
+        f"- `{row['family']}/{row['slot']}`: structural=`{row['structural_pass']}`, outcome=`{row['outcome']}`, failure=`{row['failure']}`, inference_reason=`{row['inference_reason']}`, HTTP=`{row['http_status']}`, schema=`{row['schema_status']}`, channel=`{row['channel_classification']}`, finish=`{row['finish_reason']}`, request=`{row['http_request_id']}`, server=`{row['server_request_id']}`, final_output_sha256=`{row['final_output_sha256']}`, final_output_path=`{row['final_output_path']}`, final=`{answer}`",
+        f"  - quality_flags=`{quality.get('flags', [])}`, substantive=`{quality.get('substantive')}`, tokens total=`{row['total_tokens']}`, reasoning=`{row['reasoning_tokens']}`, content=`{row['content_tokens']}`, unassigned=`{row['unassigned_tokens']}`, accounting=`{row['token_accounting_status']}`, queue=`{row['queue_ms']}`, TTFT=`{row['client_ttft_ms']}`, latency=`{row['elapsed_ms']}`, retry_count=`{row['retry_count']}`, attempts=`{row['attempt_count']}`, warm_cost=`{row['warm_cost_usd']}`",
     ]
+    for attempt in row.get("attempts", ()):
+        lines.append(
+            f"  - attempt=`{attempt.get('attempt')}` retry=`{attempt.get('retry_count')}` outcome=`{attempt.get('outcome')}` failure=`{attempt.get('failure')}` inference_reason=`{attempt.get('inference_reason')}` HTTP=`{attempt.get('http_status')}` finish=`{attempt.get('finish_reason')}` schema=`{attempt.get('validation_ok')}` channel=`{attempt.get('channel_classification')}` queue=`{attempt.get('queue_ms')}` request=`{attempt.get('http_request_id')}` server=`{attempt.get('server_request_id')}` total_tokens=`{attempt.get('total_tokens')}` reasoning_tokens=`{attempt.get('reasoning_tokens')}` content_tokens=`{attempt.get('content_tokens')}` unassigned_tokens=`{attempt.get('unassigned_tokens')}` accounting=`{attempt.get('token_accounting_status')}` raw_sha256=`{attempt.get('raw_response_sha256')}` raw_path=`{attempt.get('raw_path')}`"
+        )
+    return lines
 
 
 def _comparison_markdown(comparison: Mapping[str, Any]) -> str:
@@ -601,6 +903,9 @@ def _comparison_markdown(comparison: Mapping[str, Any]) -> str:
         lines.extend(["## Pre-registered tie hierarchy", ""])
         lines.extend(f"{index}. {rule}" for index, rule in enumerate(TIE_HIERARCHY, 1))
         lines.extend(["", "No composite ranking or winner is computed."])
+    elif comparison.get("probe") == "tripwire":
+        lines.extend(["## Tripwire", ""])
+        lines.extend(_markdown_record(comparison["call"]))
     else:
         lines.extend(["## Paired arms", ""])
         for arm in comparison.get("arm_order", ()):
@@ -647,11 +952,236 @@ def _write_comparison(output_root: Path, name: str, comparison: Mapping[str, Any
     return json_path, markdown_path, hashlib.sha256(json_path.read_bytes()).hexdigest()
 
 
+def _approved_recipe_set_identity() -> dict[str, Any]:
+    if tuple(APPROVED_RECIPE_HASHES) != tuple(DIAGNOSTIC_PROFILE_ORDER) + ("nonthinking-v2",):
+        raise ImmutableSelectionError("approved Task 3 recipe-set identity is unavailable")
+    entries = [
+        {"profile_id": profile, "recipe_sha256": APPROVED_RECIPE_HASHES[profile]}
+        for profile in tuple(DIAGNOSTIC_PROFILE_ORDER) + ("nonthinking-v2",)
+    ]
+    return {
+        "profile_order": [entry["profile_id"] for entry in entries],
+        "recipe_hashes": {entry["profile_id"]: entry["recipe_sha256"] for entry in entries},
+        "identity_sha256": inference.canonical_sha256(entries),
+    }
+
+
+def _read_json_artifact(path: Path) -> Mapping[str, Any]:
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, ValueError) as exc:
+        raise ImmutableSelectionError(f"cannot read immutable diagnostic artifact: {path}") from exc
+    if not isinstance(value, Mapping):
+        raise ImmutableSelectionError(f"diagnostic artifact must be an object: {path}")
+    return value
+
+
+def _require_sha(value: Any, name: str) -> str:
+    if not isinstance(value, str) or len(value) != 64 or value.lower() != value:
+        raise ImmutableSelectionError(f"{name} must be a lowercase SHA-256")
+    try:
+        int(value, 16)
+    except ValueError as exc:
+        raise ImmutableSelectionError(f"{name} must be a lowercase SHA-256") from exc
+    return value
+
+
+def _validate_panel_for_diagnostic(diagnostic: Mapping[str, Any]) -> tuple[Path, tuple[Mapping[str, Any], ...]]:
+    panel_path = Path(diagnostic.get("panel_path", ""))
+    if not panel_path.is_file():
+        raise ImmutableSelectionError(f"diagnostic panel is missing: {panel_path}")
+    file_hash = hashlib.sha256(panel_path.read_bytes()).hexdigest()
+    if file_hash != diagnostic.get("panel_sha256"):
+        raise ImmutableSelectionError("diagnostic panel hash does not match the persisted panel")
+    panel = _read_json_artifact(panel_path)
+    records = panel.get("panel")
+    if panel.get("schema_version") != PANEL_SCHEMA_VERSION or not isinstance(records, list):
+        raise ImmutableSelectionError("diagnostic panel schema is invalid")
+    expected_panel_hash = hashlib.sha256(
+        json.dumps(records, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+    if panel.get("panel_sha256") != expected_panel_hash:
+        raise ImmutableSelectionError("diagnostic panel internal hash is invalid")
+    expected_order = [(family, "lower_median", 1) for family in DIAGNOSTIC_FAMILIES]
+    actual_order = [(row.get("family"), row.get("slot"), row.get("repetition")) for row in records]
+    if actual_order != expected_order:
+        raise ImmutableSelectionError("diagnostic panel identity/order is not exact")
+    return panel_path, tuple(row for row in records if isinstance(row, Mapping))
+
+
+def _validate_attempt_evidence(row: Mapping[str, Any], expected_experiment_id: str) -> tuple[Mapping[str, Any], ...]:
+    attempts = row.get("attempts")
+    if not isinstance(attempts, list) or not attempts:
+        raise ImmutableSelectionError("diagnostic call is missing attempt evidence")
+    calls_path = Path(row.get("calls_path", ""))
+    if not calls_path.is_file():
+        raise ImmutableSelectionError(f"diagnostic calls artifact is missing: {calls_path}")
+    try:
+        persisted = tuple(json.loads(line) for line in calls_path.read_text(encoding="utf-8").splitlines() if line.strip())
+    except (OSError, UnicodeError, ValueError) as exc:
+        raise ImmutableSelectionError("diagnostic calls artifact is not strict JSONL") from exc
+    request_id = row.get("request_id")
+    persisted = tuple(item for item in persisted if isinstance(item, Mapping) and item.get("request_id") == request_id)
+    if len(persisted) != len(attempts):
+        raise ImmutableSelectionError("diagnostic attempt count does not match calls artifact")
+    for index, attempt in enumerate(attempts, 1):
+        if not isinstance(attempt, Mapping):
+            raise ImmutableSelectionError("diagnostic attempt evidence must be objects")
+        if dict(attempt) != dict(persisted[index - 1]):
+            raise ImmutableSelectionError("diagnostic attempt evidence differs from calls artifact")
+        if attempt.get("experiment_id") != expected_experiment_id:
+            raise ImmutableSelectionError("diagnostic attempt experiment identity mismatch")
+        if attempt.get("attempt") != index or attempt.get("retry_count") != index - 1:
+            raise ImmutableSelectionError("diagnostic retry provenance is not exact")
+        raw_path = Path(attempt.get("raw_path", ""))
+        if not raw_path.is_file():
+            raise ImmutableSelectionError("diagnostic raw attempt artifact is missing")
+        if hashlib.sha256(raw_path.read_bytes()).hexdigest() != attempt.get("raw_response_sha256"):
+            raise ImmutableSelectionError("diagnostic raw attempt hash mismatch")
+    return tuple(attempts)
+
+
+def _validate_diagnostic_artifact(diagnostic_path: Path) -> Mapping[str, Any]:
+    diagnostic = _read_json_artifact(diagnostic_path)
+    if diagnostic.get("schema_version") != 1 or diagnostic.get("probe") != "diagnostic":
+        raise ImmutableSelectionError("diagnostic artifact schema is invalid")
+    if diagnostic.get("profile_order") != list(DIAGNOSTIC_PROFILE_ORDER):
+        raise ImmutableSelectionError("diagnostic profile order is not exact")
+    if diagnostic.get("call_count") != 12 or not isinstance(diagnostic.get("calls"), list):
+        raise ImmutableSelectionError("diagnostic call count/schema is not exact")
+    _validate_panel_for_diagnostic(diagnostic)
+    candidates = diagnostic.get("candidates")
+    if not isinstance(candidates, Mapping) or set(candidates) != set(DIAGNOSTIC_PROFILE_ORDER):
+        raise ImmutableSelectionError("diagnostic candidates are not exactly the four profiles")
+    expected_calls: list[Mapping[str, Any]] = []
+    expected_recipe_identity = _approved_recipe_set_identity()
+    repo_recipe_root = Path(__file__).resolve().parent / "recipes"
+    for profile in DIAGNOSTIC_PROFILE_ORDER:
+        candidate = candidates.get(profile)
+        if not isinstance(candidate, Mapping):
+            raise ImmutableSelectionError("diagnostic candidate is not an object")
+        if candidate.get("profile_id") != profile or candidate.get("calls") != 3:
+            raise ImmutableSelectionError("diagnostic candidate call count/identity is not exact")
+        recipe_hash = candidate.get("recipe_hash")
+        if recipe_hash != expected_recipe_identity["recipe_hashes"][profile]:
+            raise ImmutableSelectionError("diagnostic recipe hash is not the approved Task 3 entry")
+        recipe_path = Path(candidate.get("recipe_path", ""))
+        if not recipe_path.is_file() or recipe_path.resolve() != (repo_recipe_root / APPROVED_RECIPE_PATHS[profile]).resolve():
+            raise ImmutableSelectionError("diagnostic recipe path is not the approved Task 3 entry")
+        recipe = inference.load_recipe(recipe_path)
+        if recipe.recipe_hash != recipe_hash:
+            raise ImmutableSelectionError("diagnostic recipe file hash mismatch")
+        records = candidate.get("records")
+        if not isinstance(records, list) or len(records) != 3:
+            raise ImmutableSelectionError("diagnostic candidate records are not exactly three")
+        structural_passes = 0
+        failure_reasons: set[str] = set()
+        for index, (family, panel_row) in enumerate(zip(DIAGNOSTIC_FAMILIES, _validate_panel_for_diagnostic(diagnostic)[1])):
+            row = records[index]
+            if not isinstance(row, Mapping):
+                raise ImmutableSelectionError("diagnostic call record is not an object")
+            if row.get("profile_id") != profile or row.get("family") != family or row.get("slot") != "lower_median" or row.get("repetition") != 1:
+                raise ImmutableSelectionError("diagnostic call identity/order is not exact")
+            for field in ("prompt_sha256", "capsule_sha", "source", "provenance", "sample_index"):
+                if row.get(field) != panel_row.get(field):
+                    raise ImmutableSelectionError(f"diagnostic panel identity mismatch: {field}")
+            schema_hash = inference.canonical_sha256(validate_response.json_schema_for(family))
+            if row.get("schema_sha256") != schema_hash or row.get("recipe_hash") != recipe_hash or row.get("requested_jobs") != 1:
+                raise ImmutableSelectionError("diagnostic call schema/recipe/jobs identity mismatch")
+            attempts = _validate_attempt_evidence(row, f"{diagnostic.get('experiment_prefix')}-{profile}")
+            final_attempt = attempts[-1]
+            recomputed_pass, recomputed_reasons, recomputed_channel = _structural_gate(
+                {**final_attempt, "text": final_attempt.get("raw_response_text", "")}, family
+            )
+            if row.get("structural_pass") != recomputed_pass:
+                raise ImmutableSelectionError("diagnostic structural eligibility was forged from attempt evidence")
+            if row.get("failure_reasons") != recomputed_reasons:
+                raise ImmutableSelectionError("diagnostic structural failure rationale was forged")
+            if row.get("channel_classification") != recomputed_channel:
+                raise ImmutableSelectionError("diagnostic channel classification was forged")
+            quality = row.get("quality")
+            if not isinstance(quality, Mapping) or not isinstance(quality.get("flags"), list) or quality.get("substantive") is not (not quality.get("flags")):
+                raise ImmutableSelectionError("diagnostic quality evidence is internally inconsistent")
+            if row.get("structural_pass") is True:
+                structural_passes += 1
+            elif row.get("structural_pass") is not False:
+                raise ImmutableSelectionError("diagnostic structural eligibility is not boolean")
+            failure_reasons.update(row.get("failure_reasons") or ())
+            expected_calls.append(row)
+        if candidate.get("structural_passes") != structural_passes:
+            raise ImmutableSelectionError("diagnostic structural pass count was forged")
+        if candidate.get("eligible") is not (structural_passes == 3):
+            raise ImmutableSelectionError("diagnostic eligibility was forged")
+        if candidate.get("failure_reasons") != sorted(failure_reasons):
+            raise ImmutableSelectionError("diagnostic failure rationale was forged")
+    if diagnostic.get("calls") != expected_calls:
+        raise ImmutableSelectionError("diagnostic global call list differs from candidate evidence")
+    eligible = [profile for profile in DIAGNOSTIC_PROFILE_ORDER if candidates[profile]["eligible"]]
+    if diagnostic.get("eligible_profiles") != eligible:
+        raise ImmutableSelectionError("diagnostic eligible profile list was forged")
+    ranked = sorted(
+        eligible,
+        key=lambda profile: (
+            -sum(row["quality"]["substantive"] for row in candidates[profile]["records"]),
+            sum(len(row["quality"]["flags"]) for row in candidates[profile]["records"]),
+            0 if "xhigh" in profile else 1,
+            0 if "baseline" in profile else 1,
+            DIAGNOSTIC_PROFILE_ORDER.index(profile),
+        ),
+    )
+    if diagnostic.get("recommended_profile") != (ranked[0] if ranked else None):
+        raise ImmutableSelectionError("diagnostic recommendation was forged")
+    if diagnostic.get("tie_hierarchy") != list(TIE_HIERARCHY):
+        raise ImmutableSelectionError("diagnostic rationale hierarchy was forged")
+    return diagnostic
+
+
+def _validate_paired_selection(
+    selection_path: Path | str,
+    *,
+    thinking_recipe: Any,
+    nonthinking_recipe: Any,
+) -> tuple[Mapping[str, Any], Mapping[str, Any]]:
+    selection_path = Path(selection_path)
+    selection = _read_json_artifact(selection_path)
+    if selection.get("schema_version") != 1:
+        raise ImmutableSelectionError("selection artifact schema is invalid")
+    diagnostic_path = Path(selection.get("diagnostic_path", ""))
+    if not diagnostic_path.is_file() or hashlib.sha256(diagnostic_path.read_bytes()).hexdigest() != selection.get("diagnostic_sha256"):
+        raise ImmutableSelectionError("selection diagnostic hash/path does not match")
+    diagnostic = _validate_diagnostic_artifact(diagnostic_path)
+    approved = _approved_recipe_set_identity()
+    if selection.get("approved_recipe_set") != approved:
+        raise ImmutableSelectionError("selection approved recipe-set identity does not match")
+    profile = selection.get("profile_id")
+    if profile not in DIAGNOSTIC_PROFILE_ORDER or diagnostic["candidates"][profile].get("eligible") is not True:
+        raise ImmutableSelectionError("selection profile is not an eligible diagnostic profile")
+    candidate = diagnostic["candidates"][profile]
+    if selection.get("recipe_sha256") != candidate.get("recipe_hash") or thinking_recipe.recipe_hash != candidate.get("recipe_hash"):
+        raise ImmutableSelectionError("selection thinking recipe does not match diagnostic evidence")
+    if nonthinking_recipe.recipe_hash != approved["recipe_hashes"]["nonthinking-v2"]:
+        raise ImmutableSelectionError("paired nonthinking recipe is not the approved Task 3 control")
+    selected_recipe_path = Path(selection.get("recipe_path", ""))
+    if not selected_recipe_path.is_file() or selected_recipe_path.resolve() != Path(candidate.get("recipe_path", "")).resolve():
+        raise ImmutableSelectionError("selection recipe path does not match diagnostic evidence")
+    expected_rationale = {
+        "structural_gate": f"{candidate['structural_passes']}/{candidate['calls']} structural calls passed",
+        "candidate_only_elimination": "only candidates with a failed structural call are eliminated",
+        "tie_hierarchy": list(TIE_HIERARCHY),
+    }
+    if selection.get("rationale") != expected_rationale:
+        raise ImmutableSelectionError("selection rationale does not match revalidated diagnostic evidence")
+    if not isinstance(selection.get("selected_at"), str) or not selection["selected_at"].strip():
+        raise ImmutableSelectionError("selection timestamp is missing")
+    return selection, diagnostic
+
+
 def run_tripwire(
     payloads: Iterable[qwen_probe.PromptPayload | Mapping[str, Any]],
     *,
     recipe: Any,
-    provider: Any,
+    provider: Any = None,
+    provider_factory: Callable[[], Any] | None = None,
     tokenizer: Any = None,
     tokenizer_count: Callable[[str], int] | None = None,
     experiment_id: str,
@@ -659,13 +1189,24 @@ def run_tripwire(
     recipe_path: Path | str | None = None,
     clock: Callable[[], Any] | None = None,
 ) -> dict[str, Any]:
+    if (provider is None) == (provider_factory is None):
+        raise ValueError("provide exactly one tripwire provider or provider_factory")
     normalized = qwen_probe.ensure_pilot_payloads(payloads)
     selected = qwen_probe.select_extremes(normalized)
     item = qwen_probe.PanelItem(selected["spec"]["longest"], "longest", 1)
     panel = (item,)
     _context_gate(panel, tokenizer, tokenizer_count)
+    base = Path(output_root) if output_root is not None else experiment.DEFAULT_OUTPUT_ROOT
+    _reserve_outputs(
+        output_root=base,
+        probe="tripwire",
+        identity=experiment_id,
+        experiment_ids=(experiment_id,),
+    )
+    panel_path = persist_probe_panel(base / experiment_id / "tripwire-panel.json", panel)
+    if provider_factory is not None:
+        provider = provider_factory()
     store = _start_store(experiment_id, recipe, output_root=output_root, probe="tripwire", profile_id="tripwire", recipe_path=recipe_path)
-    panel_path = persist_probe_panel(store.experiment_dir / "tripwire-panel.json", panel)
     call = _new_call(arm="tripwire", profile_id="tripwire", recipe=recipe, item=item, index=0, store=store, panel_path=panel_path)
     row = _run_call(store, call, provider, clock=clock)
     result = {
@@ -681,7 +1222,12 @@ def run_tripwire(
         "failure_reasons": row["failure_reasons"],
         "call": row,
     }
-    result["comparison_json"], result["comparison_markdown"], result["diagnostic_sha256"] = _write_comparison(store.experiment_dir, "tripwire", result)
+    comparison_json, comparison_markdown, diagnostic_sha256 = _write_comparison(
+        store.experiment_dir, "tripwire", result
+    )
+    result["comparison_json"] = comparison_json.as_posix()
+    result["comparison_markdown"] = comparison_markdown.as_posix()
+    result["diagnostic_sha256"] = diagnostic_sha256
     return result
 
 
@@ -689,7 +1235,8 @@ def run_diagnostic(
     payloads: Iterable[qwen_probe.PromptPayload | Mapping[str, Any]],
     *,
     recipes: Mapping[str, Any],
-    providers: Mapping[str, Any],
+    providers: Mapping[str, Any] | None = None,
+    provider_factories: Mapping[str, Callable[[], Any]] | None = None,
     tokenizer_counts: Mapping[str, Callable[[str], int]] | None = None,
     tokenizer: Any = None,
     experiment_prefix: str,
@@ -699,13 +1246,22 @@ def run_diagnostic(
     quality_inputs: tuple[Any, Any, Any] | None = None,
     clock: Callable[[], Any] | None = None,
 ) -> dict[str, Any]:
+    if (providers is None) == (provider_factories is None):
+        raise ValueError("provide exactly one diagnostic providers or provider_factories mapping")
     _validate_diagnostic_recipes(recipes)
-    if set(providers) != set(DIAGNOSTIC_PROFILE_ORDER):
+    if recipe_paths is not None:
+        if set(recipe_paths) != set(DIAGNOSTIC_PROFILE_ORDER):
+            raise ValueError("diagnostic recipe paths must match the exact four profiles")
+        recipe_root = Path(__file__).resolve().parent / "recipes"
+        for profile in DIAGNOSTIC_PROFILE_ORDER:
+            if Path(recipe_paths[profile]).resolve() != (recipe_root / APPROVED_RECIPE_PATHS[profile]).resolve():
+                raise ValueError(f"diagnostic recipe path is not the approved Task 3 entry: {profile}")
+    provider_source = providers if providers is not None else provider_factories
+    if tuple(provider_source or ()) != DIAGNOSTIC_PROFILE_ORDER:
         raise ValueError("diagnostic providers must match the exact four profiles")
     normalized = qwen_probe.ensure_pilot_payloads(payloads)
     panel = select_diagnostic_panel(normalized)
     base = Path(output_root) if output_root is not None else experiment.DEFAULT_OUTPUT_ROOT
-    panel_path = persist_probe_panel(base / f"{experiment_prefix}-panel.json", panel)
     if tokenizer_counts is not None:
         if tuple(tokenizer_counts) != DIAGNOSTIC_PROFILE_ORDER:
             raise qwen_probe.ProbeError("tokenizer evidence must match the exact diagnostic profile order")
@@ -716,6 +1272,18 @@ def run_diagnostic(
     contexts = quality_contexts
     if contexts is None and quality_inputs is not None:
         contexts = prepare_quality_contexts(*quality_inputs)
+    experiment_ids = tuple(f"{experiment_prefix}-{profile}" for profile in DIAGNOSTIC_PROFILE_ORDER)
+    _reserve_outputs(
+        output_root=base,
+        probe="diagnostic",
+        identity=experiment_prefix,
+        experiment_ids=experiment_ids,
+        artifact_paths=(base / f"{experiment_prefix}-panel.json", base / f"{experiment_prefix}-comparison.json"),
+    )
+    panel_path = persist_probe_panel(base / f"{experiment_prefix}-panel.json", panel)
+    if provider_factories is not None:
+        providers = {profile: provider_factories[profile]() for profile in DIAGNOSTIC_PROFILE_ORDER}
+    assert providers is not None
     candidates: dict[str, Any] = {}
     all_calls: list[dict[str, Any]] = []
     for profile in DIAGNOSTIC_PROFILE_ORDER:
@@ -789,9 +1357,11 @@ def freeze_selection(
     diagnostic_path = Path(diagnostic_path)
     output_path = Path(output_path)
     try:
-        diagnostic = json.loads(diagnostic_path.read_text(encoding="utf-8"))
+        diagnostic = _validate_diagnostic_artifact(diagnostic_path)
+    except ImmutableSelectionError:
+        raise
     except (OSError, UnicodeError, ValueError) as exc:
-        raise ImmutableSelectionError(f"cannot read diagnostic artifact: {diagnostic_path}") from exc
+        raise ImmutableSelectionError(f"cannot validate diagnostic artifact: {diagnostic_path}") from exc
     candidate = diagnostic.get("candidates", {}).get(profile_id)
     if not isinstance(candidate, Mapping) or candidate.get("eligible") is not True:
         raise ImmutableSelectionError(f"profile is not structurally eligible: {profile_id}")
@@ -801,6 +1371,9 @@ def freeze_selection(
     recipe = inference.load_recipe(chosen_recipe_path)
     if recipe.recipe_hash != candidate.get("recipe_hash"):
         raise ImmutableSelectionError("selection recipe hash does not match diagnostic evidence")
+    approved_recipe_set = _approved_recipe_set_identity()
+    if approved_recipe_set["recipe_hashes"].get(profile_id) != recipe.recipe_hash:
+        raise ImmutableSelectionError("selection recipe is not the approved Task 3 recipe-set entry")
     document = {
         "schema_version": 1,
         "profile_id": profile_id,
@@ -808,6 +1381,8 @@ def freeze_selection(
         "diagnostic_sha256": hashlib.sha256(diagnostic_path.read_bytes()).hexdigest(),
         "recipe_path": Path(chosen_recipe_path).as_posix(),
         "recipe_sha256": recipe.recipe_hash,
+        "approved_recipe_set": approved_recipe_set,
+        "diagnostic_schema_version": diagnostic["schema_version"],
         "rationale": {
             "structural_gate": f"{candidate['structural_passes']}/{candidate['calls']} structural calls passed",
             "candidate_only_elimination": "only candidates with a failed structural call are eliminated",
@@ -830,23 +1405,65 @@ def run_paired_smoke(
     *,
     thinking_recipe: Any,
     nonthinking_recipe: Any,
-    thinking_provider: Any,
-    nonthinking_provider: Any,
+    thinking_provider: Any = None,
+    nonthinking_provider: Any = None,
+    provider_factories: Mapping[str, Callable[[], Any]] | None = None,
     experiment_prefix: str,
     output_root: Path | str | None = None,
     recipe_paths: Mapping[str, Path | str] | None = None,
+    selection_path: Path | str | None = None,
     tokenizer_counts: Mapping[str, Callable[[str], int]] | None = None,
     quality_contexts: Mapping[tuple[str, str], Any] | None = None,
     quality_inputs: tuple[Any, Any, Any] | None = None,
     clock: Callable[[], Any] | None = None,
 ) -> dict[str, Any]:
+    if provider_factories is None and (thinking_provider is None or nonthinking_provider is None):
+        raise ValueError("paired smoke requires both providers or provider_factories")
+    if provider_factories is not None and (thinking_provider is not None or nonthinking_provider is not None):
+        raise ValueError("paired smoke accepts providers or provider_factories, not both")
+    if provider_factories is not None and tuple(provider_factories) != PAIRED_ARM_ORDER:
+        raise ValueError("paired provider factories must use exact arm order")
+    if selection_path is not None:
+        _validate_paired_selection(
+            selection_path,
+            thinking_recipe=thinking_recipe,
+            nonthinking_recipe=nonthinking_recipe,
+        )
+    if thinking_recipe.recipe_hash != APPROVED_RECIPE_HASHES.get("thinking-xhigh-baseline-v2") and selection_path is None:
+        # Direct callers without a frozen selection may use a different
+        # approved thinking profile; its exact Task-3 identity is checked by
+        # the selection-aware path and by the CLI preflight.
+        if thinking_recipe.recipe_hash not in set(APPROVED_RECIPE_HASHES.values()):
+            raise ImmutableSelectionError("paired thinking recipe is not an approved Task 3 entry")
+    if tokenizer_counts is not None and set(tokenizer_counts) != set(PAIRED_ARM_ORDER):
+        raise qwen_probe.ProbeError("paired tokenizer evidence must contain exactly thinking and nonthinking maps")
     panel = tuple(panel)
     if len(panel) != 9:
         raise ValueError("paired smoke requires exactly nine panel items")
     expected = tuple((family, slot) for family in qwen_probe.FAMILIES for slot in qwen_probe.SLOTS)
     if tuple((item.family, item.slot) for item in panel) != expected:
         raise ValueError("paired panel order is not exact")
+    if tokenizer_counts is not None:
+        for arm in PAIRED_ARM_ORDER:
+            _context_gate(panel, tokenizer_count=tokenizer_counts[arm])
+    contexts = quality_contexts
+    if contexts is None and quality_inputs is not None:
+        contexts = prepare_quality_contexts(*quality_inputs)
     base = Path(output_root) if output_root is not None else experiment.DEFAULT_OUTPUT_ROOT
+    _reserve_outputs(
+        output_root=base,
+        probe="paired",
+        identity=experiment_prefix,
+        experiment_ids=(f"{experiment_prefix}-thinking", f"{experiment_prefix}-nonthinking"),
+        artifact_paths=(base / f"{experiment_prefix}-comparison.json",),
+    )
+    panel_paths = {
+        arm: persist_probe_panel(base / f"{experiment_prefix}-{arm}" / "paired-panel.json", panel)
+        for arm in PAIRED_ARM_ORDER
+    }
+    if provider_factories is not None:
+        thinking_provider = provider_factories["thinking"]()
+        nonthinking_provider = provider_factories["nonthinking"]()
     arm_recipes = {"thinking": thinking_recipe, "nonthinking": nonthinking_recipe}
     arm_providers = {"thinking": thinking_provider, "nonthinking": nonthinking_provider}
     arm_paths = {"thinking": (recipe_paths or {}).get("thinking"), "nonthinking": (recipe_paths or {}).get("nonthinking")}
@@ -854,13 +1471,6 @@ def run_paired_smoke(
         arm: _start_store(f"{experiment_prefix}-{arm}", recipe, output_root=base, probe="paired", profile_id=arm, recipe_path=arm_paths[arm])
         for arm, recipe in arm_recipes.items()
     }
-    panel_paths = {arm: persist_probe_panel(stores[arm].experiment_dir / "paired-panel.json", panel) for arm in arm_recipes}
-    if tokenizer_counts is not None:
-        for arm in ("thinking", "nonthinking"):
-            _context_gate(panel, tokenizer_count=tokenizer_counts[arm])
-    contexts = quality_contexts
-    if contexts is None and quality_inputs is not None:
-        contexts = prepare_quality_contexts(*quality_inputs)
     all_calls: list[dict[str, Any]] = []
     pairs: list[dict[str, Any]] = []
     arm_records: dict[str, list[dict[str, Any]]] = {"thinking": [], "nonthinking": []}
@@ -913,9 +1523,12 @@ def run_paired_smoke(
 
 __all__ = [
     "DIAGNOSTIC_PROFILE_ORDER",
+    "ImmutableReservationError",
     "ImmutableSelectionError",
     "PANEL_SCHEMA_VERSION",
+    "ProbeReservation",
     "ProbeCall",
+    "_validate_paired_selection",
     "freeze_selection",
     "prepare_quality_contexts",
     "persist_probe_panel",

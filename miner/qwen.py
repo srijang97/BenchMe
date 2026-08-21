@@ -829,6 +829,7 @@ class QwenClient:
         capsule_sha: Optional[str] = None,
         angle: Optional[str] = None,
         requested_concurrency: Optional[int] = None,
+        attempt_callback: Optional[Callable[[Mapping[str, Any]], None]] = None,
     ) -> LLMResult:
         request_id = request_id or str(uuid.uuid4())
         prompt_sha256 = prompt_sha256 or hashlib.sha256(prompt.encode("utf-8")).hexdigest()
@@ -849,6 +850,11 @@ class QwenClient:
             request_id=request_id,
             recipe_hash=self.recipe.recipe_hash,
         )
+
+        def record_attempt(attempt: dict[str, Any]) -> None:
+            attempts.append(attempt)
+            if attempt_callback is not None:
+                attempt_callback(dict(attempt))
 
         for attempt_number in range(1, max_attempts + 1):
             http_request_id = self.http_request_id_factory()
@@ -902,7 +908,7 @@ class QwenClient:
                 text = state.text
                 if state.finish_reason == "length":
                     attempt.update({"failure": "apparatus", "inference_reason": "output_limit", "outcome": "apparatus"})
-                    attempts.append(attempt)
+                    record_attempt(attempt)
                     return self._result(
                         attempt=attempt,
                         attempts=attempts,
@@ -914,7 +920,7 @@ class QwenClient:
                     )
                 if state.finish_reason != "stop":
                     attempt.update({"failure": "apparatus", "inference_reason": "unknown_finish_reason", "outcome": "apparatus"})
-                    attempts.append(attempt)
+                    record_attempt(attempt)
                     return self._result(
                         attempt=attempt,
                         attempts=attempts,
@@ -930,7 +936,7 @@ class QwenClient:
                 if not valid:
                     reason = validation_reason or "unparseable"
                     attempt.update({"failure": "invalid", "inference_reason": reason, "outcome": "invalid"})
-                    attempts.append(attempt)
+                    record_attempt(attempt)
                     return self._result(
                         attempt=attempt,
                         attempts=attempts,
@@ -941,7 +947,7 @@ class QwenClient:
                         provenance=provenance,
                     )
                 attempt.update({"outcome": "completed"})
-                attempts.append(attempt)
+                record_attempt(attempt)
                 return self._result(
                     attempt=attempt,
                     attempts=attempts,
@@ -968,7 +974,7 @@ class QwenClient:
                     "error_text": str(error),
                     "outcome": "apparatus",
                 })
-                attempts.append(attempt)
+                record_attempt(attempt)
                 return self._result(
                     attempt=attempt,
                     attempts=attempts,
@@ -997,7 +1003,7 @@ class QwenClient:
                     "error_text": str(transport_error),
                     "outcome": "error" if retryable else "apparatus",
                 })
-                attempts.append(attempt)
+                record_attempt(attempt)
                 if not retryable or attempt_number >= max_attempts:
                     return self._result(
                         attempt=attempt,
@@ -1026,7 +1032,7 @@ class QwenClient:
                         "outcome": "error" if retryable else "apparatus",
                     }
                 )
-                attempts.append(attempt)
+                record_attempt(attempt)
                 if not retryable:
                     return self._result(
                         attempt=attempt,
@@ -1060,7 +1066,7 @@ class QwenClient:
                         "outcome": "error" if retryable else "apparatus",
                     }
                 )
-                attempts.append(attempt)
+                record_attempt(attempt)
                 if not retryable or attempt_number >= max_attempts:
                     return self._result(
                         attempt=attempt,

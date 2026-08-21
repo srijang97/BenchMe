@@ -1074,6 +1074,61 @@ def test_retry_exhaustion_is_non_terminal_error_with_exact_delays_and_complete_h
     assert all(row["failure"] == "error" for row in result.attempts)
 
 
+def test_attempt_callback_persists_before_retry_and_interruption_leaves_attempt():
+    opener = FakeOpener([
+        HTTPError("https://qwen.test", 500, "one", {"X-Request-ID": "server-1"}, FakeResponse(b"one", status=500)),
+        _response([
+            _sse_event(_chunk(content='{"spec":"ok","unclear":false}')),
+            _sse_event(_terminal()),
+            _sse_event("[DONE]"),
+        ], headers={"X-Request-ID": "server-2"}),
+    ])
+    persisted = []
+    sleeper_observations = []
+
+    def callback(attempt):
+        persisted.append(dict(attempt))
+        if len(persisted) == 1:
+            raise RuntimeError("interrupt after attempt one")
+
+    client = _client([], opener=opener, sleeper=lambda seconds: sleeper_observations.append((seconds, len(persisted))))
+    with pytest.raises(RuntimeError, match="interrupt after attempt one"):
+        _complete(client, attempt_callback=callback)
+
+    assert len(opener.calls) == 1
+    assert len(persisted) == 1
+    assert persisted[0]["attempt"] == 1
+    assert persisted[0]["retry_count"] == 0
+    assert persisted[0]["http_status"] == 500
+    assert persisted[0]["server_request_id"] == "server-1"
+    assert sleeper_observations == []
+
+
+def test_attempt_callback_receives_each_attempt_with_own_retry_provenance_before_backoff():
+    opener = FakeOpener([
+        HTTPError("https://qwen.test", 500, "one", {"X-Request-ID": "server-1"}, FakeResponse(b"one", status=500)),
+        _response([
+            _sse_event(_chunk(content='{"spec":"ok","unclear":false}')),
+            _sse_event(_terminal()),
+            _sse_event("[DONE]"),
+        ], headers={"X-Request-ID": "server-2"}),
+    ])
+    persisted = []
+    sleeper_observations = []
+    client = _client(
+        [],
+        opener=opener,
+        sleeper=lambda seconds: sleeper_observations.append((seconds, len(persisted))),
+    )
+    result = _complete(client, attempt_callback=lambda attempt: persisted.append(dict(attempt)))
+
+    assert result.ok is True
+    assert [row["attempt"] for row in persisted] == [1, 2]
+    assert [row["retry_count"] for row in persisted] == [0, 1]
+    assert [row["server_request_id"] for row in persisted] == ["server-1", "server-2"]
+    assert sleeper_observations == [(0.5, 1)]
+
+
 @pytest.mark.parametrize(
     "bad_stream,expected_reason",
     [

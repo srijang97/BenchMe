@@ -1437,6 +1437,16 @@ def _print_utf8(text: str) -> None:
     sys.stdout.write(text)
 
 
+def _json_safe(value: Any) -> Any:
+    if isinstance(value, Path):
+        return value.as_posix()
+    if isinstance(value, Mapping):
+        return {str(key): _json_safe(child) for key, child in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_safe(child) for child in value]
+    return value
+
+
 def _pilot_payloads(path: Path, alternate_specs: Path | None) -> tuple[PromptPayload, ...]:
     if alternate_specs is None:
         raise ProbeError("current frozen alternate source is required for the full concurrency panel")
@@ -1602,8 +1612,111 @@ def main(argv: Sequence[str] | None = None) -> int:
         _print_utf8(json.dumps({"selection": str(path)}, sort_keys=True) + "\n")
         return 0
 
+    try:
+        from . import qwen_thinking_probe
+    except ImportError:  # pragma: no cover
+        import qwen_thinking_probe  # type: ignore
+
+    if args.command == "tripwire":
+        payloads = _pilot_payloads(Path(args.capsules), Path(args.alternate_specs))
+        recipe = inference.load_recipe(args.recipe)
+        tokenizer = _load_recipe_tokenizer(args.tokenizer_counts, recipe=recipe, payloads=payloads)
+        enforce_all_context_budgets(
+            payloads,
+            tokenizer=tokenizer,
+            max_output_tokens=DEFAULT_MAX_OUTPUT_TOKENS,
+            server_max_model_length=DEFAULT_MAX_MODEL_LENGTH,
+        )
+        result = qwen_thinking_probe.run_tripwire(
+            payloads,
+            recipe=recipe,
+            provider_factory=lambda: _runtime_provider(args.recipe),
+            tokenizer=tokenizer,
+            experiment_id=args.experiment_id,
+            output_root=args.output_root,
+            recipe_path=args.recipe,
+        )
+        _print_utf8(json.dumps(_json_safe(result), ensure_ascii=False, sort_keys=True) + "\n")
+        return 0 if result["eligible"] else 1
+
+    if args.command == "diagnostic":
+        payloads = _pilot_payloads(Path(args.capsules), Path(args.alternate_specs))
+        all_recipes, recipe_paths = _load_recipe_set_manifest(args.recipe_set)
+        recipes = {profile: all_recipes[profile] for profile in qwen_thinking_probe.DIAGNOSTIC_PROFILE_ORDER}
+        counters = load_recipe_set_tokenizer_counts(Path(args.tokenizer_counts), recipes=all_recipes, payloads=payloads)
+        panel = qwen_thinking_probe.select_diagnostic_panel(payloads)
+        for profile in qwen_thinking_probe.DIAGNOSTIC_PROFILE_ORDER:
+            enforce_context_budget(
+                panel,
+                tokenizer=counters[profile],
+                max_output_tokens=DEFAULT_MAX_OUTPUT_TOKENS,
+                server_max_model_length=DEFAULT_MAX_MODEL_LENGTH,
+            )
+        quality_inputs = (
+            qwen_thinking_probe.generate.load_pilot_capsules(args.capsules),
+            qwen_thinking_probe.generate.record.read_all(qwen_thinking_probe.generate.record.VALIDATED),
+            qwen_thinking_probe.generate._load_frozen_alternate_source(args.alternate_specs),
+        )
+        quality_contexts = qwen_thinking_probe.prepare_quality_contexts(*quality_inputs)
+        result = qwen_thinking_probe.run_diagnostic(
+            payloads,
+            recipes=recipes,
+            provider_factories={
+                profile: (lambda profile=profile: _runtime_provider(str(recipe_paths[profile])))
+                for profile in recipes
+            },
+            tokenizer_counts={profile: counters[profile] for profile in recipes},
+            experiment_prefix=args.experiment_prefix,
+            output_root=args.output_root,
+            recipe_paths={profile: recipe_paths[profile] for profile in recipes},
+            quality_contexts=quality_contexts,
+        )
+        _print_utf8(json.dumps(_json_safe(result), ensure_ascii=False, sort_keys=True) + "\n")
+        return 0 if result["eligible_profiles"] else 1
+
+    if args.command == "paired":
+        payloads = _pilot_payloads(Path(args.capsules), Path(args.alternate_specs))
+        thinking_recipe = inference.load_recipe(args.thinking_recipe)
+        nonthinking_recipe = inference.load_recipe(args.nonthinking_recipe)
+        qwen_thinking_probe._validate_paired_selection(
+            args.selection,
+            thinking_recipe=thinking_recipe,
+            nonthinking_recipe=nonthinking_recipe,
+        )
+        manifest_path = Path(__file__).resolve().parents[1] / "docs" / "miner" / "2026-08-20-qwen-thinking-recipe-set.json"
+        all_recipes, _recipe_paths = _load_recipe_set_manifest(manifest_path)
+        counters = load_recipe_set_tokenizer_counts(Path(args.tokenizer_counts), recipes=all_recipes, payloads=payloads)
+        selection = _read_strict_json(args.selection)
+        profile = selection["profile_id"]
+        panel = qwen_thinking_probe.select_paired_panel(payloads)
+        enforce_context_budget(panel, tokenizer=counters[profile], max_output_tokens=DEFAULT_MAX_OUTPUT_TOKENS, server_max_model_length=DEFAULT_MAX_MODEL_LENGTH)
+        enforce_context_budget(panel, tokenizer=counters["nonthinking-v2"], max_output_tokens=DEFAULT_MAX_OUTPUT_TOKENS, server_max_model_length=DEFAULT_MAX_MODEL_LENGTH)
+        quality_inputs = (
+            qwen_thinking_probe.generate.load_pilot_capsules(args.capsules),
+            qwen_thinking_probe.generate.record.read_all(qwen_thinking_probe.generate.record.VALIDATED),
+            qwen_thinking_probe.generate._load_frozen_alternate_source(args.alternate_specs),
+        )
+        quality_contexts = qwen_thinking_probe.prepare_quality_contexts(*quality_inputs)
+        result = qwen_thinking_probe.run_paired_smoke(
+            panel,
+            thinking_recipe=thinking_recipe,
+            nonthinking_recipe=nonthinking_recipe,
+            provider_factories={
+                "thinking": lambda: _runtime_provider(args.thinking_recipe),
+                "nonthinking": lambda: _runtime_provider(args.nonthinking_recipe),
+            },
+            selection_path=args.selection,
+            experiment_prefix=args.experiment_prefix,
+            output_root=args.output_root,
+            recipe_paths={"thinking": args.thinking_recipe, "nonthinking": args.nonthinking_recipe},
+            tokenizer_counts={"thinking": counters[profile], "nonthinking": counters["nonthinking-v2"]},
+            quality_contexts=quality_contexts,
+        )
+        _print_utf8(json.dumps(_json_safe(result), ensure_ascii=False, sort_keys=True) + "\n")
+        return 0 if all(arm["eligible"] for arm in result["arms"].values()) else 1
+
     payloads = _pilot_payloads(Path(args.capsules), Path(args.alternate_specs))
-    if args.command in {"tripwire", "longest", "concurrency"}:
+    if args.command in {"longest", "concurrency"}:
         recipe = inference.load_recipe(args.recipe)
         tokenizer = (
             _load_recipe_tokenizer(args.tokenizer_counts, recipe=recipe, payloads=payloads)

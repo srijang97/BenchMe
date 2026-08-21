@@ -382,11 +382,26 @@ only and reasoning excluded:
 python miner/qwen_probe.py paired --thinking-recipe <selected-thinking-recipe> --nonthinking-recipe miner/recipes/qwen3.8-27b-bf16-nonthinking-v2.json --selection docs/miner/2026-08-20-qwen-thinking-selection.json --experiment-prefix qwen38-thinking-paired-smoke-v1 --capsules docs/miner/2026-08-15-pilot-capsules.json --alternate-specs docs/miner/2026-08-19-qwen-paired-alternate-specs.json --tokenizer-counts docs/miner/2026-08-20-qwen-thinking-tokenizer-counts-v2.json --output-root miner/out/inference
 ```
 
+The repaired runner first creates retained, race-safe reservations for every
+experiment root and panel/result artifact. Any existing root, reservation,
+panel, or comparison—including byte-identical content—fails before endpoint or
+client construction. A failed run retains its marker and cannot be rerun under
+the same ID/prefix. The Task-7 store is probe-only and creates no production
+`patches`, `specs`, `probes`, or manifests.
+
 The report records exact prompt/schema/seed identities, output hashes/paths,
-HTTP and finish gates, channel classification, nullable token telemetry,
-TTFT/latency/retries, and warm cost at exactly `$2.29/hour`. No weighted winner
-is computed. This calibration is reliability evidence only; it does not
-authorize a 30-capsule thinking pilot or concurrency run.
+every persisted attempt's outcome/failure/inference reason/queue time/HTTP/
+finish/schema/channel/request and server IDs/retry/token/timing/accounting
+fields, and warm cost at exactly `$2.29/hour`. Qwen retry attempts are persisted
+by a controller callback before retry/backoff; interruption leaves the last
+attempt durable. Structural selection recomputes from the persisted evidence,
+and the paired gate rehashes the diagnostic/selection and authenticates both
+approved recipe entries plus Task-6 tokenizer maps before constructing either
+client. Final content must be one complete trimmed schema-conforming JSON value;
+prose, fences, multiple values, and visible reasoning contamination fail
+closed. No weighted winner is computed. This calibration is reliability
+evidence only; it does not authorize a 30-capsule thinking pilot or concurrency
+run.
 
 ## Production pilot: qwen38-27b-bf16-nonthinking-pilot-v1
 

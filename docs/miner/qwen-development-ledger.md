@@ -1564,3 +1564,28 @@ or worktree deletion occurred. Delegated reviewer tools were unavailable in
 this session; no independent delegated approval is claimed. Required commit
 message: `feat(miner): add Qwen thinking calibration smoke`; final SHA is in the
 Task 7 report after commit verification.
+
+## Checkpoint 2026-08-21 — Task 7 deep-review repair
+
+The independent Task 7 review returned `REQUEST CHANGES`. Codex Agent 2 is
+repairing the existing implementation in the same checkout; Task 8 and live
+work remain explicitly out of scope. The repair replaces `experiment.RunStore`
+for this surface with a Task-7-local probe-only store, retaining only the
+generic `experiment.append_attempts`/raw-byte behavior needed for evidence.
+
+The repair adds retained atomic reservations for every tripwire root, four
+diagnostic roots/prefix, paired arm roots/prefix, panel, and comparison target;
+reservations fail closed on rerun, collision, construction error, and races.
+`QwenClient` receives one optional controller callback after each finalized
+transport attempt and before retry/backoff, preserving per-attempt outcome,
+HTTP/finish/channel/schema, IDs, timing, telemetry, retry index, and hashes.
+Diagnostic/selection/paired artifacts are rehashed and structurally revalidated
+against the exact Task 3 recipe-set entries and Task 6 maps before any provider
+factory. Final content is one strict JSON value; quality flags use generated
+diff/no-change, gutter, syntax, and drift checks with required region headers
+excluded from diff-marker detection. Reports render explicit attempt status and
+actual supplied-store paths, with reasoning excluded and cost fixed at
+`$2.29/hour`.
+
+Repair TDD evidence and final verification are recorded in the Task 7 report;
+the prior 1968c276 completion claim is superseded by this repair checkpoint.

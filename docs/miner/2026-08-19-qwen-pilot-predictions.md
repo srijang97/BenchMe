@@ -3,6 +3,16 @@
 **Artifact version:** `2026-08-19.v5`
 **Pre-call status:** frozen documentation; commit gate remains with Codex Agent 2
 **Live status:** v4 nonthinking smoke PASS; v4 thinking recipe REJECT at first spec; no pilot/concurrency call yet.
+**Task 7 deep-review repair amendment (2026-08-21):** The initial Task 7
+implementation was rejected by independent review and is being repaired before
+any live gate. The repaired contract requires retained atomic reservations and
+probe-only output roots before provider construction; per-transport-attempt
+callback persistence before retry/backoff; strict rehash/revalidation of the
+diagnostic, selection, approved Task 3 recipe entries, and Task 6 tokenizer
+maps; one complete schema-conforming JSON value with prose/fence/multiple-value
+outputs rejected; and quality flags based on generated diffs, no-change, gutters,
+syntax, and drift. No predictions, denominator, recipe, prompt, seed, or
+historical artifact is changed by this repair; no live call has occurred.
 **Task 7 implementation amendment (2026-08-21):** the retired six-call smoke is not
 being resumed or repaired. The reviewed calibration surface is a new, uncalled
 sequence: one corrected-serving tripwire, exactly 12 serial diagnostic calls

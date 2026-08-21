@@ -41,6 +41,42 @@ model-independent.
 
 ## Session register
 
+### codex agent 2 - 2026-08-21 (Task 7 deep-review repair)
+
+- **Model / surface**: GPT-5 Codex desktop
+- **Scope**: Repair the existing Task 7 implementation after the independent
+  deep review returned `REQUEST CHANGES`; Task 8 and live work remain out of
+  scope.
+- **Inputs read**: the prior Task 7 implementation/report, review findings,
+  `miner/qwen.py`, `miner/qwen_probe.py`, probe tests, Qwen client tests,
+  experiment/splice/generation interfaces, and the Task 7 runbook/predictions/
+  ledger/log entries.
+- **Artifacts produced**: Task-7-local retained reservation and probe store,
+  strict artifact/selection validation, per-attempt Qwen callback persistence,
+  strict JSON/quality/report repairs, CLI preflight/serialization repairs, and
+  grouped regression tests. Documentation/report repair evidence is updated in
+  the owned Task 7 paths.
+- **Decisions made**:
+  - reserve one retained marker plus every tripwire/diagnostic/paired root and
+    result/panel target atomically before provider factories are invoked;
+  - keep Task 7 storage probe-only so no production `patches`, `specs`,
+    `probes`, or manifests are created;
+  - add only an optional `QwenClient.complete(..., attempt_callback=...)`
+    controller hook; legacy Qwen callers remain compatible;
+  - validate exact diagnostic evidence, approved Task 3 recipe identities,
+    selection hashes/rationale, and Task 6 tokenizer maps before paired client
+    construction;
+  - require one complete trimmed JSON value, use unified diff/no-change and
+    explicit gutter/diff-marker detection, and render per-attempt status without
+    reasoning text.
+- **Conclusions overturned**: the prior Task 7 report's completion claim is
+  superseded by the independent review; its original commit remains the repair
+  base and no historical artifacts are mutated.
+- **Open questions left**: final repair-suite and full-miner verification plus
+  the repair commit remain the completion gate.
+- **Boundaries**: no live endpoint/model/tokenizer call, SSH, Lambda/container,
+  experiment execution, historical mutation, Task 8, push, PR, or merge.
+
 ### codex agent 2 - 2026-08-21 (Task 7 bounded thinking calibration runner)
 
 - **Model / surface**: GPT-5 Codex desktop

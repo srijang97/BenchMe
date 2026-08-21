@@ -2,6 +2,8 @@ import hashlib
 import json
 from pathlib import Path
 import sys
+import threading
+from types import SimpleNamespace
 
 import pytest
 
@@ -10,6 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import experiment
 import inference
 import qwen_probe
+import regions
 try:
     import qwen_thinking_probe
 except ModuleNotFoundError:
@@ -292,6 +295,8 @@ def test_diagnostic_is_twelve_serial_calls_in_profile_then_family_order_and_pers
     assert not (tmp_path / "inference" / "patches").exists()
     assert not (tmp_path / "inference" / "specs").exists()
     assert not list((tmp_path / "inference").rglob("manifest.jsonl"))
+    assert not any(path.name in {"patches", "specs", "probes"} for path in (tmp_path / "inference").rglob("*"))
+    assert not any(path.name.endswith(("-spec.json", "-patch.json", "manifest.json", "manifest.jsonl")) for path in (tmp_path / "inference").rglob("*"))
 
 
 def test_diagnostic_eliminates_only_failed_candidate_and_still_runs_all_twelve_calls(tmp_path):
@@ -357,10 +362,186 @@ def test_freeze_selection_requires_eligible_profile_and_refuses_overwrite(tmp_pa
         )
 
 
+@pytest.mark.parametrize("tamper", ["eligible", "panel_sha256", "profile_order", "recipe_hash"])
+def test_freeze_selection_recomputes_diagnostic_evidence_and_rejects_tamper(tmp_path, tamper):
+    recipes = _recipes()
+    result = qwen_thinking_probe.run_diagnostic(
+        _payloads(),
+        recipes={profile: recipes[profile] for profile in THINKING_PROFILES},
+        providers={profile: FakeProvider() for profile in THINKING_PROFILES},
+        tokenizer_counts={profile: (lambda prompt: 1) for profile in THINKING_PROFILES},
+        experiment_prefix=f"tamper-{tamper}",
+        output_root=tmp_path / "probe",
+        recipe_paths={profile: RECIPE_DIR / RECIPE_FILES[profile] for profile in THINKING_PROFILES},
+    )
+    diagnostic_path = Path(result["comparison_json"])
+    document = json.loads(diagnostic_path.read_text(encoding="utf-8"))
+    if tamper == "eligible":
+        document["candidates"][THINKING_PROFILES[0]]["eligible"] = False
+    elif tamper == "panel_sha256":
+        document["panel_sha256"] = "0" * 64
+    elif tamper == "profile_order":
+        document["profile_order"].append("extra-profile")
+    else:
+        document["candidates"][THINKING_PROFILES[0]]["recipe_hash"] = "0" * 64
+    diagnostic_path.write_text(json.dumps(document, sort_keys=True), encoding="utf-8")
+
+    with pytest.raises(qwen_thinking_probe.ImmutableSelectionError):
+        qwen_thinking_probe.freeze_selection(
+            diagnostic_path,
+            THINKING_PROFILES[0],
+            recipe_path=RECIPE_DIR / RECIPE_FILES[THINKING_PROFILES[0]],
+            output_path=tmp_path / "selection.json",
+        )
+
+
+def test_qwen_retry_attempts_are_persisted_by_task7_store_before_summary(tmp_path):
+    recipes = _recipes()
+    observed = []
+
+    class RetrySummaryProvider:
+        def complete(self, prompt, schema, seed, *, attempt_callback, **kwargs):
+            first = {
+                "attempt": 1,
+                "retry_count": 0,
+                "timestamp": "2026-08-21T00:00:00+00:00",
+                "http_status": 503,
+                "finish_reason": None,
+                "channel_classification": "empty",
+                "outcome": "error",
+                "failure": "error",
+                "inference_reason": "http_503",
+                "raw_response_text": "retry-one",
+                "elapsed_ms": 3.0,
+            }
+            second = {
+                "attempt": 2,
+                "retry_count": 1,
+                "timestamp": "2026-08-21T00:00:01+00:00",
+                "http_status": 200,
+                "finish_reason": "stop",
+                "channel_classification": "content_only",
+                "outcome": "completed",
+                "failure": None,
+                "inference_reason": None,
+                "raw_response_text": json.dumps(_body("spec")),
+                "elapsed_ms": 4.0,
+            }
+            attempt_callback(first)
+            observed.append("after-first")
+            attempt_callback(second)
+            return inference.LLMResult(
+                text=second["raw_response_text"],
+                tool_events=0,
+                cost_usd=0.0,
+                elapsed_ms=4.0,
+                num_turns=1,
+                rc=0,
+                ok=True,
+                failure=None,
+                reason=None,
+                finish_reason="stop",
+                attempts=(first, second),
+            )
+
+    result = qwen_thinking_probe.run_tripwire(
+        _payloads(),
+        recipe=recipes[THINKING_PROFILES[0]],
+        provider=RetrySummaryProvider(),
+        tokenizer=lambda prompt: 1,
+        experiment_id="retry-provenance",
+        output_root=tmp_path / "probe",
+    )
+    rows = [json.loads(line) for line in Path(result["calls_path"]).read_text(encoding="utf-8").splitlines()]
+    assert observed == ["after-first"]
+    assert [row["retry_count"] for row in rows] == [0, 1]
+    assert [row["http_status"] for row in rows] == [503, 200]
+    assert result["call"]["attempt_count"] == 2
+    assert result["call"]["retry_count"] == 1
+
+
+def test_tripwire_cli_serializes_paths_and_makes_one_fake_call_without_endpoint(tmp_path, monkeypatch, capsys):
+    provider = FakeProvider()
+    constructed = []
+    monkeypatch.setattr(qwen_probe, "_pilot_payloads", lambda capsules, alternate: _payloads())
+    monkeypatch.setattr(qwen_probe, "_load_recipe_tokenizer", lambda *args, **kwargs: lambda prompt: 1)
+
+    def fake_runtime(recipe_path):
+        constructed.append(recipe_path)
+        return provider
+
+    monkeypatch.setattr(qwen_probe, "_runtime_provider", fake_runtime)
+    recipe_path = RECIPE_DIR / RECIPE_FILES[THINKING_PROFILES[0]]
+    rc = qwen_probe.main(
+        [
+            "tripwire",
+            "--recipe", str(recipe_path),
+            "--experiment-id", "cli-tripwire",
+            "--capsules", str(tmp_path / "capsules.json"),
+            "--alternate-specs", str(tmp_path / "alternate.json"),
+            "--tokenizer-counts", str(tmp_path / "counts.json"),
+            "--output-root", str(tmp_path / "probe"),
+        ]
+    )
+    output = capsys.readouterr().out
+    document = json.loads(output)
+    assert rc == 0
+    assert document["call_count"] == 1
+    assert len(provider.calls) == 1
+    assert len(constructed) == 1
+    assert isinstance(document["comparison_json"], str)
+
+
+def test_paired_preflight_rehashes_selection_and_constructs_no_provider_on_tamper(tmp_path):
+    recipes = _recipes()
+    diagnostic = qwen_thinking_probe.run_diagnostic(
+        _payloads(),
+        recipes={profile: recipes[profile] for profile in THINKING_PROFILES},
+        providers={profile: FakeProvider() for profile in THINKING_PROFILES},
+        tokenizer_counts={profile: (lambda prompt: 1) for profile in THINKING_PROFILES},
+        experiment_prefix="paired-preflight-diagnostic",
+        output_root=tmp_path / "diagnostic",
+        recipe_paths={profile: RECIPE_DIR / RECIPE_FILES[profile] for profile in THINKING_PROFILES},
+    )
+    selection = tmp_path / "selection.json"
+    qwen_thinking_probe.freeze_selection(
+        diagnostic["comparison_json"],
+        THINKING_PROFILES[0],
+        recipe_path=RECIPE_DIR / RECIPE_FILES[THINKING_PROFILES[0]],
+        output_path=selection,
+    )
+    document = json.loads(selection.read_text(encoding="utf-8"))
+    document["diagnostic_sha256"] = "0" * 64
+    selection.write_text(json.dumps(document, sort_keys=True), encoding="utf-8")
+    constructed = []
+
+    def factory():
+        constructed.append("constructed")
+        return FakeProvider()
+
+    with pytest.raises(qwen_thinking_probe.ImmutableSelectionError):
+        qwen_thinking_probe.run_paired_smoke(
+            qwen_thinking_probe.select_paired_panel(_payloads()),
+            thinking_recipe=recipes[THINKING_PROFILES[0]],
+            nonthinking_recipe=recipes["nonthinking-v2"],
+            provider_factories={"thinking": factory, "nonthinking": factory},
+            selection_path=selection,
+            experiment_prefix="paired-preflight",
+            output_root=tmp_path / "paired",
+            recipe_paths={
+                "thinking": RECIPE_DIR / RECIPE_FILES[THINKING_PROFILES[0]],
+                "nonthinking": RECIPE_DIR / RECIPE_FILES["nonthinking-v2"],
+            },
+            tokenizer_counts={"thinking": lambda prompt: 1, "nonthinking": lambda prompt: 1},
+        )
+    assert constructed == []
+
+
 def test_paired_smoke_makes_eighteen_serial_alternating_calls_and_rejects_one_arm_but_renders_both(tmp_path):
     recipes = _recipes()
     thinking_calls = []
     nonthinking_calls = []
+    shared_calls = []
 
     class OrderedProvider(FakeProvider):
         def __init__(self, calls, **kwargs):
@@ -369,6 +550,7 @@ def test_paired_smoke_makes_eighteen_serial_alternating_calls_and_rejects_one_ar
 
         def __call__(self, call):
             self.external_calls.append((call.arm, call.family, call.slot))
+            shared_calls.append((call.arm, call.family, call.slot))
             return super().__call__(call)
 
     thinking = OrderedProvider(thinking_calls)
@@ -392,6 +574,7 @@ def test_paired_smoke_makes_eighteen_serial_alternating_calls_and_rejects_one_ar
     assert [row["arm"] for row in result["calls"]] == [
         arm for pair in range(9) for arm in (("thinking", "nonthinking") if pair % 2 == 0 else ("nonthinking", "thinking"))
     ]
+    assert shared_calls == [(row["arm"], row["family"], row["slot"]) for row in result["calls"]]
     for pair in range(9):
         left, right = result["calls"][2 * pair : 2 * pair + 2]
         assert left["prompt_sha256"] == right["prompt_sha256"]
@@ -420,3 +603,208 @@ def test_cli_parser_contains_reviewed_task7_commands():
         "select",
         "paired",
     }
+
+
+def test_tripwire_rerun_rejects_existing_root_before_provider_invocation(tmp_path):
+    recipes = _recipes()
+    first_provider = FakeProvider()
+    kwargs = {
+        "payloads": _payloads(),
+        "recipe": recipes[THINKING_PROFILES[0]],
+        "tokenizer": lambda prompt: 1,
+        "experiment_id": "tripwire-rerun",
+        "output_root": tmp_path / "probe",
+    }
+    qwen_thinking_probe.run_tripwire(provider=first_provider, **kwargs)
+
+    second_provider = FakeProvider()
+    with pytest.raises(qwen_thinking_probe.ImmutableReservationError):
+        qwen_thinking_probe.run_tripwire(provider=second_provider, **kwargs)
+    assert len(first_provider.calls) == 1
+    assert second_provider.calls == []
+
+
+def test_diagnostic_reservation_is_atomic_and_provider_factories_are_not_constructed_on_race(tmp_path):
+    constructed = []
+    provider_calls = []
+    barrier = threading.Barrier(2)
+
+    def run_once():
+        barrier.wait()
+        reservation = qwen_thinking_probe._reserve_outputs(
+            output_root=tmp_path / "probe",
+            probe="diagnostic",
+            identity="raced-diagnostic",
+            experiment_ids=tuple(f"raced-diagnostic-{profile}" for profile in THINKING_PROFILES),
+            artifact_paths=(tmp_path / "probe" / "raced-diagnostic-panel.json",),
+        )
+        constructed.append(reservation.marker_path)
+        provider_calls.append("constructed-after-reservation")
+
+    results = []
+    errors = []
+    threads = [threading.Thread(target=lambda: _capture(run_once, results, errors)) for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert len(results) == 1
+    assert len(errors) == 1
+    assert isinstance(errors[0], qwen_thinking_probe.ImmutableReservationError)
+    assert len(constructed) == 1
+    assert provider_calls == ["constructed-after-reservation"]
+
+
+def _capture(function, results, errors):
+    try:
+        results.append(function())
+    except Exception as exc:  # test helper records the race loser
+        errors.append(exc)
+
+
+def test_diagnostic_reservation_marker_is_retained_after_provider_error(tmp_path):
+    recipes = _recipes()
+    calls = []
+
+    def factory():
+        calls.append("constructed")
+        raise RuntimeError("construction interruption")
+
+    kwargs = {
+        "payloads": _payloads(),
+        "recipes": {profile: recipes[profile] for profile in THINKING_PROFILES},
+        "provider_factories": {profile: factory for profile in THINKING_PROFILES},
+        "tokenizer_counts": {profile: (lambda prompt: 1) for profile in THINKING_PROFILES},
+        "experiment_prefix": "retained-reservation",
+        "output_root": tmp_path / "probe",
+        "recipe_paths": {profile: RECIPE_DIR / RECIPE_FILES[profile] for profile in THINKING_PROFILES},
+    }
+    with pytest.raises(RuntimeError, match="construction interruption"):
+        qwen_thinking_probe.run_diagnostic(**kwargs)
+    assert calls == ["constructed"]
+
+    with pytest.raises(qwen_thinking_probe.ImmutableReservationError):
+        qwen_thinking_probe.run_diagnostic(**kwargs)
+    assert calls == ["constructed"]
+
+
+def test_diagnostic_quality_context_is_prepared_before_provider_factory(tmp_path):
+    recipes = _recipes()
+    events = []
+
+    def factory():
+        events.append("provider")
+        return FakeProvider()
+
+    def contexts(*args):
+        events.append("quality")
+        raise ValueError("quality input malformed")
+
+    original = qwen_thinking_probe.prepare_quality_contexts
+    qwen_thinking_probe.prepare_quality_contexts = contexts
+    try:
+        with pytest.raises(ValueError, match="quality input malformed"):
+            qwen_thinking_probe.run_diagnostic(
+                _payloads(),
+                recipes={profile: recipes[profile] for profile in THINKING_PROFILES},
+                provider_factories={profile: factory for profile in THINKING_PROFILES},
+                tokenizer_counts={profile: (lambda prompt: 1) for profile in THINKING_PROFILES},
+                quality_inputs=(object(), object(), object()),
+                experiment_prefix="quality-before-provider",
+                output_root=tmp_path / "probe",
+                recipe_paths={profile: RECIPE_DIR / RECIPE_FILES[profile] for profile in THINKING_PROFILES},
+            )
+    finally:
+        qwen_thinking_probe.prepare_quality_contexts = original
+    assert events == ["quality"]
+
+
+@pytest.mark.parametrize(
+    "contaminated",
+    [
+        "reasoning before {\"spec\":\"ok\",\"unclear\":false}",
+        "{\"spec\":\"ok\",\"unclear\":false} after prose",
+        "```json\n{\"spec\":\"ok\",\"unclear\":false}\n```",
+        "{\"spec\":\"ok\",\"unclear\":false}{\"spec\":\"again\",\"unclear\":false}",
+    ],
+)
+def test_structural_gate_rejects_any_nonexact_json_content(tmp_path, contaminated):
+    class ContaminatedProvider(FakeProvider):
+        def __call__(self, call):
+            self.calls.append(call)
+            result = _result(call.family)
+            result["text"] = contaminated
+            result["raw_response_text"] = contaminated
+            return result
+
+    result = qwen_thinking_probe.run_tripwire(
+        _payloads(),
+        recipe=_recipes()[THINKING_PROFILES[0]],
+        provider=ContaminatedProvider(),
+        tokenizer=lambda prompt: 1,
+        experiment_id=f"strict-json-{len(contaminated)}",
+        output_root=tmp_path / "probe",
+    )
+    assert result["eligible"] is False
+    assert any(reason.startswith(("unparseable:", "schema_invalid:")) for reason in result["failure_reasons"])
+
+
+def test_quality_flags_use_diff_for_no_change_gutter_and_required_region_header():
+    context = SimpleNamespace(
+        sources_parent={"a.py": "value = 1\n"},
+        regions_by_path={"a.py": [regions.Region(start=1, end=1, kind="function", name="target")]},
+        mutable_paths=("a.py",),
+    )
+    no_change = qwen_thinking_probe._quality_flags(
+        "semantic",
+        {
+            "region": "# --- function target (lines 1-1) ---\nvalue = 1\n",
+            "why_wrong": "why",
+            "distinguishing_input": "input",
+            "confidence": "high",
+        },
+        context,
+    )
+    gutter = qwen_thinking_probe._quality_flags(
+        "semantic",
+        {
+            "region": "# --- function target (lines 1-1) ---\n    1   value = 2\n",
+            "why_wrong": "why",
+            "distinguishing_input": "input",
+            "confidence": "high",
+        },
+        context,
+    )
+    changed = qwen_thinking_probe._quality_flags(
+        "alternate",
+        {"full_file": "value = 2\n", "approach": "other", "confidence": "high"},
+        context,
+    )
+    assert "no_change" in no_change["flags"]
+    assert no_change["substantive"] is False
+    assert "line_gutter" in gutter["flags"]
+    assert "diff_marker" not in gutter["flags"]
+    assert changed["substantive"] is True
+
+
+def test_comparison_markdown_renders_attempt_status_fields_and_store_paths(tmp_path):
+    result = qwen_thinking_probe.run_tripwire(
+        _payloads(),
+        recipe=_recipes()[THINKING_PROFILES[0]],
+        provider=FakeProvider(),
+        tokenizer=lambda prompt: 1,
+        experiment_id="report-fields",
+        output_root=tmp_path / "actual-output",
+    )
+    row = result["call"]
+    markdown = Path(result["comparison_markdown"]).read_text(encoding="utf-8")
+    assert Path(row["calls_path"]).resolve().is_relative_to((tmp_path / "actual-output").resolve())
+    assert row["attempt_count"] == 1
+    assert row["attempts"][0]["outcome"] == "completed"
+    for field in ("HTTP", "outcome", "schema", "request", "server", "retry"):
+        assert field.lower() in markdown.lower()
+    assert "miner/out/inference" not in json.dumps(result)
+    assert not list((tmp_path / "actual-output").rglob("patches"))
+    assert not list((tmp_path / "actual-output").rglob("specs"))
+    assert not list((tmp_path / "actual-output").rglob("manifest.jsonl"))
