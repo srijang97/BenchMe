@@ -1711,3 +1711,17 @@ run `848 passed, 4 skipped in 2291.19s`. Fresh Sol approval, whole-branch
 review PASS, and founder live authorization remain pending. Any new Critical or
 Important integrity finding in the next Sol review is an automatic
 single-ledger `REDESIGN` trigger; no further salvage round is authorized.
+
+## Checkpoint 2026-08-21 — Task 7 live-gate CLI wiring repair
+
+The bounded `select` CLI regression now exercises the existing local
+twelve-call diagnostic fixture through `qwen_probe.main(["select", ...])`.
+The stale `recipe_path` keyword was removed from the dispatch, and the two
+runbook commands now point to committed `miner/out/validated.jsonl`.
+
+TDD evidence: RED reproduced `TypeError: freeze_selection() got an unexpected
+keyword argument 'recipe_path'`; GREEN was `1 passed in 63.75s`; nearest
+parser/select tests were `2 passed in 0.06s`. `py_compile` was limited to
+`miner/qwen_probe.py`, and `git diff --check` passed. No live model/tokenizer,
+endpoint, SSH, Lambda, container, experiment, or artifact work occurred; the
+live gate remains closed.

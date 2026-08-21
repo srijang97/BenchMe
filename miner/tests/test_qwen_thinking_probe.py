@@ -893,6 +893,39 @@ def test_diagnostic_cli_uses_authoritative_sources_without_derived_payload_input
     assert "quality_inputs" not in captured
 
 
+def test_select_cli_freezes_existing_twelve_call_diagnostic_fixture(tmp_path, capsys):
+    recipes = _recipes()
+    diagnostic = _run_diagnostic_compat(
+        _payloads(),
+        recipes={profile: recipes[profile] for profile in THINKING_PROFILES},
+        providers={profile: FakeProvider() for profile in THINKING_PROFILES},
+        tokenizer_counts={profile: (lambda prompt: 1) for profile in THINKING_PROFILES},
+        experiment_prefix="select-cli-diagnostic",
+        output_root=tmp_path / "diagnostic",
+        recipe_paths={profile: RECIPE_DIR / RECIPE_FILES[profile] for profile in THINKING_PROFILES},
+    )
+    assert diagnostic["call_count"] == 12
+
+    recipe_path = RECIPE_DIR / RECIPE_FILES[THINKING_PROFILES[0]]
+    selection_root = tmp_path / "selection"
+    rc = qwen_probe.main(
+        [
+            "select",
+            "--diagnostic", diagnostic["comparison_json"],
+            "--profile-id", THINKING_PROFILES[0],
+            "--recipe", str(recipe_path),
+            "--selection-experiment-id", "select-cli-selection",
+            "--selection-output-root", str(selection_root),
+        ]
+    )
+
+    assert rc == 0
+    output = json.loads(capsys.readouterr().out)
+    selection_path = Path(output["selection"])
+    assert selection_path == selection_root / "select-cli-selection" / "selection.json"
+    assert json.loads(selection_path.read_text(encoding="utf-8"))["profile_id"] == THINKING_PROFILES[0]
+
+
 def test_paired_preflight_rehashes_selection_and_constructs_no_provider_on_tamper(tmp_path):
     recipes = _recipes()
     diagnostic = _run_diagnostic_compat(

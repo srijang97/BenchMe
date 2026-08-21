@@ -41,6 +41,25 @@ model-independent.
 
 ## Session register
 
+### codex agent 2 - 2026-08-21 (Task 7 live-gate CLI wiring repair)
+
+- **Model / surface**: GPT-5 Codex desktop
+- **Scope**: Verify and repair the bounded Task 7 `select` CLI dispatch and two
+  stale validated-ledger paths; no live gate or experiment work.
+- **Inputs read**: current `qwen_probe.py`, `qwen_thinking_probe.py`, focused
+  Qwen probe tests, committed `miner/out/validated.jsonl`, and Task 7 logs.
+- **Artifacts produced**: one `qwen_probe.main(["select", ...])` regression,
+  one stale-keyword removal, and exactly two runbook path corrections.
+- **Conclusions overturned**: none.
+- **TDD / verification**: RED reproduced `TypeError: freeze_selection() got an
+  unexpected keyword argument 'recipe_path'` after the local 12-call fixture;
+  GREEN was `1 passed in 63.75s`; nearest parser/select tests were `2 passed in
+  0.06s`. `py_compile` and `git diff --check` exited successfully.
+- **Boundaries**: no model/tokenizer/endpoint call, SSH, Lambda, container,
+  experiment, artifact mutation, push, PR, merge, or Task 8 work occurred.
+- **Open questions left**: live gate remains closed; independent review and
+  founder authorization remain pending.
+
 ### codex agent 2 - 2026-08-21 (Task 7 SALVAGE_FINAL finalization)
 
 - **Model / surface**: GPT-5 Codex desktop

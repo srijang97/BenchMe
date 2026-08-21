@@ -367,7 +367,7 @@ eliminated on its own structural failure; the other candidates still receive
 their pre-registered three calls:
 
 ```powershell
-python miner/qwen_probe.py diagnostic --recipe-set docs/miner/2026-08-20-qwen-thinking-recipe-set.json --experiment-prefix qwen38-thinking-diagnostic-v1 --capsules docs/miner/2026-08-15-pilot-capsules.json --validated miner/out/records/validated.jsonl --alternate-specs docs/miner/2026-08-19-qwen-paired-alternate-specs.json --tokenizer-counts docs/miner/2026-08-20-qwen-thinking-tokenizer-counts-v2.json --output-root miner/out/inference
+python miner/qwen_probe.py diagnostic --recipe-set docs/miner/2026-08-20-qwen-thinking-recipe-set.json --experiment-prefix qwen38-thinking-diagnostic-v1 --capsules docs/miner/2026-08-15-pilot-capsules.json --validated miner/out/validated.jsonl --alternate-specs docs/miner/2026-08-19-qwen-paired-alternate-specs.json --tokenizer-counts docs/miner/2026-08-20-qwen-thinking-tokenizer-counts-v2.json --output-root miner/out/inference
 ```
 
 Audit the diagnostic JSON, then freeze one structurally eligible exact profile.
@@ -397,7 +397,7 @@ pass all nine structural gates; failures remain rendered with final answers
 only and reasoning excluded:
 
 ```powershell
-python miner/qwen_probe.py paired --thinking-recipe <selected-thinking-recipe> --nonthinking-recipe miner/recipes/qwen3.8-27b-bf16-nonthinking-v2.json --selection miner/out/inference/qwen38-thinking-selection-v1/selection.json --experiment-prefix qwen38-thinking-paired-smoke-v1 --capsules docs/miner/2026-08-15-pilot-capsules.json --validated miner/out/records/validated.jsonl --alternate-specs docs/miner/2026-08-19-qwen-paired-alternate-specs.json --tokenizer-counts docs/miner/2026-08-20-qwen-thinking-tokenizer-counts-v2.json --output-root miner/out/inference
+python miner/qwen_probe.py paired --thinking-recipe <selected-thinking-recipe> --nonthinking-recipe miner/recipes/qwen3.8-27b-bf16-nonthinking-v2.json --selection miner/out/inference/qwen38-thinking-selection-v1/selection.json --experiment-prefix qwen38-thinking-paired-smoke-v1 --capsules docs/miner/2026-08-15-pilot-capsules.json --validated miner/out/validated.jsonl --alternate-specs docs/miner/2026-08-19-qwen-paired-alternate-specs.json --tokenizer-counts docs/miner/2026-08-20-qwen-thinking-tokenizer-counts-v2.json --output-root miner/out/inference
 ```
 
 The SALVAGE runner creates exactly one retained transaction root per probe

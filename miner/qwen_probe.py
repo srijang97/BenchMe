@@ -1610,7 +1610,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         path = qwen_thinking_probe.freeze_selection(
             args.diagnostic,
             args.profile_id,
-            recipe_path=args.recipe,
             selection_experiment_id=args.selection_experiment_id,
             selection_output_root=args.selection_output_root,
         )
