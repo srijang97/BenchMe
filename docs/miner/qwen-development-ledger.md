@@ -1682,4 +1682,6 @@ passed`; tokenizer/probe was `76 passed`; generation/inference/Qwen/report was
 `184 passed`; and full miner was `837 passed, 4 skipped`. `py_compile` and
 `git diff --check` exited `0`. No live work, Task 8, historical mutation,
 push, PR, or merge occurred. Fresh Sol approval and whole-branch review PASS
-remain required; repair commits are the next checkpoint action.
+remain required. Code repair is `8e5e26415661e02fd88620dcd67ccb87da93403b`,
+audit docs are `461e722ab3390255a2ce295d307b0078e83e8f51`, and the runbook path
+correction is `47694bdb50cba17e7bdd8ae97c160412bf255eaa`.

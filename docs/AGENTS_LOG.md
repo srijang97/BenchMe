@@ -75,7 +75,10 @@ model-independent.
   experiment execution, historical mutation, pilot, concurrency, push, PR,
   merge, or Task 8 work.
 - **Open questions left**: fresh Sol approval, then whole-branch review PASS,
-  then separate founder live authorization; repair commits are pending.
+  then separate founder live authorization. Repair commits are
+  `8e5e26415661e02fd88620dcd67ccb87da93403b`,
+  `461e722ab3390255a2ce295d307b0078e83e8f51`, and runbook path correction
+  `47694bdb50cba17e7bdd8ae97c160412bf255eaa`.
 
 ### codex agent 2 - 2026-08-21 (Task 7 Fable SALVAGE repair)
 
