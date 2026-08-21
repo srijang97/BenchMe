@@ -68,7 +68,8 @@ model-independent.
   A/B/C filter is `15 passed, 95 deselected`; Task 7/probe is `101 passed, 2
   skipped`; Qwen is `60 passed`; tokenizer/probe is `75 passed`;
   generation/inference/Qwen is `155 passed`; full miner is `825 passed, 3
-  skipped`; `py_compile` and `git diff --check` exited `0`.
+  skipped`; report regressions are `29 passed`; `py_compile` and `git
+  diff --check` exited `0`.
 - **Boundaries**: no live model/tokenizer/endpoint call, SSH, Lambda/container,
   experiment execution, historical mutation, pilot, concurrency, push, PR,
   merge, or Task 8 work.

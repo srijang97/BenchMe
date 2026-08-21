@@ -1651,7 +1651,8 @@ Fable RED/GREEN evidence in this session: the replacement-focused run was
 Qwen/probe suites were `108 passed, 2 skipped`. Fresh verification was
 Task-7/probe `101 passed, 2 skipped`, Qwen `60 passed`, tokenizer/probe `75
 passed`, generation/inference/Qwen `155 passed`, and full miner `825 passed, 3
-skipped`; `py_compile` and `git diff --check` exited `0`. No live work, Task 8,
+skipped`; report regressions `29 passed`; `py_compile` and `git diff --check`
+exited `0`. No live work, Task 8,
 historical mutation, push, PR, or merge occurred. Fourth independent Sol
 approval, whole-branch review PASS, and founder live authorization remain
 separate gates; the Fable repair commit is the next checkpoint action.
