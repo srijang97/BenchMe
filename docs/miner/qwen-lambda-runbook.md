@@ -370,12 +370,18 @@ python miner/qwen_probe.py diagnostic --recipe-set docs/miner/2026-08-20-qwen-th
 ```
 
 Audit the diagnostic JSON, then freeze one structurally eligible exact profile.
-The selection artifact is exclusive and contains the diagnostic hash, recipe
-hash/path, rule-by-rule rationale, and timestamp. Replace the profile and recipe
-only with values present in that diagnostic artifact:
+The diagnostic transaction root is
+`miner/out/inference/qwen38-thinking-diagnostic-v1/`; its panel, per-profile
+probe-only stores, calls ledgers, raw bytes, comparison JSON/Markdown, and
+terminal `status.json` all remain inside that root. A root is claimed by one
+atomic `mkdir`; rerunning the same ID/prefix fails before provider construction,
+including when a prior run failed. The selection artifact must also remain in
+that root at `selection.json` and contains the diagnostic hash, approved recipe
+set identity, recipe hash/path, rule-by-rule rationale, and timestamp. Replace
+the profile and recipe only with values present in that diagnostic artifact:
 
 ```powershell
-python miner/qwen_probe.py select --diagnostic miner/out/inference/qwen38-thinking-diagnostic-v1-comparison.json --profile-id <eligible-profile-id> --recipe <eligible-recipe-path> --output docs/miner/2026-08-20-qwen-thinking-selection.json
+python miner/qwen_probe.py select --diagnostic miner/out/inference/qwen38-thinking-diagnostic-v1/comparison-comparison.json --profile-id <eligible-profile-id> --recipe <eligible-recipe-path> --output miner/out/inference/qwen38-thinking-diagnostic-v1/selection.json
 ```
 
 The paired smoke is then nine fixed identities per arm, eighteen total calls.
@@ -385,15 +391,17 @@ pass all nine structural gates; failures remain rendered with final answers
 only and reasoning excluded:
 
 ```powershell
-python miner/qwen_probe.py paired --thinking-recipe <selected-thinking-recipe> --nonthinking-recipe miner/recipes/qwen3.8-27b-bf16-nonthinking-v2.json --selection docs/miner/2026-08-20-qwen-thinking-selection.json --experiment-prefix qwen38-thinking-paired-smoke-v1 --capsules docs/miner/2026-08-15-pilot-capsules.json --alternate-specs docs/miner/2026-08-19-qwen-paired-alternate-specs.json --tokenizer-counts docs/miner/2026-08-20-qwen-thinking-tokenizer-counts-v2.json --output-root miner/out/inference
+python miner/qwen_probe.py paired --thinking-recipe <selected-thinking-recipe> --nonthinking-recipe miner/recipes/qwen3.8-27b-bf16-nonthinking-v2.json --selection miner/out/inference/qwen38-thinking-diagnostic-v1/selection.json --experiment-prefix qwen38-thinking-paired-smoke-v1 --capsules docs/miner/2026-08-15-pilot-capsules.json --alternate-specs docs/miner/2026-08-19-qwen-paired-alternate-specs.json --tokenizer-counts docs/miner/2026-08-20-qwen-thinking-tokenizer-counts-v2.json --output-root miner/out/inference
 ```
 
-The repaired runner first creates retained, race-safe reservations for every
-experiment root and panel/result artifact. Any existing root, reservation,
-panel, or comparison—including byte-identical content—fails before endpoint or
-client construction. A failed run retains its marker and cannot be rerun under
-the same ID/prefix. The Task-7 store is probe-only and creates no production
-`patches`, `specs`, `probes`, or manifests.
+The SALVAGE runner creates exactly one retained transaction root per
+invocation, atomically and before any provider/client construction. Paired
+smoke uses one root with `thinking/` and `nonthinking/` arm subdirectories;
+there are no sidecar claims and no second top-level arm roots. Panel JSON,
+calls ledgers, raw bytes, comparisons, Markdown, selection, and status all
+live inside the owned root. A failed root is retained without `status.json`;
+use a fresh ID/prefix for a new invocation. The Task-7 store is probe-only and
+creates no production `patches`, `specs`, `probes`, or manifests.
 
 The report records exact prompt/schema/seed identities, output hashes/paths,
 every persisted attempt's outcome/failure/inference reason/queue time/HTTP/

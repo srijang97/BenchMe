@@ -1624,3 +1624,34 @@ No live endpoint/model/tokenizer call, SSH/Lambda/container action, experiment,
 historical mutation, pilot, concurrency, push, PR, merge, or Task 8 work
 occurred. No post-repair independent Sol approval is claimed; the live gate
 remains closed.
+
+## Checkpoint 2026-08-21 — Task 7 Fable SALVAGE replacement
+
+Fable ruled `SALVAGE`: replace mechanisms rather than layering another guard.
+The Task 7 runner now claims exactly one transaction root with one atomic
+`mkdir(exist_ok=False)` before provider construction. The root is retained on
+all failures; `status.json` is written with exclusive creation last on terminal
+completion, and a root without status is an auditable consumed invocation that
+cannot be reused. Tripwire and diagnostic artifacts remain in that root;
+paired smoke uses one root with `thinking/` and `nonthinking/` subdirectories.
+There are no `.task7-claim` sidecars, `os.replace` calls, or runner-created
+production specs/patches/manifests.
+
+The Qwen client now separates transport classification/finalization from the
+controller callback. Each finalized attempt is appended once, then the
+callback runs outside transport exception handling and before retry/backoff;
+callback failures propagate as controller/probe failures without mutation or
+retry. Freeze validation recomputes quality flags and recommendation from
+authenticated raw attempt bytes and serialized frozen quality contexts using
+the reviewed splice/diff/syntax/drift helpers; stored derived fields are only
+cross-checks.
+
+Fable RED/GREEN evidence in this session: the replacement-focused run was
+`7 failed, 7 passed, 96 deselected`; after the A/B/C replacements the focused
+Qwen/probe suites were `108 passed, 2 skipped`. Fresh verification was
+Task-7/probe `101 passed, 2 skipped`, Qwen `60 passed`, tokenizer/probe `75
+passed`, generation/inference/Qwen `155 passed`, and full miner `825 passed, 3
+skipped`; `py_compile` and `git diff --check` exited `0`. No live work, Task 8,
+historical mutation, push, PR, or merge occurred. Fourth independent Sol
+approval, whole-branch review PASS, and founder live authorization remain
+separate gates; the Fable repair commit is the next checkpoint action.

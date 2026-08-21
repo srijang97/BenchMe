@@ -41,6 +41,41 @@ model-independent.
 
 ## Session register
 
+### codex agent 2 - 2026-08-21 (Task 7 Fable SALVAGE repair)
+
+- **Model / surface**: GPT-5 Codex desktop
+- **Scope**: Replace the rejected Task 7 reservation, callback, and quality
+  mechanisms under the Fable `SALVAGE` ruling; Task 8 and live work remain out
+  of scope.
+- **Inputs read**: Fable ruling, current Task 7 implementation and tests,
+  Qwen callback contract, probe/experiment interfaces, and the owned Task 7
+  report, runbook, predictions, and ledger.
+- **Artifacts produced**: one atomic transaction-root owner per invocation,
+  paired arm subdirectories, terminal status semantics, callback phase
+  separation, serialized frozen quality contexts, and recomputed quality/
+  recommendation validation with new A/B/C regression tests.
+- **Decisions made**:
+  - remove sidecar claims and all extra top-level diagnostic/paired roots;
+  - retain failed roots without `status.json` and require fresh IDs for reruns;
+  - keep the generic Qwen callback change minimal and preserve the no-callback
+    legacy path;
+  - make freeze validation authenticate the complete calls ledger, raw hashes,
+    structural evidence, quality flags, eligibility, ranking, and status.
+- **Conclusions overturned**: the prior repair's multi-root/sidecar design is
+  superseded by the Fable ruling; no independent approval is claimed.
+- **TDD / verification**: mandated A/B/C RED was observed before the
+  replacement; focused Qwen/probe GREEN is `108 passed, 2 skipped`; focused
+  A/B/C filter is `15 passed, 95 deselected`; Task 7/probe is `101 passed, 2
+  skipped`; Qwen is `60 passed`; tokenizer/probe is `75 passed`;
+  generation/inference/Qwen is `155 passed`; full miner is `825 passed, 3
+  skipped`; `py_compile` and `git diff --check` exited `0`.
+- **Boundaries**: no live model/tokenizer/endpoint call, SSH, Lambda/container,
+  experiment execution, historical mutation, pilot, concurrency, push, PR,
+  merge, or Task 8 work.
+- **Open questions left**: fourth independent Sol `APPROVE`, whole-branch review
+  PASS, and separate founder live authorization remain required gates; no
+  repair commit has been created yet in this session.
+
 ### codex agent 2 - 2026-08-21 (Task 7 second Sol re-review repair)
 
 - **Model / surface**: GPT-5 Codex desktop
