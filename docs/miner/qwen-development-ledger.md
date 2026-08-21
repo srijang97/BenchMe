@@ -1725,3 +1725,18 @@ parser/select tests were `2 passed in 0.06s`. `py_compile` was limited to
 `miner/qwen_probe.py`, and `git diff --check` passed. No live model/tokenizer,
 endpoint, SSH, Lambda, container, experiment, or artifact work occurred; the
 live gate remains closed.
+
+## Checkpoint 2026-08-21 — Task 8 live recipe-set tokenizer CLI
+
+The tokenizer-count CLI now accepts an explicit `--recipe-set` manifest and
+routes the authenticated ordered recipes from `qwen_probe._load_recipe_set_manifest`
+to the existing exclusive `create_recipe_set_artifact` creator. The historical
+legacy `--nonthinking-recipe` plus `--thinking-recipe` path remains separate;
+mixed and missing mode arguments fail closed.
+
+TDD evidence: the exact recipe-set CLI RED was the old required-pair parser
+failure; the mode-validation RED was the old argparse error. GREEN was `2
+passed in 0.12s`; legacy CLI plus nearest recipe-set tests were `5 passed in
+0.08s`. The Task 8 runbook command targets the v2 artifact and pinned vLLM
+commit, with an exclusive preflight guard. No live model/tokenizer, endpoint,
+SSH, Lambda, container, experiment, or artifact generation occurred.

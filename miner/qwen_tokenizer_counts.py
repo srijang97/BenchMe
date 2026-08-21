@@ -800,8 +800,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Measure the two frozen Qwen tokenizer maps.")
     parser.add_argument("--capsules", required=True, type=Path)
     parser.add_argument("--alternate-specs", required=True, type=Path)
-    parser.add_argument("--nonthinking-recipe", required=True, type=Path)
-    parser.add_argument("--thinking-recipe", required=True, type=Path)
+    parser.add_argument("--nonthinking-recipe", type=Path)
+    parser.add_argument("--thinking-recipe", type=Path)
+    parser.add_argument("--recipe-set", type=Path)
     parser.add_argument("--engine-commit", required=True)
     parser.add_argument("--output", required=True, type=Path)
     return parser
@@ -820,10 +821,29 @@ def _print_utf8(text: str) -> None:
 def main(argv: Iterable[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(list(argv) if argv is not None else None)
+    has_nonthinking_recipe = args.nonthinking_recipe is not None
+    has_thinking_recipe = args.thinking_recipe is not None
+    if args.recipe_set is not None and (has_nonthinking_recipe or has_thinking_recipe):
+        parser.error("--recipe-set cannot be combined with --nonthinking-recipe or --thinking-recipe")
+    if args.recipe_set is None and not (has_nonthinking_recipe and has_thinking_recipe):
+        parser.error("provide either --recipe-set or both --nonthinking-recipe and --thinking-recipe")
     base_url = os.environ.get("BENCHME_QWEN_BASE_URL")
     if not base_url:
         parser.error("BENCHME_QWEN_BASE_URL is required at invocation")
     payloads = derive_eligible_payloads(args.capsules, args.alternate_specs)
+    if args.recipe_set is not None:
+        recipes, _recipe_paths = qwen_probe._load_recipe_set_manifest(args.recipe_set)
+        encoded = create_recipe_set_artifact(
+            payloads=payloads,
+            recipes=recipes,
+            base_url=base_url,
+            engine_commit=args.engine_commit,
+            output_path=args.output,
+            clock=lambda: datetime.now(timezone.utc),
+            opener=urllib.request.urlopen,
+        )
+        _print_utf8(json.dumps({"event": "artifact_created", "bytes": len(encoded)}, sort_keys=True) + "\n")
+        return 0
     nonthinking_recipe = inference.load_recipe(args.nonthinking_recipe)
     thinking_recipe = inference.load_recipe(args.thinking_recipe)
     identity_responses: list[tuple[str, bytes]] = []

@@ -306,6 +306,22 @@ and `docs/AGENTS_LOG.md`, not embedded in the artifact. The historical provider
 gate verified both recipe-keyed maps, complete `(family,prompt_sha256)` coverage,
 and `count + 65536 <= 131072` for every eligible identity under each map.
 
+## Task 8 live v2 tokenizer evidence creation
+
+Only after the pinned endpoint is ready and the live gate is explicitly
+authorized, create the required five-profile artifact exactly once:
+
+```powershell
+if (Test-Path "docs/miner/2026-08-20-qwen-thinking-tokenizer-counts-v2.json") { throw "artifact exists; do not overwrite" }
+$env:BENCHME_QWEN_BASE_URL = "http://127.0.0.1:18000/v1"
+python miner/qwen_tokenizer_counts.py --capsules docs/miner/2026-08-15-pilot-capsules.json --alternate-specs docs/miner/2026-08-19-qwen-paired-alternate-specs.json --recipe-set docs/miner/2026-08-20-qwen-thinking-recipe-set.json --engine-commit 6e448d0ea9bf3d88d898b65449ca6dc2aec170ac --output docs/miner/2026-08-20-qwen-thinking-tokenizer-counts-v2.json
+if ($LASTEXITCODE -ne 0) { throw "tokenizer measurement failed; no smoke authorized" }
+```
+
+The command authenticates the exact recipe-set manifest, audits the pinned
+vLLM endpoint, measures all five profiles, and refuses both mixed legacy
+recipe arguments and any pre-existing output path.
+
 Historical record only: the following v2 commands preserve the pre-registered
 six-call shape, with three family slots per arm in order `spec`, `semantic`,
 `alternate`. They are consumed and retired evidence; DO NOT RUN them and do not

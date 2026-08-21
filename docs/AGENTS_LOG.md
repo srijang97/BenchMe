@@ -41,6 +41,28 @@ model-independent.
 
 ## Session register
 
+### codex agent 2 - 2026-08-21 (Task 8 recipe-set tokenizer CLI repair)
+
+- **Model / surface**: GPT-5 Codex desktop
+- **Scope**: Expose the bounded Task 8 five-profile tokenizer artifact CLI and
+  document its exclusive live-phase command; no live endpoint or experiment.
+- **Inputs read**: current tokenizer creator/tests, authenticated
+  `qwen_probe` recipe-set loader, exact v2 manifest, and Lambda runbook.
+- **Artifacts produced**: `--recipe-set` CLI mode, focused CLI/mode tests, and
+  the exact v2 tokenizer creation command in the runbook.
+- **Decisions made**: legacy recipe-pair arguments remain behavior-compatible;
+  recipe-set mode is mutually exclusive with them and delegates manifest
+  validation to `qwen_probe._load_recipe_set_manifest`.
+- **Conclusions overturned**: none.
+- **TDD / verification**: recipe-set CLI RED was the old required-pair parser
+  failure; mode-validation RED was the old argparse message. GREEN was `2
+  passed in 0.12s`; legacy CLI plus nearest recipe-set tests were `5 passed in
+  0.08s`. Scoped compile and diff checks remain the final gate.
+- **Boundaries**: no model/tokenizer/endpoint call, SSH, Lambda, container,
+  experiment, artifact generation, push, PR, merge, or Task 7 work occurred.
+- **Open questions left**: live gate authorization and the actual remote
+  tokenizer evidence remain pending.
+
 ### codex agent 2 - 2026-08-21 (Task 7 live-gate CLI wiring repair)
 
 - **Model / surface**: GPT-5 Codex desktop

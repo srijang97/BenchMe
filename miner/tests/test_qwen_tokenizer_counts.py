@@ -482,6 +482,66 @@ def test_cli_emits_gated_identity_bodies_only_after_success(tmp_path, monkeypatc
     assert not any(call["url"].endswith("/v1/chat/completions") for call in opener.calls)
 
 
+def test_cli_creates_recipe_set_artifact_from_exact_manifest(tmp_path, monkeypatch, capsys):
+    module = _production_module()
+    opener = FakeV2Opener()
+    root = Path(__file__).resolve().parents[2]
+    manifest = root / "docs" / "miner" / "2026-08-20-qwen-thinking-recipe-set.json"
+    output = tmp_path / "counts-v2.json"
+
+    monkeypatch.setattr(module, "derive_eligible_payloads", lambda *_args: _fixture_payloads())
+    monkeypatch.setattr(module.urllib.request, "urlopen", opener)
+    monkeypatch.setenv("BENCHME_QWEN_BASE_URL", BASE_URL)
+
+    assert module.main(
+        [
+            "--capsules", str(module.DEFAULT_PILOT_PATH),
+            "--alternate-specs", str(module.DEFAULT_ALTERNATE_PATH),
+            "--recipe-set", str(manifest),
+            "--engine-commit", VLLM_COMMIT,
+            "--output", str(output),
+        ]
+    ) == 0
+
+    artifact = json.loads(output.read_text(encoding="utf-8"))
+    assert artifact["schema_version"] == 2
+    assert list(artifact["maps"]) == list(V2_PROFILE_ORDER)
+    events = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert events == [{"event": "artifact_created", "bytes": output.stat().st_size}]
+    assert [call["url"] for call in opener.calls].count("http://127.0.0.1:18000/version") == 1
+    assert [call["url"] for call in opener.calls].count("http://127.0.0.1:18000/v1/models") == 1
+    assert not any(call["url"].endswith("/v1/chat/completions") for call in opener.calls)
+
+
+def test_cli_recipe_set_mode_rejects_mixed_or_missing_recipe_options(tmp_path, monkeypatch, capsys):
+    module = _production_module()
+    root = Path(__file__).resolve().parents[2]
+    manifest = root / "docs" / "miner" / "2026-08-20-qwen-thinking-recipe-set.json"
+    recipes_root = Path(module.__file__).resolve().parent / "recipes"
+    common = [
+        "--capsules", str(module.DEFAULT_PILOT_PATH),
+        "--alternate-specs", str(module.DEFAULT_ALTERNATE_PATH),
+        "--engine-commit", VLLM_COMMIT,
+        "--output", str(tmp_path / "counts-v2.json"),
+    ]
+    monkeypatch.setenv("BENCHME_QWEN_BASE_URL", BASE_URL)
+
+    with pytest.raises(SystemExit):
+        module.main(common)
+    assert "provide either --recipe-set or both" in capsys.readouterr().err
+
+    with pytest.raises(SystemExit):
+        module.main(
+            common
+            + [
+                "--recipe-set", str(manifest),
+                "--nonthinking-recipe", str(recipes_root / "qwen3.8-27b-bf16-nonthinking.json"),
+                "--thinking-recipe", str(recipes_root / "qwen3.8-27b-bf16-thinking.json"),
+            ]
+        )
+    assert "--recipe-set cannot be combined" in capsys.readouterr().err
+
+
 def test_existing_output_is_refused_before_network(tmp_path):
     """Catches overwrite-capable artifact creation before its first identity request."""
     output = tmp_path / "counts.json"
