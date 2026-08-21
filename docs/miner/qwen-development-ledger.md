@@ -1740,3 +1740,11 @@ passed in 0.12s`; legacy CLI plus nearest recipe-set tests were `5 passed in
 0.08s`. The Task 8 runbook command targets the v2 artifact and pinned vLLM
 commit, with an exclusive preflight guard. No live model/tokenizer, endpoint,
 SSH, Lambda, container, experiment, or artifact generation occurred.
+
+## Checkpoint 2026-08-21T08:59:52Z — Task 7 live attempt stopped at tripwire
+
+At HEAD `9c5853fd83cab02bc601dedfadb0a97a861e4fed`, all four Task-7 IDs were absent. The installed remote launch scripts were stale and retained `--structured-outputs-config.enable_in_reasoning=True`; the named container was replaced with the exact pinned corrected Docker envelope, without changing model, revision, precision, sampling, or engine. Preflight and loopback readiness passed. The authorized Task-8 recipe-set tokenizer command completed with schema/coverage/headroom audit PASS and artifact SHA-256 `9c7165ac9774ae773cc32d497a75583780fc1bd25ade3c7fa17b8e5f824b4512`. The exact tripwire then stopped before provider construction because `qwen_probe.py` attempted to load `...\\recipes\\qwen3.8-27b-bf16-thinking-xhigh-v2.json` instead of `...\\miner\\recipes\\...`; exit 1. No tripwire root, chat-completions call, diagnostic, selection, paired smoke, pilot, concurrency run, test, push, or commit occurred.
+
+## Checkpoint 2026-08-21T09:28:29Z — Task 7 v2 tripwire passed; diagnostic stopped pre-provider
+
+Resume gates passed at HEAD `2ade9705c75143631d3e101e8eb07198750d0e7f` with only the authorized dirty paths. The existing tokenizer artifact SHA remained `9c7165ac9774ae773cc32d497a75583780fc1bd25ade3c7fa17b8e5f824b4512`. Fresh tripwire `qwen38-thinking-serving-tripwire-v2` completed one HTTP 200/stop call with non-empty schema-valid final content and `reasoning_and_content` separation; persisted latency was 270212.87 ms, TTFT 5279.95 ms, 14600 completion tokens, 53544 total tokens, zero retries, 54.21 tokens/s, and warm cost `$0.171885`. Token accounting was explicitly ambiguous with two unassigned token IDs. Diagnostic `qwen38-thinking-diagnostic-v1` then stopped before provider construction because the CLI passed `PanelItem` values directly to its payload-only context-budget helper; exit 1. No diagnostic calls, selection, paired smoke, pilot, concurrency run, test, code change, push, or commit occurred; the named container was stopped.
