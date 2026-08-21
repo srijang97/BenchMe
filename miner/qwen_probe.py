@@ -1578,7 +1578,7 @@ def _load_recipe_tokenizer(
 ) -> Callable[[str], int]:
     artifact = _read_strict_json(artifact_path)
     if isinstance(artifact, dict) and artifact.get("schema_version") == 2:
-        root = Path(__file__).resolve().parents[1]
+        root = Path(__file__).resolve().parent
         recipes: dict[str, Any] = {}
         for profile_id in RECIPE_SET_PROFILE_ORDER:
             recipe_file = {

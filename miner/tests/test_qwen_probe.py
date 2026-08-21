@@ -715,6 +715,20 @@ def _load_v2_counts(path, recipes=None, payloads=None):
     )
 
 
+def test_v2_recipe_tokenizer_resolver_loads_actual_miner_recipe_path(tmp_path):
+    artifact_path = _write_valid_v2_loader_artifact(tmp_path)
+    recipe_path = Path(__file__).resolve().parents[1] / "recipes" / V2_RECIPE_FILES[0]
+    recipe = inference.load_recipe(recipe_path)
+
+    tokenizer = qwen_probe._load_recipe_tokenizer(
+        artifact_path,
+        recipe=recipe,
+        payloads=_v2_loader_payloads(),
+    )
+
+    assert tokenizer(_v2_loader_payloads()[0].prompt) == 1
+
+
 def test_recipe_set_loader_returns_exactly_ordered_profile_callables(tmp_path):
     path = _write_valid_v2_loader_artifact(tmp_path)
 

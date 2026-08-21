@@ -366,12 +366,16 @@ it never accepts a `thinking_token_budget`,
 never mutates a recipe, prompt, seed, or retry policy after an outcome, and never
 writes production specs, patches, or manifests.
 
-The corrected-serving tripwire is exactly one call and must use the longest
-`spec` prompt. Any HTTP, finish, empty-content, schema, or channel failure is a
-hard stop with the attempt and raw output retained:
+Tripwire v1 (`qwen38-thinking-serving-tripwire-v1`) is retired after a
+pre-provider apparatus failure while resolving the v2 tokenizer recipe path;
+it made no provider call. The next one-call attempt must use the fresh exact
+ID `qwen38-thinking-serving-tripwire-v2`. Diagnostic, selection, and paired
+IDs remain v1. The corrected-serving tripwire is exactly one call and must use
+the longest `spec` prompt. Any HTTP, finish, empty-content, schema, or channel
+failure is a hard stop with the attempt and raw output retained:
 
 ```powershell
-python miner/qwen_probe.py tripwire --recipe miner/recipes/qwen3.8-27b-bf16-thinking-xhigh-v2.json --experiment-id qwen38-thinking-serving-tripwire-v1 --capsules docs/miner/2026-08-15-pilot-capsules.json --alternate-specs docs/miner/2026-08-19-qwen-paired-alternate-specs.json --tokenizer-counts docs/miner/2026-08-20-qwen-thinking-tokenizer-counts-v2.json --output-root miner/out/inference
+python miner/qwen_probe.py tripwire --recipe miner/recipes/qwen3.8-27b-bf16-thinking-xhigh-v2.json --experiment-id qwen38-thinking-serving-tripwire-v2 --capsules docs/miner/2026-08-15-pilot-capsules.json --alternate-specs docs/miner/2026-08-19-qwen-paired-alternate-specs.json --tokenizer-counts docs/miner/2026-08-20-qwen-thinking-tokenizer-counts-v2.json --output-root miner/out/inference
 if ($LASTEXITCODE -ne 0) { throw "thinking tripwire failed; do not run diagnostic" }
 ```
 
