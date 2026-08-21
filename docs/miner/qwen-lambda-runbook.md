@@ -332,20 +332,21 @@ apparatus or transport evidence is preserved. No token count, smoke result, or
 generation outcome altered prompt text, either recipe, `max_tokens=65536`,
 eligibility, or predictions.
 
-## Task 7 thinking calibration runner (implementation under independent review; DO NOT RUN without the live gate)
+## Task 7 thinking calibration runner (Fable SALVAGE_FINAL controller-verified; DO NOT RUN without the live gate)
 
-The second independent Sol re-review of the first repair returned `REQUEST
-CHANGES` on six implementation findings. The local repair commit is verified by
-the controller test suites, but no post-repair independent approval is claimed;
+The first, second, and fourth independent Sol reviews returned `REQUEST
+CHANGES`; Fable then issued `SALVAGE_FINAL`. The bounded replacement is
+controller-verified, but no post-repair independent Sol approval is claimed and
 the live gate remains closed. This runner has made no live model, tokenizer,
 endpoint, Lambda, SSH, or container call.
 
 Task 7 adds a separate, serial calibration surface. It is not the production
 pilot and it does not consume historical v2/v3/v4 smoke IDs. The only reviewed
 live sequence is one tripwire, a twelve-call diagnostic, explicit selection, and
-an eighteen-call paired smoke. Every command below requires the frozen capsule
-source, frozen alternate source, v2 tokenizer evidence, and an exclusive output
-root. The runner uses `jobs=1`; it never accepts a `thinking_token_budget`,
+an eighteen-call paired smoke. Every diagnostic and paired command below
+requires the frozen capsule source, validated ledger, frozen alternate source,
+v2 tokenizer evidence, and an exclusive output root. The runner uses `jobs=1`;
+it never accepts a `thinking_token_budget`,
 never mutates a recipe, prompt, seed, or retry policy after an outcome, and never
 writes production specs, patches, or manifests.
 
@@ -366,7 +367,7 @@ eliminated on its own structural failure; the other candidates still receive
 their pre-registered three calls:
 
 ```powershell
-python miner/qwen_probe.py diagnostic --recipe-set docs/miner/2026-08-20-qwen-thinking-recipe-set.json --experiment-prefix qwen38-thinking-diagnostic-v1 --capsules docs/miner/2026-08-15-pilot-capsules.json --alternate-specs docs/miner/2026-08-19-qwen-paired-alternate-specs.json --tokenizer-counts docs/miner/2026-08-20-qwen-thinking-tokenizer-counts-v2.json --output-root miner/out/inference
+python miner/qwen_probe.py diagnostic --recipe-set docs/miner/2026-08-20-qwen-thinking-recipe-set.json --experiment-prefix qwen38-thinking-diagnostic-v1 --capsules docs/miner/2026-08-15-pilot-capsules.json --validated miner/out/records/validated.jsonl --alternate-specs docs/miner/2026-08-19-qwen-paired-alternate-specs.json --tokenizer-counts docs/miner/2026-08-20-qwen-thinking-tokenizer-counts-v2.json --output-root miner/out/inference
 ```
 
 Audit the diagnostic JSON, then freeze one structurally eligible exact profile.
@@ -396,7 +397,7 @@ pass all nine structural gates; failures remain rendered with final answers
 only and reasoning excluded:
 
 ```powershell
-python miner/qwen_probe.py paired --thinking-recipe <selected-thinking-recipe> --nonthinking-recipe miner/recipes/qwen3.8-27b-bf16-nonthinking-v2.json --selection miner/out/inference/qwen38-thinking-selection-v1/selection.json --experiment-prefix qwen38-thinking-paired-smoke-v1 --capsules docs/miner/2026-08-15-pilot-capsules.json --alternate-specs docs/miner/2026-08-19-qwen-paired-alternate-specs.json --tokenizer-counts docs/miner/2026-08-20-qwen-thinking-tokenizer-counts-v2.json --output-root miner/out/inference
+python miner/qwen_probe.py paired --thinking-recipe <selected-thinking-recipe> --nonthinking-recipe miner/recipes/qwen3.8-27b-bf16-nonthinking-v2.json --selection miner/out/inference/qwen38-thinking-selection-v1/selection.json --experiment-prefix qwen38-thinking-paired-smoke-v1 --capsules docs/miner/2026-08-15-pilot-capsules.json --validated miner/out/records/validated.jsonl --alternate-specs docs/miner/2026-08-19-qwen-paired-alternate-specs.json --tokenizer-counts docs/miner/2026-08-20-qwen-thinking-tokenizer-counts-v2.json --output-root miner/out/inference
 ```
 
 The SALVAGE runner creates exactly one retained transaction root per probe

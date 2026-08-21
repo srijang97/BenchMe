@@ -41,6 +41,44 @@ model-independent.
 
 ## Session register
 
+### codex agent 2 - 2026-08-21 (Task 7 SALVAGE_FINAL finalization)
+
+- **Model / surface**: GPT-5 Codex desktop
+- **Scope**: Resume the preserved Task 7 SALVAGE_FINAL edits, complete the
+  full miner verification, repair the bounded diagnostic CLI source-path
+  fallout, and finalize the owned documentation. No Task 8 or live work.
+- **Inputs read**: preserved Task 7 implementation/tests, Fable SALVAGE_FINAL
+  scope, current runbook/predictions/report/ledger, and CLI/API call paths.
+- **Artifacts produced**: diagnostic/paired CLI now require `--validated` and
+  pass only authoritative `source_paths`/`recipe_paths`; the dead duplicate
+  CLI branches that still passed caller-derived payload/context arguments were
+  removed; focused CLI regression and final documentation updates.
+- **Decisions made**:
+  - keep the transaction-root, reparse audit, and committed-source boundary
+    unchanged; the CLI correction is an adapter to the existing public API;
+  - retain the explicit threat boundary: the lstat/reparse helper handles
+    bugs, stray processes, symlinks/junctions, and casual drift, not a
+    malicious local writer who owns code/Git;
+  - keep fresh Sol approval, whole-branch review PASS, and founder live
+    authorization pending;
+  - any new Critical or Important integrity finding in the next Sol review is
+    an automatic single-ledger `REDESIGN` trigger; no further salvage round.
+- **Conclusions overturned**: the prior claim that Task 7 CLI integration was
+  fully aligned was incomplete: diagnostic/paired dispatch still used the old
+  caller-derived API. The focused regression caught it before finalization.
+- **TDD / verification**: CLI RED was `1 failed, 54 deselected` because
+  `--validated` was not accepted; GREEN was `1 passed, 73 deselected`; final
+  `test_qwen_probe.py` was `54 passed`; the completed full miner run was
+  `848 passed, 4 skipped in 2291.19s`; Task 7 was `70 passed, 3 skipped`.
+  Remaining final regression/compile/diff checks are recorded in the Task 7
+  report after this bounded commit.
+- **Boundaries**: no live model/tokenizer/endpoint call, SSH, Lambda/container,
+  experiment execution, historical mutation, pilot, concurrency, push, PR,
+  merge, or Task 8 work occurred.
+- **Open questions left**: fresh independent Sol approval, then whole-branch
+  review PASS, then separate founder live authorization. No REDESIGN trigger
+  is present in controller verification.
+
 ### codex agent 2 - 2026-08-21 (Task 7 fourth Sol Fable A/C repair)
 
 - **Model / surface**: GPT-5 Codex desktop

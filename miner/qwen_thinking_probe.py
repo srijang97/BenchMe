@@ -12,7 +12,9 @@ from datetime import datetime, timezone
 import hashlib
 import inspect
 import json
+import os
 from pathlib import Path
+import stat
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
 try:
@@ -47,6 +49,12 @@ TIE_HIERARCHY = (
     "baseline over self-check when all earlier evidence ties",
 )
 QUALITY_SOURCE_KEYS = ("capsules", "validated", "alternate")
+SOURCE_FILE_HASHES = {
+    "capsules": "2cae61af922b0c56aa17aac65d520e06c78f2c9f125b8e59d6389cf23989549e",
+    "validated": "3a65a47c0529dc2ec8e85a1346d63121b24f81f1df7a2b7f92dac15bbd4a30db",
+    "alternate": "d9245fc585449b8dd47433efad8da3906b445feeb7c1906f95b5a0b53a1b7ac7",
+}
+FILE_ATTRIBUTE_REPARSE_POINT = 0x0400
 APPROVED_RECIPE_HASHES = dict(getattr(qwen_probe, "EXPECTED_RECIPE_SET_HASHES", {}))
 APPROVED_RECIPE_PATHS = {
     "thinking-xhigh-baseline-v2": "qwen3.8-27b-bf16-thinking-xhigh-v2.json",
@@ -121,6 +129,107 @@ class _ProbeStore:
         self.append_attempts([row])
         self._persisted.setdefault(call.request_id, []).append(row)
         return row
+
+
+def _audit_transaction_path(
+    root: Path | str,
+    path: Path | str,
+    *,
+    kind: str,
+    label: str,
+) -> Path:
+    """Audit one path component-by-component under the bounded threat model.
+
+    This intentionally defends against accidental symlinks, junctions, and
+    stray local writers. It does not attempt handle-based race closure against
+    a malicious process that owns the checkout or running code.
+    """
+
+    root_path = Path(os.path.abspath(os.fspath(root)))
+    target = Path(os.path.abspath(os.fspath(path)))
+    try:
+        relative = target.relative_to(root_path)
+    except ValueError as exc:
+        raise ImmutableSelectionError(f"{label} is outside its transaction root") from exc
+
+    components = [root_path]
+    cursor = root_path
+    for part in relative.parts:
+        cursor = cursor / part
+        components.append(cursor)
+    for index, component in enumerate(components):
+        try:
+            metadata = os.lstat(component)
+        except OSError as exc:
+            raise ImmutableSelectionError(f"{label} component is missing: {component}") from exc
+        if stat.S_ISLNK(metadata.st_mode) or (
+            os.name == "nt"
+            and bool(getattr(metadata, "st_file_attributes", 0) & FILE_ATTRIBUTE_REPARSE_POINT)
+        ):
+            raise ImmutableSelectionError(f"{label} component is a symlink or reparse point: {component}")
+        is_final = index == len(components) - 1
+        if not is_final and not stat.S_ISDIR(metadata.st_mode):
+            raise ImmutableSelectionError(f"{label} component is not a directory: {component}")
+        if is_final:
+            if kind == "file" and not stat.S_ISREG(metadata.st_mode):
+                raise ImmutableSelectionError(f"{label} is not a regular file: {component}")
+            if kind == "dir" and not stat.S_ISDIR(metadata.st_mode):
+                raise ImmutableSelectionError(f"{label} is not a directory: {component}")
+            if kind not in {"file", "dir"}:
+                raise ValueError(f"unknown audited path kind: {kind}")
+    return target
+
+
+def _audit_exact_tree(root: Path | str, *, expected_files: Iterable[Path | str], label: str) -> tuple[Path, ...]:
+    """Require an exact regular-file tree and audit every component."""
+
+    root_path = _audit_transaction_path(root, root, kind="dir", label=label)
+    expected = {Path(value).as_posix().lstrip("./") for value in expected_files}
+    if any(not value or Path(value).is_absolute() or ".." in Path(value).parts for value in expected):
+        raise ImmutableSelectionError(f"{label} manifest contains an invalid relative path")
+    expected_dirs = {"."}
+    for value in expected:
+        cursor = Path(value).parent
+        while str(cursor) not in {"", "."}:
+            expected_dirs.add(cursor.as_posix())
+            cursor = cursor.parent
+    for directory in sorted(expected_dirs):
+        _audit_transaction_path(root_path, root_path / directory, kind="dir", label=f"{label} directory")
+    for value in sorted(expected):
+        _audit_transaction_path(root_path, root_path / value, kind="file", label=f"{label} artifact")
+
+    actual_files: set[str] = set()
+    actual_dirs: set[str] = {"."}
+
+    def visit(directory: Path, relative: Path) -> None:
+        try:
+            entries = tuple(os.scandir(directory))
+        except OSError as exc:
+            raise ImmutableSelectionError(f"{label} directory cannot be read: {directory}") from exc
+        for entry in entries:
+            child_relative = relative / entry.name
+            child = root_path / child_relative
+            metadata = os.lstat(child)
+            if stat.S_ISLNK(metadata.st_mode) or (
+                os.name == "nt"
+                and bool(getattr(metadata, "st_file_attributes", 0) & FILE_ATTRIBUTE_REPARSE_POINT)
+            ):
+                raise ImmutableSelectionError(f"{label} component is a symlink or reparse point: {child}")
+            if stat.S_ISDIR(metadata.st_mode):
+                actual_dirs.add(child_relative.as_posix())
+                visit(child, child_relative)
+            elif stat.S_ISREG(metadata.st_mode):
+                actual_files.add(child_relative.as_posix())
+            else:
+                raise ImmutableSelectionError(f"{label} contains a non-regular entry: {child}")
+
+    visit(root_path, Path("."))
+    if actual_files != expected or actual_dirs != expected_dirs:
+        extra = sorted((actual_files | actual_dirs) - (expected | expected_dirs))
+        missing = sorted((expected | expected_dirs) - (actual_files | actual_dirs))
+        detail = extra[0] if extra else missing[0] if missing else label
+        raise ImmutableSelectionError(f"{label} exact allowlist mismatch: {detail}")
+    return tuple(root_path / value for value in sorted(expected))
 
 
 def _reserve_outputs(
@@ -352,6 +461,123 @@ def _write_exclusive(path: Path, data: bytes) -> Path:
     return path
 
 
+def _stage_artifact_files(root: Path, probe: str, *, include_status: bool) -> tuple[Path, ...]:
+    if probe == "selection":
+        required = [root / "selection.json"]
+        raw_dirs: tuple[Path, ...] = ()
+    elif probe == "tripwire":
+        required = [
+            root / "panel.json",
+            root / "comparison-comparison.json",
+            root / "comparison-comparison.md",
+            root / "run.json",
+            root / "calls.jsonl",
+        ]
+        raw_dirs = (root / "raw",)
+    elif probe == "diagnostic":
+        required = [root / "panel.json", root / "comparison-comparison.json", root / "comparison-comparison.md"]
+        raw_dirs = tuple(root / "profiles" / profile / "raw" for profile in DIAGNOSTIC_PROFILE_ORDER)
+        required.extend(
+            path
+            for profile in DIAGNOSTIC_PROFILE_ORDER
+            for path in (root / "profiles" / profile / "run.json", root / "profiles" / profile / "calls.jsonl")
+        )
+    elif probe == "paired":
+        required = [root / "comparison-comparison.json", root / "comparison-comparison.md"]
+        raw_dirs = tuple(root / arm / "raw" for arm in PAIRED_ARM_ORDER)
+        required.extend(
+            path
+            for arm in PAIRED_ARM_ORDER
+            for path in (root / arm / "panel.json", root / arm / "run.json", root / arm / "calls.jsonl")
+        )
+    else:
+        raise ImmutableSelectionError(f"unknown Task 7 transaction stage: {probe}")
+    expected = list(required)
+    for raw_dir in raw_dirs:
+        _audit_transaction_path(root, raw_dir, kind="dir", label=f"{probe} raw directory")
+    calls_paths = [path for path in required if path.name == "calls.jsonl"]
+    for calls_path in calls_paths:
+        try:
+            rows = [json.loads(line) for line in calls_path.read_text(encoding="utf-8").splitlines()]
+        except (OSError, UnicodeError, ValueError) as exc:
+            raise ImmutableSelectionError(f"{probe} calls ledger is not strict JSONL: {calls_path}") from exc
+        for row in rows:
+            if not isinstance(row, Mapping):
+                raise ImmutableSelectionError(f"{probe} calls ledger row is not an object: {calls_path}")
+            digest = row.get("raw_response_sha256")
+            if not isinstance(digest, str) or len(digest) != 64:
+                raise ImmutableSelectionError(f"{probe} calls ledger raw identity is invalid: {calls_path}")
+            expected.append(calls_path.parent / "raw" / f"{digest}.txt")
+    _audit_exact_tree(
+        root,
+        expected_files=[path.relative_to(root) for path in expected] + ([Path("status.json")] if include_status else []),
+        label=f"{probe} transaction",
+    )
+    return tuple(sorted(set(expected), key=lambda path: path.as_posix()))
+
+
+def _artifact_manifest(root: Path, probe: str) -> list[dict[str, str]]:
+    files = _stage_artifact_files(root, probe, include_status=False)
+    return [
+        {"path": path.as_posix(), "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
+        for path in files
+    ]
+
+
+def _validate_terminal_manifest(
+    root: Path,
+    probe: str,
+    status: Mapping[str, Any],
+    *,
+    expected_experiment_id: str,
+    expected_call_count: int | None = None,
+) -> None:
+    required = {"schema_version", "status", "probe", "experiment_id", "call_count", "artifacts"}
+    if probe == "selection":
+        required |= {"diagnostic_path", "diagnostic_sha256"}
+    if set(status) != required:
+        raise ImmutableSelectionError(f"{probe} terminal status schema is not exact")
+    if (
+        status.get("schema_version") != 2
+        or status.get("status") != "completed"
+        or status.get("probe") != probe
+        or status.get("experiment_id") != expected_experiment_id
+    ):
+        raise ImmutableSelectionError(f"{probe} terminal status identity is invalid")
+    if expected_call_count is not None and status.get("call_count") != expected_call_count:
+        raise ImmutableSelectionError(f"{probe} terminal status call count is invalid")
+    artifacts = status.get("artifacts")
+    if not isinstance(artifacts, list) or not artifacts:
+        raise ImmutableSelectionError(f"{probe} terminal status artifacts are missing")
+    published: dict[Path, str] = {}
+    for artifact in artifacts:
+        if not isinstance(artifact, Mapping) or set(artifact) != {"path", "sha256"}:
+            raise ImmutableSelectionError(f"{probe} terminal artifact record schema is invalid")
+        path = Path(artifact["path"])
+        digest = artifact["sha256"]
+        if path in published:
+            raise ImmutableSelectionError(f"{probe} terminal artifact path is duplicated: {path}")
+        if not isinstance(digest, str) or len(digest) != 64 or digest.lower() != digest:
+            raise ImmutableSelectionError(f"{probe} terminal artifact digest is invalid: {path}")
+        _audit_transaction_path(root, path, kind="file", label=f"{probe} published artifact")
+        if hashlib.sha256(path.read_bytes()).hexdigest() != digest:
+            raise ImmutableSelectionError(f"{probe} terminal artifact digest mismatch: {path}")
+        published[path] = digest
+    actual = set(_stage_artifact_files(root, probe, include_status=True))
+    if actual != set(published):
+        raise ImmutableSelectionError(f"{probe} terminal artifact allowlist does not match the exact tree")
+    _audit_exact_tree(
+        root,
+        expected_files=[path.relative_to(root) for path in published] + [Path("status.json")],
+        label=f"{probe} terminal tree",
+    )
+    _audit_transaction_path(root, root / "status.json", kind="file", label=f"{probe} status")
+    if probe == "selection":
+        diagnostic_path = Path(status["diagnostic_path"])
+        if hashlib.sha256(diagnostic_path.read_bytes()).hexdigest() != status["diagnostic_sha256"]:
+            raise ImmutableSelectionError("selection terminal diagnostic digest mismatch")
+
+
 def _write_terminal_status(
     root: Path,
     *,
@@ -365,15 +591,12 @@ def _write_terminal_status(
 
     status_path = root / "status.json"
     payload = {
-        "schema_version": 1,
+        "schema_version": 2,
         "status": "completed",
         "probe": probe,
         "experiment_id": experiment_id,
         "call_count": call_count,
-        "comparison_json": comparison_json.as_posix(),
-        "comparison_json_sha256": hashlib.sha256(comparison_json.read_bytes()).hexdigest(),
-        "comparison_markdown": comparison_markdown.as_posix(),
-        "comparison_markdown_sha256": hashlib.sha256(comparison_markdown.read_bytes()).hexdigest(),
+        "artifacts": _artifact_manifest(root, probe),
     }
     return _write_exclusive(status_path, _canonical_bytes(payload))
 
@@ -385,13 +608,14 @@ def _write_selection_status(
     selection_path: Path,
     diagnostic_path: Path,
 ) -> Path:
+    artifacts = _artifact_manifest(root, "selection")
     payload = {
-        "schema_version": 1,
+        "schema_version": 2,
         "status": "completed",
         "probe": "selection",
         "experiment_id": experiment_id,
-        "selection_json": selection_path.as_posix(),
-        "selection_json_sha256": hashlib.sha256(selection_path.read_bytes()).hexdigest(),
+        "call_count": 0,
+        "artifacts": artifacts,
         "diagnostic_path": diagnostic_path.as_posix(),
         "diagnostic_sha256": hashlib.sha256(diagnostic_path.read_bytes()).hexdigest(),
     }
@@ -848,6 +1072,46 @@ def _validate_diagnostic_recipes(recipes: Mapping[str, Any]) -> None:
             raise ValueError("thinking_token_budget is not supported")
 
 
+def _load_diagnostic_recipes(recipe_paths: Mapping[str, Path | str]) -> dict[str, Any]:
+    if set(recipe_paths) != set(DIAGNOSTIC_PROFILE_ORDER) or tuple(recipe_paths) != DIAGNOSTIC_PROFILE_ORDER:
+        raise ImmutableSelectionError("diagnostic recipe paths must use the exact four-profile order")
+    recipe_root = Path(__file__).resolve().parent / "recipes"
+    recipes: dict[str, Any] = {}
+    for profile in DIAGNOSTIC_PROFILE_ORDER:
+        path = Path(recipe_paths[profile])
+        expected = recipe_root / APPROVED_RECIPE_PATHS[profile]
+        if path.absolute() != expected.absolute():
+            raise ImmutableSelectionError(f"diagnostic recipe path is not the approved Task 3 entry: {profile}")
+        _audit_transaction_path(recipe_root.parents[1], path, kind="file", label=f"diagnostic recipe {profile}")
+        recipe = inference.load_recipe(path)
+        recipes[profile] = recipe
+    _validate_diagnostic_recipes(recipes)
+    return recipes
+
+
+def _load_paired_recipes(recipe_paths: Mapping[str, Path | str], selection: Mapping[str, Any]) -> dict[str, Any]:
+    if set(recipe_paths) != set(PAIRED_ARM_ORDER) or tuple(recipe_paths) != PAIRED_ARM_ORDER:
+        raise ImmutableSelectionError("paired recipe paths must contain exact thinking and nonthinking entries")
+    root = Path(__file__).resolve().parents[1]
+    expected = {
+        "thinking": Path(selection["recipe_path"]).absolute(),
+        "nonthinking": (root / "miner" / "recipes" / APPROVED_RECIPE_PATHS["nonthinking-v2"]).absolute(),
+    }
+    recipes: dict[str, Any] = {}
+    for arm in PAIRED_ARM_ORDER:
+        path = Path(recipe_paths[arm])
+        if path.absolute() != expected[arm]:
+            raise ImmutableSelectionError(f"paired {arm} recipe path is not the authenticated Task 3 entry")
+        _audit_transaction_path(root, path, kind="file", label=f"paired recipe {arm}")
+        recipe = inference.load_recipe(path)
+        if recipe.recipe_hash != _approved_recipe_set_identity()["recipe_hashes"][
+            "nonthinking-v2" if arm == "nonthinking" else selection["profile_id"]
+        ]:
+            raise ImmutableSelectionError(f"paired {arm} recipe bytes are not the approved Task 3 entry")
+        recipes[arm] = recipe
+    return recipes
+
+
 def _quality_flags(family: str, data: Any, context: Any = None) -> dict[str, Any]:
     flags: list[str] = []
     if not isinstance(data, Mapping):
@@ -946,54 +1210,91 @@ def _approved_quality_source_paths() -> dict[str, Path]:
 
 
 def _quality_source_manifest(source_paths: Mapping[str, Path | str] | None) -> dict[str, Any]:
-    if source_paths is None:
-        return {}
-    if set(source_paths) != set(QUALITY_SOURCE_KEYS):
-        raise ImmutableSelectionError("quality source paths must contain capsules, validated, and alternate")
+    if source_paths is None or set(source_paths) != set(QUALITY_SOURCE_KEYS):
+        raise ImmutableSelectionError("committed source paths must contain capsules, validated, and alternate")
     approved = _approved_quality_source_paths()
     manifest: dict[str, Any] = {}
     for key in QUALITY_SOURCE_KEYS:
-        path = Path(source_paths[key]).resolve()
-        if path != approved[key]:
+        path = Path(source_paths[key])
+        if path.absolute() != approved[key].absolute():
             raise ImmutableSelectionError(f"quality source path is not the committed frozen {key} source")
-        if not path.is_file() or path.is_symlink():
-            raise ImmutableSelectionError(f"quality source is missing or symlinked: {key}")
+        _audit_transaction_path(approved[key].parents[1], path, kind="file", label=f"quality source {key}")
+        actual_hash = hashlib.sha256(path.read_bytes()).hexdigest()
+        if actual_hash != SOURCE_FILE_HASHES[key]:
+            raise ImmutableSelectionError(f"quality source hash mismatch for committed {key}: {actual_hash}")
         manifest[key] = {
-            "path": path.as_posix(),
-            "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+            "path": approved[key].as_posix(),
+            "sha256": actual_hash,
         }
+    alternate_document = _read_json_artifact(Path(manifest["alternate"]["path"]))
+    if alternate_document.get("source_sha256") != manifest["capsules"]["sha256"]:
+        raise ImmutableSelectionError("alternate source provenance does not name the committed pilot bytes")
     return manifest
 
 
-def _rebuild_quality_contexts(diagnostic: Mapping[str, Any]) -> Mapping[tuple[str, str], Any]:
-    sources = diagnostic.get("quality_sources")
-    if not isinstance(sources, Mapping):
-        raise ImmutableSelectionError("diagnostic committed quality sources are missing")
-    if not sources:
-        return {}
-    if set(sources) != set(QUALITY_SOURCE_KEYS):
-        raise ImmutableSelectionError("diagnostic committed quality sources are not exact")
-    approved = _approved_quality_source_paths()
+def _source_paths_from_manifest(manifest: Mapping[str, Any]) -> dict[str, Path]:
+    if not isinstance(manifest, Mapping) or set(manifest) != set(QUALITY_SOURCE_KEYS):
+        raise ImmutableSelectionError("committed source manifest is not exact")
     paths: dict[str, Path] = {}
     for key in QUALITY_SOURCE_KEYS:
-        record = sources.get(key)
-        if not isinstance(record, Mapping):
-            raise ImmutableSelectionError(f"diagnostic committed quality source record is invalid: {key}")
-        path = Path(record.get("path", "")).resolve()
-        if path != approved[key] or not path.is_file() or path.is_symlink():
-            raise ImmutableSelectionError(f"diagnostic committed quality source path is invalid: {key}")
-        digest = hashlib.sha256(path.read_bytes()).hexdigest()
-        if digest != record.get("sha256"):
-            raise ImmutableSelectionError(f"diagnostic committed quality source hash mismatch: {key}")
-        paths[key] = path
+        record = manifest.get(key)
+        if not isinstance(record, Mapping) or set(record) != {"path", "sha256"}:
+            raise ImmutableSelectionError(f"committed source manifest record is invalid: {key}")
+        paths[key] = Path(record["path"])
+    # Re-run the path and byte boundary, including the committed static digest.
+    checked = _quality_source_manifest(paths)
+    if checked != dict(manifest):
+        raise ImmutableSelectionError("committed source manifest provenance changed")
+    return paths
+
+
+def _contexts_from_source_paths(source_paths: Mapping[str, Path | str]) -> Mapping[tuple[str, str], Any]:
+    manifest = _quality_source_manifest(source_paths)
+    paths = _source_paths_from_manifest(manifest)
     try:
         capsules = generate.load_pilot_capsules(paths["capsules"])
         validated_records = generate.record.read_all(paths["validated"])
         frozen_source = generate._load_frozen_alternate_source(paths["alternate"])
         contexts = prepare_quality_contexts(capsules, validated_records, frozen_source)
     except (OSError, UnicodeError, ValueError, KeyError) as exc:
-        raise ImmutableSelectionError("cannot rebuild quality contexts from committed frozen sources") from exc
-    panel_path, panel = _validate_panel_for_diagnostic(diagnostic)
+        raise ImmutableSelectionError(
+            f"cannot prepare quality contexts from committed sources: {exc}"
+        ) from exc
+    if not contexts:
+        raise ImmutableSelectionError("committed quality context derivation is empty")
+    return contexts
+
+
+def _derive_committed_payloads(source_paths: Mapping[str, Path | str]) -> tuple[qwen_probe.PromptPayload, ...]:
+    manifest = _quality_source_manifest(source_paths)
+    paths = _source_paths_from_manifest(manifest)
+    try:
+        from . import qwen_tokenizer_counts
+    except ImportError:  # pragma: no cover
+        import qwen_tokenizer_counts  # type: ignore
+    try:
+        # qwen_tokenizer_counts is the reviewed canonical prompt selector. Its
+        # validated input is the committed path already authenticated above.
+        payloads = qwen_tokenizer_counts.derive_eligible_payloads(paths["capsules"], paths["alternate"])
+        validated = generate.record.read_all(paths["validated"])
+    except (OSError, UnicodeError, ValueError, KeyError) as exc:
+        raise ImmutableSelectionError("cannot derive eligible payloads from committed sources") from exc
+    if not payloads or not validated:
+        raise ImmutableSelectionError("committed source manifest or eligible payloads are empty")
+    return tuple(payloads)
+
+
+def _rebuild_quality_contexts(diagnostic: Mapping[str, Any]) -> Mapping[tuple[str, str], Any]:
+    sources = diagnostic.get("source_manifest", diagnostic.get("quality_sources"))
+    if not isinstance(sources, Mapping):
+        raise ImmutableSelectionError("diagnostic committed quality sources are missing")
+    paths = _source_paths_from_manifest(sources)
+    contexts = _contexts_from_source_paths(paths)
+    try:
+        capsules = generate.load_pilot_capsules(paths["capsules"])
+    except (OSError, UnicodeError, ValueError, KeyError) as exc:
+        raise ImmutableSelectionError("cannot reload committed pilot capsules") from exc
+    _panel_path, panel = _validate_panel_for_diagnostic(diagnostic)
     capsule_shas = {capsule.get("sha") for capsule in capsules if isinstance(capsule, Mapping)}
     for panel_row in panel:
         if panel_row.get("source") != qwen_probe.PILOT_SOURCE_LABEL:
@@ -1139,8 +1440,8 @@ def _require_sha(value: Any, name: str) -> str:
 
 def _validate_panel_for_diagnostic(diagnostic: Mapping[str, Any]) -> tuple[Path, tuple[Mapping[str, Any], ...]]:
     panel_path = Path(diagnostic.get("panel_path", ""))
-    if not panel_path.is_file():
-        raise ImmutableSelectionError(f"diagnostic panel is missing: {panel_path}")
+    transaction_root = Path(diagnostic.get("experiment_root", ""))
+    _audit_transaction_path(transaction_root, panel_path, kind="file", label="diagnostic panel")
     file_hash = hashlib.sha256(panel_path.read_bytes()).hexdigest()
     if file_hash != diagnostic.get("panel_sha256"):
         raise ImmutableSelectionError("diagnostic panel hash does not match the persisted panel")
@@ -1160,6 +1461,21 @@ def _validate_panel_for_diagnostic(diagnostic: Mapping[str, Any]) -> tuple[Path,
     return panel_path, tuple(row for row in records if isinstance(row, Mapping))
 
 
+def _require_canonical_panel(
+    persisted: Sequence[Mapping[str, Any]],
+    canonical: Iterable[qwen_probe.PanelItem],
+    *,
+    label: str,
+) -> None:
+    expected = tuple(qwen_probe._panel_record(item) for item in canonical)
+    actual = tuple(dict(row) for row in persisted)
+    if actual != expected:
+        for index, (actual_row, expected_row) in enumerate(zip(actual, expected)):
+            if actual_row != expected_row:
+                raise ImmutableSelectionError(f"{label} persisted panel mismatch at record {index}")
+        raise ImmutableSelectionError(f"{label} persisted panel population/order is not canonical")
+
+
 def _verified_raw_response_text(
     attempt: Mapping[str, Any],
     *,
@@ -1168,30 +1484,23 @@ def _verified_raw_response_text(
     record_label: str,
 ) -> str:
     raw_path = Path(attempt.get("raw_path", ""))
-    raw_dir = (expected_root / "profiles" / expected_profile / "raw").resolve()
-    cursor = raw_path.parent
-    while True:
-        if cursor.is_symlink():
-            raise ImmutableSelectionError(f"diagnostic raw artifact path is symlinked: {record_label}")
-        if cursor == expected_root.resolve() or cursor == cursor.parent:
-            break
-        cursor = cursor.parent
-    if raw_path.is_symlink():
-        raise ImmutableSelectionError(f"diagnostic raw artifact is symlinked: {record_label}")
-    if not raw_path.is_absolute():
-        raw_path = raw_path.resolve()
-    resolved_path = raw_path.resolve()
-    if resolved_path.parent != raw_dir:
+    raw_dir = expected_root / "profiles" / expected_profile / "raw"
+    _audit_transaction_path(expected_root, raw_dir, kind="dir", label=f"diagnostic raw directory {record_label}")
+    audited_path = _audit_transaction_path(
+        expected_root,
+        raw_path,
+        kind="file",
+        label=f"diagnostic raw artifact {record_label}",
+    )
+    if audited_path.parent != raw_dir.absolute():
         raise ImmutableSelectionError(f"diagnostic raw artifact is outside its exact profile directory: {record_label}")
     expected_hash = attempt.get("raw_response_sha256")
     if not isinstance(expected_hash, str) or len(expected_hash) != 64 or expected_hash.lower() != expected_hash:
         raise ImmutableSelectionError(f"diagnostic raw artifact hash is invalid: {record_label}")
-    if resolved_path.name != f"{expected_hash}.txt":
+    if audited_path.name != f"{expected_hash}.txt":
         raise ImmutableSelectionError(f"diagnostic raw artifact filename is not content-addressed: {record_label}")
-    if not resolved_path.is_file() or resolved_path.is_symlink():
-        raise ImmutableSelectionError(f"diagnostic raw artifact is missing or symlinked: {record_label}")
     try:
-        raw_bytes = resolved_path.read_bytes()
+        raw_bytes = audited_path.read_bytes()
         raw_text = raw_bytes.decode("utf-8")
     except (OSError, UnicodeError) as exc:
         raise ImmutableSelectionError(f"diagnostic raw artifact cannot be decoded: {record_label}") from exc
@@ -1204,13 +1513,11 @@ def _verified_raw_response_text(
 
 def _reject_extra_raw_artifacts(raw_expectations: Mapping[Path, set[str]]) -> None:
     for raw_dir, expected_names in raw_expectations.items():
-        if raw_dir.is_symlink() or not raw_dir.is_dir():
-            raise ImmutableSelectionError(f"diagnostic raw directory is missing or symlinked: {raw_dir}")
-        entries = tuple(raw_dir.iterdir())
+        _audit_transaction_path(raw_dir.parents[2], raw_dir, kind="dir", label="diagnostic raw directory")
+        entries = tuple(os.scandir(raw_dir))
         actual_names = set()
         for entry in entries:
-            if entry.is_symlink() or not entry.is_file():
-                raise ImmutableSelectionError(f"diagnostic extra raw artifact: {entry}")
+            _audit_transaction_path(raw_dir.parents[2], Path(entry.path), kind="file", label="diagnostic raw artifact")
             actual_names.add(entry.name)
         if actual_names != expected_names:
             extra = sorted(actual_names - expected_names)
@@ -1300,11 +1607,14 @@ def _validate_diagnostic_artifact(diagnostic_path: Path) -> Mapping[str, Any]:
     if not status_path.is_file():
         raise ImmutableSelectionError("diagnostic transaction has no terminal status")
     status = _read_json_artifact(status_path)
-    if status.get("status") != "completed" or status.get("experiment_id") != diagnostic.get("experiment_id"):
-        raise ImmutableSelectionError("diagnostic terminal status is invalid")
-    if status.get("comparison_json") != diagnostic_path.as_posix():
-        raise ImmutableSelectionError("diagnostic terminal status points to another comparison")
-    panel_path, _panel_records = _validate_panel_for_diagnostic(diagnostic)
+    _validate_terminal_manifest(
+        transaction_root,
+        "diagnostic",
+        status,
+        expected_experiment_id=str(diagnostic.get("experiment_id")),
+        expected_call_count=12,
+    )
+    panel_path, panel_records = _validate_panel_for_diagnostic(diagnostic)
     if not panel_path.resolve().is_relative_to(transaction_root):
         raise ImmutableSelectionError("diagnostic panel is outside its transaction root")
     candidates = diagnostic.get("candidates")
@@ -1313,6 +1623,16 @@ def _validate_diagnostic_artifact(diagnostic_path: Path) -> Mapping[str, Any]:
     expected_experiment_id = diagnostic.get("experiment_id") or diagnostic.get("experiment_prefix")
     if not isinstance(expected_experiment_id, str) or not expected_experiment_id:
         raise ImmutableSelectionError("diagnostic transaction experiment identity is missing")
+    source_manifest = diagnostic.get("source_manifest")
+    source_paths = _source_paths_from_manifest(source_manifest) if isinstance(source_manifest, Mapping) else None
+    if source_paths is None:
+        raise ImmutableSelectionError("diagnostic committed source manifest is missing")
+    derived_payloads = _derive_committed_payloads(source_paths)
+    _require_canonical_panel(
+        panel_records,
+        select_diagnostic_panel(derived_payloads),
+        label="diagnostic",
+    )
     if "quality_contexts" not in diagnostic:
         raise ImmutableSelectionError("diagnostic quality contexts are missing")
     quality_contexts = _rebuild_quality_contexts(diagnostic)
@@ -1433,8 +1753,7 @@ def _validate_diagnostic_artifact(diagnostic_path: Path) -> Mapping[str, Any]:
 def _validate_paired_selection(
     selection_path: Path | str,
     *,
-    thinking_recipe: Any,
-    nonthinking_recipe: Any,
+    recipe_paths: Mapping[str, Path | str],
 ) -> tuple[Mapping[str, Any], Mapping[str, Any]]:
     selection_path = Path(selection_path).resolve()
     selection = _read_json_artifact(selection_path)
@@ -1454,16 +1773,18 @@ def _validate_paired_selection(
     if not status_path.is_file():
         raise ImmutableSelectionError("selection transaction has no terminal status")
     status = _read_json_artifact(status_path)
+    _validate_terminal_manifest(
+        selection_root,
+        "selection",
+        status,
+        expected_experiment_id=selection_id,
+        expected_call_count=0,
+    )
     if (
-        status.get("status") != "completed"
-        or status.get("probe") != "selection"
-        or status.get("experiment_id") != selection_id
-        or status.get("selection_json") != selection_path.as_posix()
-        or status.get("selection_json_sha256") != hashlib.sha256(selection_path.read_bytes()).hexdigest()
-        or status.get("diagnostic_path") != selection.get("diagnostic_path")
+        status.get("diagnostic_path") != selection.get("diagnostic_path")
         or status.get("diagnostic_sha256") != selection.get("diagnostic_sha256")
     ):
-        raise ImmutableSelectionError("selection terminal status is invalid")
+        raise ImmutableSelectionError("selection terminal diagnostic reference is invalid")
     diagnostic_path = Path(selection.get("diagnostic_path", ""))
     if not diagnostic_path.is_file() or hashlib.sha256(diagnostic_path.read_bytes()).hexdigest() != selection.get("diagnostic_sha256"):
         raise ImmutableSelectionError("selection diagnostic hash/path does not match")
@@ -1478,8 +1799,21 @@ def _validate_paired_selection(
     if profile not in DIAGNOSTIC_PROFILE_ORDER or diagnostic["candidates"][profile].get("eligible") is not True:
         raise ImmutableSelectionError("selection profile is not an eligible diagnostic profile")
     candidate = diagnostic["candidates"][profile]
-    if selection.get("recipe_sha256") != candidate.get("recipe_hash") or thinking_recipe.recipe_hash != candidate.get("recipe_hash"):
+    if set(recipe_paths) != set(PAIRED_ARM_ORDER):
+        raise ImmutableSelectionError("paired recipe paths must contain exact thinking and nonthinking entries")
+    thinking_recipe_path = Path(recipe_paths["thinking"])
+    nonthinking_recipe_path = Path(recipe_paths["nonthinking"])
+    if selection.get("recipe_sha256") != candidate.get("recipe_hash"):
         raise ImmutableSelectionError("selection thinking recipe does not match diagnostic evidence")
+    if thinking_recipe_path.absolute() != Path(selection["recipe_path"]).absolute():
+        raise ImmutableSelectionError("paired thinking recipe path does not match selection")
+    try:
+        thinking_recipe = inference.load_recipe(thinking_recipe_path)
+        nonthinking_recipe = inference.load_recipe(nonthinking_recipe_path)
+    except (OSError, UnicodeError, ValueError) as exc:
+        raise ImmutableSelectionError(f"paired recipe artifact is invalid: {exc}") from exc
+    if thinking_recipe.recipe_hash != candidate.get("recipe_hash"):
+        raise ImmutableSelectionError("paired thinking recipe bytes do not match selection")
     if nonthinking_recipe.recipe_hash != approved["recipe_hashes"]["nonthinking-v2"]:
         raise ImmutableSelectionError("paired nonthinking recipe is not the approved Task 3 control")
     selected_recipe_path = Path(selection.get("recipe_path", ""))
@@ -1569,48 +1903,31 @@ def run_tripwire(
 
 
 def run_diagnostic(
-    payloads: Iterable[qwen_probe.PromptPayload | Mapping[str, Any]],
     *,
-    recipes: Mapping[str, Any],
+    source_paths: Mapping[str, Path | str],
+    recipe_paths: Mapping[str, Path | str],
     providers: Mapping[str, Any] | None = None,
     provider_factories: Mapping[str, Callable[[], Any]] | None = None,
     tokenizer_counts: Mapping[str, Callable[[str], int]] | None = None,
-    tokenizer: Any = None,
     experiment_prefix: str,
     output_root: Path | str | None = None,
-    recipe_paths: Mapping[str, Path | str] | None = None,
-    quality_contexts: Mapping[tuple[str, str], Any] | None = None,
-    quality_inputs: tuple[Any, Any, Any] | None = None,
-    quality_source_paths: Mapping[str, Path | str] | None = None,
     clock: Callable[[], Any] | None = None,
 ) -> dict[str, Any]:
     if (providers is None) == (provider_factories is None):
         raise ValueError("provide exactly one diagnostic providers or provider_factories mapping")
-    _validate_diagnostic_recipes(recipes)
-    if recipe_paths is not None:
-        if set(recipe_paths) != set(DIAGNOSTIC_PROFILE_ORDER):
-            raise ValueError("diagnostic recipe paths must match the exact four profiles")
-        recipe_root = Path(__file__).resolve().parent / "recipes"
-        for profile in DIAGNOSTIC_PROFILE_ORDER:
-            if Path(recipe_paths[profile]).resolve() != (recipe_root / APPROVED_RECIPE_PATHS[profile]).resolve():
-                raise ValueError(f"diagnostic recipe path is not the approved Task 3 entry: {profile}")
+    recipes = _load_diagnostic_recipes(recipe_paths)
     provider_source = providers if providers is not None else provider_factories
     if tuple(provider_source or ()) != DIAGNOSTIC_PROFILE_ORDER:
         raise ValueError("diagnostic providers must match the exact four profiles")
-    normalized = qwen_probe.ensure_pilot_payloads(payloads)
+    source_manifest = _quality_source_manifest(source_paths)
+    normalized = _derive_committed_payloads(source_paths)
     panel = select_diagnostic_panel(normalized)
+    contexts = _contexts_from_source_paths(source_paths)
     base = Path(output_root) if output_root is not None else experiment.DEFAULT_OUTPUT_ROOT
-    if tokenizer_counts is not None:
-        if tuple(tokenizer_counts) != DIAGNOSTIC_PROFILE_ORDER:
-            raise qwen_probe.ProbeError("tokenizer evidence must match the exact diagnostic profile order")
-        for profile in DIAGNOSTIC_PROFILE_ORDER:
-            _context_gate(panel, tokenizer, tokenizer_counts[profile])
-    elif tokenizer is not None:
-        _context_gate(panel, tokenizer)
-    contexts = quality_contexts
-    if contexts is None and quality_inputs is not None:
-        contexts = prepare_quality_contexts(*quality_inputs)
-    quality_sources = _quality_source_manifest(quality_source_paths)
+    if tokenizer_counts is None or tuple(tokenizer_counts) != DIAGNOSTIC_PROFILE_ORDER:
+        raise qwen_probe.ProbeError("tokenizer evidence must match the exact diagnostic profile order")
+    for profile in DIAGNOSTIC_PROFILE_ORDER:
+        _context_gate(panel, tokenizer_count=tokenizer_counts[profile])
     reservation = _reserve_outputs(
         output_root=base,
         probe="diagnostic",
@@ -1627,7 +1944,7 @@ def run_diagnostic(
             store_root=transaction_root / "profiles" / profile,
             probe="diagnostic",
             profile_id=profile,
-            recipe_path=(recipe_paths or {}).get(profile),
+            recipe_path=recipe_paths[profile],
         )
         for profile in DIAGNOSTIC_PROFILE_ORDER
     }
@@ -1655,7 +1972,7 @@ def run_diagnostic(
         candidates[profile] = {
             "profile_id": profile,
             "recipe_hash": recipe.recipe_hash,
-            "recipe_path": str((recipe_paths or {}).get(profile)) if (recipe_paths or {}).get(profile) is not None else None,
+            "recipe_path": str(recipe_paths[profile]),
             "calls": len(candidate_records),
             "structural_passes": sum(row["structural_pass"] for row in candidate_records),
             "eligible": all(row["structural_pass"] for row in candidate_records),
@@ -1689,7 +2006,7 @@ def run_diagnostic(
         "eligible_profiles": eligible_profiles,
         "recommended_profile": ranked[0] if ranked else None,
         "quality_contexts": _serialize_quality_contexts(contexts),
-        "quality_sources": quality_sources,
+        "source_manifest": source_manifest,
         "tie_hierarchy": list(TIE_HIERARCHY),
     }
     json_path, markdown_path, diagnostic_sha = _write_comparison(transaction_root, "comparison", comparison)
@@ -1711,7 +2028,6 @@ def freeze_selection(
     diagnostic_path: Path | str,
     profile_id: str,
     *,
-    recipe_path: Path | str | None = None,
     selection_experiment_id: str,
     selection_output_root: Path | str,
     clock: Callable[[], Any] | None = None,
@@ -1726,7 +2042,7 @@ def freeze_selection(
     candidate = diagnostic.get("candidates", {}).get(profile_id)
     if not isinstance(candidate, Mapping) or candidate.get("eligible") is not True:
         raise ImmutableSelectionError(f"profile is not structurally eligible: {profile_id}")
-    chosen_recipe_path = recipe_path or candidate.get("recipe_path")
+    chosen_recipe_path = candidate.get("recipe_path")
     if not chosen_recipe_path:
         raise ImmutableSelectionError("eligible profile has no recipe path")
     recipe = inference.load_recipe(chosen_recipe_path)
@@ -1774,20 +2090,16 @@ def freeze_selection(
 
 
 def run_paired_smoke(
-    panel: Iterable[qwen_probe.PanelItem],
     *,
-    thinking_recipe: Any,
-    nonthinking_recipe: Any,
+    source_paths: Mapping[str, Path | str],
+    recipe_paths: Mapping[str, Path | str],
     thinking_provider: Any = None,
     nonthinking_provider: Any = None,
     provider_factories: Mapping[str, Callable[[], Any]] | None = None,
     experiment_prefix: str,
     output_root: Path | str | None = None,
-    recipe_paths: Mapping[str, Path | str] | None = None,
     selection_path: Path | str,
-    tokenizer_counts: Mapping[str, Callable[[str], int]] | None = None,
-    quality_contexts: Mapping[tuple[str, str], Any] | None = None,
-    quality_inputs: tuple[Any, Any, Any] | None = None,
+    tokenizer_counts: Mapping[str, Callable[[str], int]],
     clock: Callable[[], Any] | None = None,
 ) -> dict[str, Any]:
     if provider_factories is None and (thinking_provider is None or nonthinking_provider is None):
@@ -1796,39 +2108,16 @@ def run_paired_smoke(
         raise ValueError("paired smoke accepts providers or provider_factories, not both")
     if provider_factories is not None and tuple(provider_factories) != PAIRED_ARM_ORDER:
         raise ValueError("paired provider factories must use exact arm order")
-    selection, _diagnostic = _validate_paired_selection(
-        selection_path,
-        thinking_recipe=thinking_recipe,
-        nonthinking_recipe=nonthinking_recipe,
-    )
-    if recipe_paths is None or set(recipe_paths) != set(PAIRED_ARM_ORDER):
-        raise ImmutableSelectionError("paired recipe paths must contain exactly both approved arms")
-    approved_recipe_root = Path(__file__).resolve().parent / "recipes"
-    expected_recipe_paths = {
-        "thinking": Path(selection["recipe_path"]).resolve(),
-        "nonthinking": (approved_recipe_root / APPROVED_RECIPE_PATHS["nonthinking-v2"]).resolve(),
-    }
-    arm_recipes = {"thinking": thinking_recipe, "nonthinking": nonthinking_recipe}
-    for arm in PAIRED_ARM_ORDER:
-        actual_path = Path(recipe_paths[arm]).resolve()
-        if actual_path != expected_recipe_paths[arm]:
-            raise ImmutableSelectionError(f"paired {arm} recipe path is not the authenticated Task 3 entry")
-        if inference.load_recipe(actual_path) != arm_recipes[arm]:
-            raise ImmutableSelectionError(f"paired {arm} recipe bytes do not match the authenticated Task 3 entry")
-    if tokenizer_counts is not None and set(tokenizer_counts) != set(PAIRED_ARM_ORDER):
+    selection, diagnostic = _validate_paired_selection(selection_path, recipe_paths=recipe_paths)
+    source_manifest = _quality_source_manifest(source_paths)
+    normalized = _derive_committed_payloads(source_paths)
+    panel = select_paired_panel(normalized)
+    contexts = _contexts_from_source_paths(source_paths)
+    arm_recipes = _load_paired_recipes(recipe_paths, selection)
+    if set(tokenizer_counts) != set(PAIRED_ARM_ORDER):
         raise qwen_probe.ProbeError("paired tokenizer evidence must contain exactly thinking and nonthinking maps")
-    panel = tuple(panel)
-    if len(panel) != 9:
-        raise ValueError("paired smoke requires exactly nine panel items")
-    expected = tuple((family, slot) for family in qwen_probe.FAMILIES for slot in qwen_probe.SLOTS)
-    if tuple((item.family, item.slot) for item in panel) != expected:
-        raise ValueError("paired panel order is not exact")
-    if tokenizer_counts is not None:
-        for arm in PAIRED_ARM_ORDER:
-            _context_gate(panel, tokenizer_count=tokenizer_counts[arm])
-    contexts = quality_contexts
-    if contexts is None and quality_inputs is not None:
-        contexts = prepare_quality_contexts(*quality_inputs)
+    for arm in PAIRED_ARM_ORDER:
+        _context_gate(panel, tokenizer_count=tokenizer_counts[arm])
     base = Path(output_root) if output_root is not None else experiment.DEFAULT_OUTPUT_ROOT
     reservation = _reserve_outputs(
         output_root=base,
@@ -1849,7 +2138,7 @@ def run_paired_smoke(
         thinking_provider = provider_factories["thinking"]()
         nonthinking_provider = provider_factories["nonthinking"]()
     arm_providers = {"thinking": thinking_provider, "nonthinking": nonthinking_provider}
-    arm_paths = {"thinking": (recipe_paths or {}).get("thinking"), "nonthinking": (recipe_paths or {}).get("nonthinking")}
+    arm_paths = {"thinking": recipe_paths["thinking"], "nonthinking": recipe_paths["nonthinking"]}
     stores = {
         arm: _start_store(
             experiment_prefix,
@@ -1906,6 +2195,9 @@ def run_paired_smoke(
         "calls": all_calls,
         "pairs": pairs,
         "arms": arms,
+        "source_manifest": source_manifest,
+        "diagnostic_path": diagnostic.get("comparison_json"),
+        "diagnostic_sha256": diagnostic.get("diagnostic_sha256"),
     }
     json_path, markdown_path, diagnostic_sha = _write_comparison(transaction_root, "comparison", comparison)
     comparison["comparison_json"] = json_path.as_posix()

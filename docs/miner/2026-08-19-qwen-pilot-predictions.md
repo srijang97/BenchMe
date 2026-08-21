@@ -458,3 +458,21 @@ tail; the highest stable improving level is the only candidate for later product
   formatting comparisons must remain labelled as recipe comparisons.
 - **Holdout/census:** remains a separate founder gate after a deployable recipe is
   frozen and cannot repair or tune this pilot.
+
+## Task 7 SALVAGE_FINAL controller status — 2026-08-21
+
+Fable's `SALVAGE_FINAL` ruling is implemented and locally verified. The Task 7
+diagnostic and paired APIs derive their panels and quality contexts only from
+the committed capsule, validated-ledger, alternate, recipe-set, and tokenizer
+evidence paths. The CLI requires the validated-ledger path for those stages;
+caller-supplied payloads or contexts are not accepted. This changes no
+prediction, denominator, recipe, prompt, seed, or live-pilot authorization.
+
+The exact bound remains one tripwire call, twelve serial diagnostic calls, and
+eighteen serial paired calls with `jobs=1` and alternating arm order. Transaction
+roots and stage manifests are probe-only, retained on failure, and contain no
+production specs, patches, or manifests. No live model, tokenizer, endpoint,
+Lambda, SSH, container, pilot, or concurrency work occurred. A fresh Sol
+approval and whole-branch review remain pending. Any new Critical or Important
+integrity finding in the next Sol review is an automatic single-ledger
+`REDESIGN` trigger; no further salvage round is authorized.

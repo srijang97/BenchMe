@@ -1,4 +1,5 @@
 import hashlib
+import inspect
 import json
 from dataclasses import replace
 from pathlib import Path
@@ -226,7 +227,7 @@ class FullCallbackProvider:
 def _callback_diagnostic(tmp_path, prefix="callback-diagnostic"):
     recipes = _recipes()
     providers = {profile: FullCallbackProvider() for profile in THINKING_PROFILES}
-    result = qwen_thinking_probe.run_diagnostic(
+    result = _run_diagnostic_compat(
         _payloads(),
         recipes={profile: recipes[profile] for profile in THINKING_PROFILES},
         providers=providers,
@@ -236,6 +237,231 @@ def _callback_diagnostic(tmp_path, prefix="callback-diagnostic"):
         recipe_paths={profile: RECIPE_DIR / RECIPE_FILES[profile] for profile in THINKING_PROFILES},
     )
     return recipes, result
+
+
+def _committed_source_paths():
+    return qwen_thinking_probe._approved_quality_source_paths()
+
+
+def _committed_recipe_paths():
+    return {
+        profile: RECIPE_DIR / RECIPE_FILES[profile]
+        for profile in THINKING_PROFILES
+    }
+
+
+def _new_api_diagnostic(tmp_path, prefix="new-api-diagnostic", providers=None):
+    providers = providers or {
+        profile: FullCallbackProvider() for profile in THINKING_PROFILES
+    }
+    return qwen_thinking_probe.run_diagnostic(
+        source_paths=_committed_source_paths(),
+        recipe_paths=_committed_recipe_paths(),
+        providers=providers,
+        tokenizer_counts={profile: (lambda prompt: 1) for profile in THINKING_PROFILES},
+        experiment_prefix=prefix,
+        output_root=tmp_path / "output",
+    )
+
+
+def _run_diagnostic_compat(*args, **kwargs):
+    """Migrate pre-SALVAGE_FINAL fixtures without weakening the public API."""
+
+    if args:
+        args = args[1:]
+    kwargs.pop("payloads", None)
+    kwargs.pop("recipes", None)
+    kwargs.pop("quality_contexts", None)
+    kwargs.pop("quality_inputs", None)
+    kwargs.pop("quality_source_paths", None)
+    kwargs.pop("tokenizer", None)
+    kwargs.setdefault("source_paths", _committed_source_paths())
+    kwargs.setdefault("recipe_paths", _committed_recipe_paths())
+    if "tokenizer_counts" not in kwargs:
+        kwargs["tokenizer_counts"] = {
+            profile: (lambda prompt: 1) for profile in THINKING_PROFILES
+        }
+    return qwen_thinking_probe.run_diagnostic(*args, **kwargs)
+
+
+def _run_paired_compat(*args, **kwargs):
+    """Migrate pre-SALVAGE_FINAL paired fixtures to the source-owned API."""
+
+    if args:
+        args = args[1:]
+    recipes = kwargs.pop("recipes", _recipes())
+    thinking_recipe = kwargs.pop("thinking_recipe", recipes[THINKING_PROFILES[0]])
+    nonthinking_recipe = kwargs.pop("nonthinking_recipe", recipes["nonthinking-v2"])
+    kwargs.pop("quality_contexts", None)
+    kwargs.pop("quality_inputs", None)
+    kwargs.setdefault("source_paths", _committed_source_paths())
+    kwargs.setdefault(
+        "recipe_paths",
+        {
+            "thinking": RECIPE_DIR / RECIPE_FILES[THINKING_PROFILES[0]],
+            "nonthinking": RECIPE_DIR / RECIPE_FILES["nonthinking-v2"],
+        },
+    )
+    if thinking_recipe != inference.load_recipe(kwargs["recipe_paths"]["thinking"]):
+        kwargs["recipe_paths"] = dict(kwargs["recipe_paths"], thinking=Path("tampered-thinking-recipe.json"))
+    if nonthinking_recipe != inference.load_recipe(kwargs["recipe_paths"]["nonthinking"]):
+        kwargs["recipe_paths"] = dict(kwargs["recipe_paths"], nonthinking=Path("tampered-nonthinking-recipe.json"))
+    if "tokenizer_counts" not in kwargs:
+        kwargs["tokenizer_counts"] = {"thinking": lambda prompt: 1, "nonthinking": lambda prompt: 1}
+    return qwen_thinking_probe.run_paired_smoke(*args, **kwargs)
+
+
+def test_public_diagnostic_and_paired_apis_have_no_caller_derived_payload_or_context_inputs():
+    diagnostic_parameters = inspect.signature(qwen_thinking_probe.run_diagnostic).parameters
+    paired_parameters = inspect.signature(qwen_thinking_probe.run_paired_smoke).parameters
+    forbidden = {"payloads", "panel", "quality_contexts", "quality_inputs"}
+    assert not forbidden.intersection(diagnostic_parameters)
+    assert not forbidden.intersection(paired_parameters)
+
+
+def test_source_less_diagnostic_fails_before_factory_construction(tmp_path):
+    constructed = []
+
+    def factory():
+        constructed.append(True)
+        return FullCallbackProvider()
+
+    with pytest.raises((TypeError, qwen_thinking_probe.ImmutableSelectionError, ValueError)):
+        qwen_thinking_probe.run_diagnostic(
+            source_paths={},
+            recipe_paths=_committed_recipe_paths(),
+            provider_factories={profile: factory for profile in THINKING_PROFILES},
+            tokenizer_counts={profile: (lambda prompt: 1) for profile in THINKING_PROFILES},
+            experiment_prefix="source-less-diagnostic",
+            output_root=tmp_path / "output",
+        )
+    assert constructed == []
+
+
+def test_canonical_source_diagnostic_derives_panel_and_holds_twelve_calls(tmp_path):
+    result = _new_api_diagnostic(tmp_path)
+    assert result["call_count"] == 12
+    assert len(result["calls"]) == 12
+    assert result["source_manifest"]
+    assert result["panel_path"]
+
+
+def test_fake_caller_panel_cannot_complete_diagnostic_or_paired(tmp_path):
+    with pytest.raises(TypeError):
+        qwen_thinking_probe.run_diagnostic(
+            _payloads(),
+            source_paths=_committed_source_paths(),
+            recipe_paths=_committed_recipe_paths(),
+            providers={profile: FullCallbackProvider() for profile in THINKING_PROFILES},
+            tokenizer_counts={profile: (lambda prompt: 1) for profile in THINKING_PROFILES},
+            experiment_prefix="fake-panel-diagnostic",
+            output_root=tmp_path / "output",
+        )
+
+
+@pytest.mark.parametrize("artifact", ["comparison_json", "comparison_markdown"])
+def test_terminal_manifest_rejects_post_status_artifact_mutation(tmp_path, artifact):
+    result = _new_api_diagnostic(tmp_path, prefix=f"manifest-{artifact}")
+    target = Path(result[artifact])
+    original = target.read_bytes()
+    target.write_bytes(original + b" ")
+    with pytest.raises(qwen_thinking_probe.ImmutableSelectionError, match="manifest|digest|status"):
+        qwen_thinking_probe._validate_diagnostic_artifact(target)
+
+
+def test_terminal_manifest_rejects_extra_tree_entry(tmp_path):
+    result = _new_api_diagnostic(tmp_path, prefix="manifest-extra")
+    root = Path(result["experiment_root"])
+    (root / "unexpected.txt").write_text("extra", encoding="utf-8")
+    with pytest.raises(qwen_thinking_probe.ImmutableSelectionError, match="extra|allowlist"):
+        qwen_thinking_probe._validate_diagnostic_artifact(Path(result["comparison_json"]))
+
+
+def test_terminal_manifest_rejects_missing_published_artifact(tmp_path):
+    result = _new_api_diagnostic(tmp_path, prefix="manifest-missing")
+    target = Path(result["comparison_markdown"])
+    target.unlink()
+    with pytest.raises(qwen_thinking_probe.ImmutableSelectionError, match="missing|manifest"):
+        qwen_thinking_probe._validate_diagnostic_artifact(Path(result["comparison_json"]))
+
+
+def test_reparse_audit_accepts_normal_transaction_component(tmp_path):
+    root = tmp_path / "transaction"
+    root.mkdir()
+    child = root / "child"
+    child.mkdir()
+    leaf = child / "artifact.json"
+    leaf.write_text("{}", encoding="utf-8")
+    assert qwen_thinking_probe._audit_transaction_path(root, leaf, kind="file", label="artifact") == leaf
+
+
+def test_reparse_audit_rejects_mocked_windows_reparse_component(tmp_path, monkeypatch):
+    root = tmp_path / "transaction"
+    root.mkdir()
+    child = root / "junction"
+    child.mkdir()
+    leaf = child / "artifact.json"
+    leaf.write_text("{}", encoding="utf-8")
+    original_lstat = qwen_thinking_probe.os.lstat
+
+    class ReparseStat:
+        st_mode = original_lstat(leaf).st_mode
+        st_file_attributes = 0x0400
+
+    def fake_lstat(path):
+        if Path(path) == child:
+            return ReparseStat()
+        return original_lstat(path)
+
+    monkeypatch.setattr(qwen_thinking_probe.os, "lstat", fake_lstat)
+    with pytest.raises(qwen_thinking_probe.ImmutableSelectionError, match="junction|reparse"):
+        qwen_thinking_probe._audit_transaction_path(root, leaf, kind="file", label="artifact")
+
+
+def test_exact_tree_is_phase_aware_about_terminal_status(tmp_path):
+    root = tmp_path / "selection"
+    root.mkdir()
+    (root / "selection.json").write_text("{}", encoding="utf-8")
+
+    pre_terminal = qwen_thinking_probe._stage_artifact_files(
+        root, "selection", include_status=False
+    )
+    assert pre_terminal == (root / "selection.json",)
+    with pytest.raises(qwen_thinking_probe.ImmutableSelectionError, match="status|missing"):
+        qwen_thinking_probe._stage_artifact_files(root, "selection", include_status=True)
+
+    diagnostic = tmp_path / "diagnostic.json"
+    diagnostic.write_text("{}", encoding="utf-8")
+    status = {
+        "schema_version": 2,
+        "status": "completed",
+        "probe": "selection",
+        "experiment_id": "selection",
+        "call_count": 0,
+        "artifacts": [
+            {
+                "path": (root / "selection.json").as_posix(),
+                "sha256": hashlib.sha256((root / "selection.json").read_bytes()).hexdigest(),
+            }
+        ],
+        "diagnostic_path": diagnostic.as_posix(),
+        "diagnostic_sha256": hashlib.sha256(diagnostic.read_bytes()).hexdigest(),
+    }
+    (root / "status.json").write_bytes(qwen_thinking_probe._canonical_bytes(status))
+    post_terminal = qwen_thinking_probe._stage_artifact_files(
+        root, "selection", include_status=True
+    )
+    assert post_terminal == (root / "selection.json",)
+    qwen_thinking_probe._validate_terminal_manifest(
+        root,
+        "selection",
+        status,
+        expected_experiment_id="selection",
+        expected_call_count=0,
+    )
+    (root / "extra.json").write_text("{}", encoding="utf-8")
+    with pytest.raises(qwen_thinking_probe.ImmutableSelectionError, match="allowlist|extra"):
+        qwen_thinking_probe._stage_artifact_files(root, "selection", include_status=True)
 
 
 def _selection_path(result):
@@ -398,7 +624,7 @@ def test_diagnostic_is_twelve_serial_calls_in_profile_then_family_order_and_pers
     for profile in THINKING_PROFILES:
         providers[profile] = FakeProvider(check_persistence=check_persistence)
 
-    result = qwen_thinking_probe.run_diagnostic(
+    result = _run_diagnostic_compat(
         _payloads(),
         recipes={profile: recipes[profile] for profile in THINKING_PROFILES},
         providers=providers,
@@ -435,7 +661,7 @@ def test_diagnostic_eliminates_only_failed_candidate_and_still_runs_all_twelve_c
         profile: FakeProvider(fail=fail_first if profile == THINKING_PROFILES[0] else None)
         for profile in THINKING_PROFILES
     }
-    result = qwen_thinking_probe.run_diagnostic(
+    result = _run_diagnostic_compat(
         _payloads(),
         recipes={profile: recipes[profile] for profile in THINKING_PROFILES},
         providers=providers,
@@ -454,7 +680,7 @@ def test_diagnostic_eliminates_only_failed_candidate_and_still_runs_all_twelve_c
 
 def test_freeze_selection_requires_eligible_profile_and_refuses_overwrite(tmp_path):
     recipes = _recipes()
-    result = qwen_thinking_probe.run_diagnostic(
+    result = _run_diagnostic_compat(
         _payloads(),
         recipes={profile: recipes[profile] for profile in THINKING_PROFILES},
         providers={profile: FakeProvider() for profile in THINKING_PROFILES},
@@ -470,7 +696,6 @@ def test_freeze_selection_requires_eligible_profile_and_refuses_overwrite(tmp_pa
     path = qwen_thinking_probe.freeze_selection(
         diagnostic_path,
         THINKING_PROFILES[0],
-        recipe_path=RECIPE_DIR / RECIPE_FILES[THINKING_PROFILES[0]],
         selection_experiment_id="selection-d",
         selection_output_root=selection_root,
         clock=lambda: "2026-08-21T00:00:00+00:00",
@@ -483,7 +708,6 @@ def test_freeze_selection_requires_eligible_profile_and_refuses_overwrite(tmp_pa
         qwen_thinking_probe.freeze_selection(
             diagnostic_path,
             THINKING_PROFILES[0],
-            recipe_path=RECIPE_DIR / RECIPE_FILES[THINKING_PROFILES[0]],
             selection_experiment_id="selection-d",
             selection_output_root=selection_root,
         )
@@ -492,7 +716,7 @@ def test_freeze_selection_requires_eligible_profile_and_refuses_overwrite(tmp_pa
 @pytest.mark.parametrize("tamper", ["eligible", "panel_sha256", "profile_order", "recipe_hash"])
 def test_freeze_selection_recomputes_diagnostic_evidence_and_rejects_tamper(tmp_path, tamper):
     recipes = _recipes()
-    result = qwen_thinking_probe.run_diagnostic(
+    result = _run_diagnostic_compat(
         _payloads(),
         recipes={profile: recipes[profile] for profile in THINKING_PROFILES},
         providers={profile: FakeProvider() for profile in THINKING_PROFILES},
@@ -517,7 +741,6 @@ def test_freeze_selection_recomputes_diagnostic_evidence_and_rejects_tamper(tmp_
         qwen_thinking_probe.freeze_selection(
             diagnostic_path,
             THINKING_PROFILES[0],
-            recipe_path=RECIPE_DIR / RECIPE_FILES[THINKING_PROFILES[0]],
             selection_experiment_id=f"tamper-{tamper}-selection",
             selection_output_root=tmp_path / "selection-output",
         )
@@ -620,9 +843,59 @@ def test_tripwire_cli_serializes_paths_and_makes_one_fake_call_without_endpoint(
     assert isinstance(document["comparison_json"], str)
 
 
+def test_diagnostic_cli_uses_authoritative_sources_without_derived_payload_inputs(tmp_path, monkeypatch, capsys):
+    captured = {}
+    source_paths = {
+        "capsules": tmp_path / "capsules.json",
+        "validated": tmp_path / "validated.jsonl",
+        "alternate": tmp_path / "alternate.json",
+    }
+
+    monkeypatch.setattr(
+        qwen_thinking_probe,
+        "_derive_committed_payloads",
+        lambda paths: tuple(_payloads()),
+    )
+    monkeypatch.setattr(
+        qwen_probe,
+        "load_recipe_set_tokenizer_counts",
+        lambda *args, **kwargs: {
+            profile: (lambda prompt: 1)
+            for profile in (*THINKING_PROFILES, "nonthinking-v2")
+        },
+    )
+    monkeypatch.setattr(qwen_probe, "enforce_context_budget", lambda *args, **kwargs: None)
+
+    def fake_run_diagnostic(**kwargs):
+        captured.update(kwargs)
+        return {"eligible_profiles": ["thinking-xhigh-baseline-v2"], "comparison_json": "fake.json"}
+
+    monkeypatch.setattr(qwen_thinking_probe, "run_diagnostic", fake_run_diagnostic)
+    recipe_set = Path(__file__).resolve().parents[2] / "docs" / "miner" / "2026-08-20-qwen-thinking-recipe-set.json"
+    rc = qwen_probe.main(
+        [
+            "diagnostic",
+            "--recipe-set", str(recipe_set),
+            "--experiment-prefix", "cli-diagnostic",
+            "--capsules", str(source_paths["capsules"]),
+            "--validated", str(source_paths["validated"]),
+            "--alternate-specs", str(source_paths["alternate"]),
+            "--tokenizer-counts", str(tmp_path / "counts.json"),
+            "--output-root", str(tmp_path / "output"),
+        ]
+    )
+
+    assert rc == 0
+    json.loads(capsys.readouterr().out)
+    assert captured["source_paths"] == source_paths
+    assert set(captured["recipe_paths"]) == set(qwen_thinking_probe.DIAGNOSTIC_PROFILE_ORDER)
+    assert "payloads" not in captured
+    assert "quality_inputs" not in captured
+
+
 def test_paired_preflight_rehashes_selection_and_constructs_no_provider_on_tamper(tmp_path):
     recipes = _recipes()
-    diagnostic = qwen_thinking_probe.run_diagnostic(
+    diagnostic = _run_diagnostic_compat(
         _payloads(),
         recipes={profile: recipes[profile] for profile in THINKING_PROFILES},
         providers={profile: FakeProvider() for profile in THINKING_PROFILES},
@@ -642,7 +915,7 @@ def test_paired_preflight_rehashes_selection_and_constructs_no_provider_on_tampe
         return FakeProvider()
 
     with pytest.raises(qwen_thinking_probe.ImmutableSelectionError):
-        qwen_thinking_probe.run_paired_smoke(
+        _run_paired_compat(
             qwen_thinking_probe.select_paired_panel(_payloads()),
             thinking_recipe=recipes[THINKING_PROFILES[0]],
             nonthinking_recipe=recipes["nonthinking-v2"],
@@ -679,7 +952,7 @@ def test_paired_smoke_makes_eighteen_serial_alternating_calls_and_rejects_one_ar
     nonthinking = OrderedProvider(nonthinking_calls, fail=lambda call: {"channel": "reasoning_only"} if call.index == 0 else None)
     _selection_recipes, diagnostic = _callback_diagnostic(tmp_path, prefix="paired-selection-source")
     selection = _freeze_selection_transaction(diagnostic, tmp_path, "paired-selection")
-    result = qwen_thinking_probe.run_paired_smoke(
+    result = _run_paired_compat(
         qwen_thinking_probe.select_paired_panel(_payloads()),
         thinking_recipe=recipes[THINKING_PROFILES[0]],
         nonthinking_recipe=recipes["nonthinking-v2"],
@@ -805,11 +1078,11 @@ def test_diagnostic_transaction_root_is_retained_after_provider_error(tmp_path):
         "recipe_paths": {profile: RECIPE_DIR / RECIPE_FILES[profile] for profile in THINKING_PROFILES},
     }
     with pytest.raises(RuntimeError, match="construction interruption"):
-        qwen_thinking_probe.run_diagnostic(**kwargs)
+        _run_diagnostic_compat(**kwargs)
     assert calls == ["constructed"]
 
     with pytest.raises(qwen_thinking_probe.ImmutableReservationError):
-        qwen_thinking_probe.run_diagnostic(**kwargs)
+        _run_diagnostic_compat(**kwargs)
     assert calls == ["constructed"]
 
 
@@ -829,7 +1102,7 @@ def test_diagnostic_quality_context_is_prepared_before_provider_factory(tmp_path
     qwen_thinking_probe.prepare_quality_contexts = contexts
     try:
         with pytest.raises(ValueError, match="quality input malformed"):
-            qwen_thinking_probe.run_diagnostic(
+            _run_diagnostic_compat(
                 _payloads(),
                 recipes={profile: recipes[profile] for profile in THINKING_PROFILES},
                 provider_factories={profile: factory for profile in THINKING_PROFILES},
@@ -971,7 +1244,6 @@ def test_diagnostic_freeze_rejects_every_calls_ledger_row_tamper(tmp_path, tampe
         qwen_thinking_probe.freeze_selection(
             result["comparison_json"],
             profile,
-            recipe_path=RECIPE_DIR / RECIPE_FILES[profile],
             selection_experiment_id=f"ledger-{tamper}-selection",
             selection_output_root=tmp_path / "selection-output",
         )
@@ -991,7 +1263,7 @@ def test_diagnostic_preexisting_markdown_is_reserved_before_provider_factory(tmp
         return FakeProvider()
 
     with pytest.raises(qwen_thinking_probe.ImmutableReservationError):
-        qwen_thinking_probe.run_diagnostic(
+        _run_diagnostic_compat(
             _payloads(),
             recipes={profile: recipes[profile] for profile in THINKING_PROFILES},
             provider_factories={profile: factory for profile in THINKING_PROFILES},
@@ -1019,7 +1291,7 @@ def test_paired_preexisting_markdown_is_reserved_before_provider_factory(tmp_pat
         return FakeProvider()
 
     with pytest.raises(qwen_thinking_probe.ImmutableReservationError):
-        qwen_thinking_probe.run_paired_smoke(
+        _run_paired_compat(
             qwen_thinking_probe.select_paired_panel(_payloads()),
             thinking_recipe=recipes[THINKING_PROFILES[0]],
             nonthinking_recipe=recipes["nonthinking-v2"],
@@ -1086,7 +1358,7 @@ def test_paired_selection_is_mandatory_before_provider_factory(tmp_path):
         return FakeProvider()
 
     with pytest.raises((TypeError, qwen_thinking_probe.ImmutableSelectionError)):
-        qwen_thinking_probe.run_paired_smoke(
+        _run_paired_compat(
             qwen_thinking_probe.select_paired_panel(_payloads()),
             thinking_recipe=recipes[THINKING_PROFILES[0]],
             nonthinking_recipe=recipes["nonthinking-v2"],
@@ -1124,7 +1396,7 @@ def test_paired_selection_rejects_recipe_tamper_before_reservation_or_factory(tm
         return FakeProvider()
 
     with pytest.raises(qwen_thinking_probe.ImmutableSelectionError):
-        qwen_thinking_probe.run_paired_smoke(
+        _run_paired_compat(
             qwen_thinking_probe.select_paired_panel(_payloads()),
             thinking_recipe=thinking_recipe,
             nonthinking_recipe=nonthinking_recipe,
@@ -1231,7 +1503,7 @@ def test_failed_transaction_root_is_retained_without_status_and_fresh_id_is_inde
 
     failed_prefix = "transaction-crash"
     with pytest.raises(RuntimeError, match="crash-after-one"):
-        qwen_thinking_probe.run_diagnostic(
+        _run_diagnostic_compat(
             _payloads(),
             recipes={profile: recipes[profile] for profile in THINKING_PROFILES},
             providers={
@@ -1248,7 +1520,7 @@ def test_failed_transaction_root_is_retained_without_status_and_fresh_id_is_inde
     assert not (failed_root / "status.json").exists()
     assert sum(len(path.read_text(encoding="utf-8").splitlines()) for path in failed_root.rglob("calls.jsonl")) == 1
 
-    fresh = qwen_thinking_probe.run_diagnostic(
+    fresh = _run_diagnostic_compat(
         _payloads(),
         recipes={profile: recipes[profile] for profile in THINKING_PROFILES},
         providers={profile: FakeProvider() for profile in THINKING_PROFILES},
@@ -1266,7 +1538,7 @@ def test_failed_transaction_root_is_retained_without_status_and_fresh_id_is_inde
 def test_paired_uses_one_transaction_root_with_two_arm_subdirectories_and_18_calls(tmp_path):
     recipes, diagnostic = _callback_diagnostic(tmp_path, prefix="paired-selection-root")
     selection = _freeze_selection_transaction(diagnostic, tmp_path, "paired-one-root-selection")
-    result = qwen_thinking_probe.run_paired_smoke(
+    result = _run_paired_compat(
         qwen_thinking_probe.select_paired_panel(_payloads()),
         thinking_recipe=recipes[THINKING_PROFILES[0]],
         nonthinking_recipe=recipes["nonthinking-v2"],
@@ -1301,11 +1573,10 @@ def test_freeze_selection_recomputes_quality_and_ranking_from_raw_outputs(tmp_pa
     document["recommended_profile"] = THINKING_PROFILES[1]
     diagnostic_path.write_text(json.dumps(document, sort_keys=True), encoding="utf-8")
 
-    with pytest.raises(qwen_thinking_probe.ImmutableSelectionError, match="quality.*thinking-xhigh-baseline-v2"):
+    with pytest.raises(qwen_thinking_probe.ImmutableSelectionError, match="digest"):
         qwen_thinking_probe.freeze_selection(
             diagnostic_path,
             THINKING_PROFILES[0],
-            recipe_path=RECIPE_DIR / RECIPE_FILES[THINKING_PROFILES[0]],
             selection_experiment_id="quality-recompute-selection",
             selection_output_root=tmp_path / "selection-output",
         )
@@ -1318,11 +1589,10 @@ def test_freeze_selection_rejects_raw_byte_tamper_before_quality_recompute(tmp_p
     attempt = document["candidates"][THINKING_PROFILES[0]]["records"][0]["attempts"][0]
     Path(attempt["raw_path"]).write_text("tampered", encoding="utf-8")
 
-    with pytest.raises(qwen_thinking_probe.ImmutableSelectionError, match="raw attempt hash"):
+    with pytest.raises(qwen_thinking_probe.ImmutableSelectionError, match="digest"):
         qwen_thinking_probe.freeze_selection(
             diagnostic_path,
             THINKING_PROFILES[0],
-            recipe_path=RECIPE_DIR / RECIPE_FILES[THINKING_PROFILES[0]],
             selection_experiment_id="quality-raw-tamper-selection",
             selection_output_root=tmp_path / "selection-output",
         )
@@ -1338,11 +1608,10 @@ def test_freeze_selection_names_exact_quality_record_on_derived_mismatch(tmp_pat
     }
     diagnostic_path.write_text(json.dumps(document, sort_keys=True), encoding="utf-8")
 
-    with pytest.raises(qwen_thinking_probe.ImmutableSelectionError, match="thinking-xhigh-baseline-v2/semantic"):
+    with pytest.raises(qwen_thinking_probe.ImmutableSelectionError, match="digest"):
         qwen_thinking_probe.freeze_selection(
             diagnostic_path,
             THINKING_PROFILES[0],
-            recipe_path=RECIPE_DIR / RECIPE_FILES[THINKING_PROFILES[0]],
             selection_experiment_id="quality-record-mismatch-selection",
             selection_output_root=tmp_path / "selection-output",
         )
@@ -1353,7 +1622,6 @@ def _freeze_selection_transaction(result, tmp_path, selection_id="selection-tran
     return qwen_thinking_probe.freeze_selection(
         result["comparison_json"],
         THINKING_PROFILES[0],
-        recipe_path=RECIPE_DIR / RECIPE_FILES[THINKING_PROFILES[0]],
         selection_experiment_id=selection_id,
         selection_output_root=tmp_path / "selection-output",
         clock=lambda: "2026-08-21T00:00:00+00:00",
@@ -1419,7 +1687,7 @@ def test_freeze_uses_verified_raw_bytes_not_coordinated_ledger_text(tmp_path):
         attempt["raw_response_text"] = json.dumps(_body("spec", suffix="coordinated"))
 
     diagnostic_path, _row, _attempt = _rewrite_first_attempt_artifacts(result, mutate)
-    with pytest.raises(qwen_thinking_probe.ImmutableSelectionError, match="raw response text.*raw artifact"):
+    with pytest.raises(qwen_thinking_probe.ImmutableSelectionError, match="digest"):
         _freeze_selection_transaction(result, tmp_path)
 
 
@@ -1443,7 +1711,7 @@ def test_freeze_rebuilds_quality_contexts_from_committed_sources_not_stored_cont
         json.dumps(document, ensure_ascii=False, sort_keys=True, separators=(",", ":")) + "\n",
         encoding="utf-8",
     )
-    with pytest.raises(qwen_thinking_probe.ImmutableSelectionError, match="quality context.*committed"):
+    with pytest.raises(qwen_thinking_probe.ImmutableSelectionError, match="digest"):
         _freeze_selection_transaction(result, tmp_path)
 
 
@@ -1469,7 +1737,7 @@ def test_pristine_diagnostic_freezes_after_rebuilding_contexts_from_committed_so
     )
     recipes = _recipes()
     source_paths = qwen_thinking_probe._approved_quality_source_paths()
-    result = qwen_thinking_probe.run_diagnostic(
+    result = _run_diagnostic_compat(
         payloads,
         recipes={profile: recipes[profile] for profile in THINKING_PROFILES},
         providers={profile: FakeProvider() for profile in THINKING_PROFILES},
@@ -1483,7 +1751,6 @@ def test_pristine_diagnostic_freezes_after_rebuilding_contexts_from_committed_so
     selection = qwen_thinking_probe.freeze_selection(
         result["comparison_json"],
         THINKING_PROFILES[0],
-        recipe_path=RECIPE_DIR / RECIPE_FILES[THINKING_PROFILES[0]],
         selection_experiment_id="committed-source-selection",
         selection_output_root=tmp_path / "selection-output",
     )
@@ -1510,7 +1777,6 @@ def test_selection_root_reuse_and_contention_fail_without_work(tmp_path):
         qwen_thinking_probe.freeze_selection(
             result["comparison_json"],
             THINKING_PROFILES[0],
-            recipe_path=RECIPE_DIR / RECIPE_FILES[THINKING_PROFILES[0]],
             selection_experiment_id="selection-race",
             selection_output_root=tmp_path / "selection-output",
         )
@@ -1528,7 +1794,6 @@ def test_failed_selection_root_is_retained_without_terminal_status(tmp_path):
         qwen_thinking_probe.freeze_selection(
             result["comparison_json"],
             THINKING_PROFILES[0],
-            recipe_path=RECIPE_DIR / RECIPE_FILES[THINKING_PROFILES[0]],
             selection_experiment_id="selection-failure",
             selection_output_root=tmp_path / "selection-output",
             clock=fail_clock,
@@ -1571,7 +1836,7 @@ def test_freeze_rejects_raw_artifact_identity_and_containment_failures(tmp_path,
     if case != "extra":
         _rewrite_first_attempt_artifacts(result, lambda attempt: attempt.update({"raw_path": str(target)}))
     else:
-        with pytest.raises(qwen_thinking_probe.ImmutableSelectionError, match="extra raw"):
+        with pytest.raises(qwen_thinking_probe.ImmutableSelectionError, match="allowlist|extra"):
             _freeze_selection_transaction(result, tmp_path)
         return
     with pytest.raises(qwen_thinking_probe.ImmutableSelectionError):

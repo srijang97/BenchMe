@@ -1685,3 +1685,29 @@ push, PR, or merge occurred. Fresh Sol approval and whole-branch review PASS
 remain required. Code repair is `8e5e26415661e02fd88620dcd67ccb87da93403b`,
 audit docs are `461e722ab3390255a2ce295d307b0078e83e8f51`, and the runbook path
 correction is `47694bdb50cba17e7bdd8ae97c160412bf255eaa`.
+
+## Checkpoint 2026-08-21 — Task 7 SALVAGE_FINAL finalization
+
+Fable's final salvage scope is controller-verified without a new integrity
+mechanism. The public diagnostic and paired APIs now require committed source
+and recipe paths and internally derive the canonical panel and quality
+contexts; the CLI requires `--validated` for both stages and no longer passes
+caller-derived payload/context arguments. The one bounded CLI regression was
+RED (`1 failed, 54 deselected`) and GREEN (`1 passed, 54 deselected`).
+
+The transaction-root and exact-tree design remains unchanged: one atomic root
+per invocation, one paired root with two arm directories, no sidecars, no
+post-status writes, and a complete terminal artifact manifest. The consolidated
+`lstat`/reparse audit is explicitly bounded against accidental links, junctions,
+stray processes, and casual drift; it is not a malicious-local-writer race
+closure and does not add handle-based machinery. No live model/tokenizer,
+endpoint, SSH, Lambda, container, experiment, pilot, concurrency, historical
+mutation, push, PR, merge, or Task 8 work occurred.
+
+Final controller evidence: Task 7 `70 passed, 3 skipped`; qwen probe `54
+passed`; Qwen client `60 passed`; tokenizer counts `22 passed`; combined
+generation/inference/Qwen/report `184 passed`; and the completed full miner
+run `848 passed, 4 skipped in 2291.19s`. Fresh Sol approval, whole-branch
+review PASS, and founder live authorization remain pending. Any new Critical or
+Important integrity finding in the next Sol review is an automatic
+single-ledger `REDESIGN` trigger; no further salvage round is authorized.
