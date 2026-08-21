@@ -1124,12 +1124,16 @@ def test_synthetic_round_trip_uses_only_generated_strings_and_hard_json_characte
         assert json.loads(row["encoded"]) == row["value"]
 
 
-def test_cli_parser_exposes_exact_three_probe_subcommands():
+def test_cli_parser_exposes_complete_reviewed_probe_subcommands():
     parser = qwen_probe.build_parser()
     assert set(parser._subparsers._group_actions[0].choices) == {
         "synthetic",
         "longest",
         "concurrency",
+        "tripwire",
+        "diagnostic",
+        "select",
+        "paired",
     }
 
 

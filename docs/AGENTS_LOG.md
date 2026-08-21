@@ -41,6 +41,48 @@ model-independent.
 
 ## Session register
 
+### codex agent 2 - 2026-08-21 (Task 7 bounded thinking calibration runner)
+
+- **Model / surface**: GPT-5 Codex desktop
+- **Scope**: Implement the approved Task 7 bounded Qwen thinking diagnostic and
+  paired nine-prompt smoke runner from BASE `e579e85bcf2a83bd3f29d8535476938f8ea78bfd`.
+- **Inputs read**: Task 7 brief, approved Qwen thinking optimization spec and
+  full plan, Task 3/4/6 briefs and reports, current `qwen_probe`, `experiment.RunStore`,
+  generation/splice/validation helpers, parser tests, runbook, predictions,
+  development ledger, and this log.
+- **Artifacts produced**: `miner/qwen_thinking_probe.py`,
+  `miner/tests/test_qwen_thinking_probe.py`, additive Task 7 commands and panel
+  hash persistence in `miner/qwen_probe.py`, the reviewed parser contract update,
+  runbook/prediction amendments, and the Task 7 report.
+- **Decisions made**:
+  - select diagnostic lower medians and paired shortest/lower-median/longest
+    items with the existing UTF-8 byte, prompt-hash, and canonical tie order;
+  - persist immutable panel hashes/provenance before calls and use one
+    `experiment.RunStore` root per diagnostic profile and paired arm;
+  - enforce one tripwire, twelve serial diagnostic calls, and eighteen serial
+    paired calls with candidate-only fail-closed structural gating;
+  - preserve null token telemetry, calculate only measured warm cost at
+    `$2.29/hour`, exclude reasoning from comparison answers, and compute no
+    weighted winner;
+  - use frozen quality contexts and existing splice/diff/syntax/drift helpers;
+    do not call `run_generation` or write production artifacts.
+- **TDD / verification**: panel RED `2 failed, 6 deselected`, panel GREEN `2
+  passed, 6 deselected`; summary-only telemetry RED `1 failed`, GREEN `1
+  passed`; fresh Task 7/probe suite `63 passed in 60.78s`; relevant Qwen/
+  generation/report regressions `148 passed in 5.37s`; tokenizer/probe
+  regressions `75 passed in 59.92s`; RunStore/splice regressions `54 passed in
+  0.20s`; full miner suite `780 passed, 1 skipped in 71.26s`.
+- **Boundaries**: no live model/tokenizer call, endpoint, SSH, Lambda/container
+  action, real experiment artifact, historical mutation, pilot, concurrency,
+  push, PR, merge, or worktree deletion occurred. Delegated reviewer tools were
+  unavailable, so no independent delegated-review claim is made.
+- **Open questions left**: the ownership list omitted `miner/tests/test_qwen_probe.py`,
+  but Task 7 Step 7 and the full-suite gate explicitly require updating its
+  historical parser assertion; that exact scope exception is recorded in the
+  Task 7 report.
+- **Commit**: required exact message `feat(miner): add Qwen thinking calibration smoke`;
+  final SHA is recorded in the Task 7 report after commit verification.
+
 ### codex agent 2 - 2026-08-21 (Task 6 independent-review fix loop)
 
 - **Scope**: Address the three scoped Task 6 review findings from parent commit

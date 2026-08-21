@@ -1520,3 +1520,47 @@ No SSH, Lambda/container action, model call, historical mutation, push, PR,
 merge, or Task 6 work occurred. The complete fix-loop evidence and separate
 commit hash are recorded in
 `.superpowers/sdd/2026-08-20-qwen-thinking-optimization/task-5-report.md`.
+
+## Checkpoint 2026-08-21 — Task 7 bounded thinking calibration runner
+
+Task 7 was implemented by Codex Agent 2 in the isolated
+`codex/qwen-thinking-optimization` checkout from BASE
+`e579e85bcf2a83bd3f29d8535476938f8ea78bfd`.
+
+The runner selects an immutable three-item lower-median diagnostic panel and an
+immutable nine-item paired panel from the frozen pilot/alternate population.
+It provides the exact one-call tripwire, four-profile twelve-call serial
+diagnostic, immutable eligible-profile selection, and alternating eighteen-call
+paired smoke. Each attempt is persisted through `experiment.RunStore` with
+recipe/prompt/schema/seed/capsule provenance, hashes/paths, nullable telemetry,
+structural gate results, and measured warm cost at `$2.29/hour`. Quality flags
+use only frozen in-memory contexts plus the existing splice, diff, syntax, and
+drift helpers. The runner never calls `run_generation` and never writes
+production specs, patches, or manifests.
+
+Strict RED/GREEN evidence:
+
+- deterministic panel RED: `python -m pytest -q
+  miner/tests/test_qwen_thinking_probe.py -k 'diagnostic_panel or paired_panel'`
+  returned `2 failed, 6 deselected`; the minimal panel implementation then
+  returned `2 passed, 6 deselected`;
+- summary-only telemetry RED: the new `LLMResult` test returned `1 failed`,
+  then `1 passed` after attempt-summary fallback preserved HTTP/finish and
+  nullable usage fields;
+- fresh Task 7 plus probe suite: `63 passed in 60.78s`;
+- relevant Qwen/generation/report regressions: `148 passed in 5.37s`;
+- tokenizer/probe regressions: `75 passed in 59.92s`;
+- RunStore/splice regressions: `54 passed in 0.20s`;
+- full miner suite: `780 passed, 1 skipped in 71.26s`.
+
+The legacy parser contract was updated because Task 7 explicitly requires the
+complete command set `synthetic`, `longest`, `concurrency`, `tripwire`,
+`diagnostic`, `select`, and `paired`; the ownership list omitted that existing
+test path, and the scope exception is recorded in the Task 7 report.
+
+No live endpoint, tokenizer audit, SSH/Lambda/container action, real experiment
+artifact, historical mutation, 30-capsule pilot, concurrency, push, PR, merge,
+or worktree deletion occurred. Delegated reviewer tools were unavailable in
+this session; no independent delegated approval is claimed. Required commit
+message: `feat(miner): add Qwen thinking calibration smoke`; final SHA is in the
+Task 7 report after commit verification.

@@ -332,6 +332,62 @@ apparatus or transport evidence is preserved. No token count, smoke result, or
 generation outcome altered prompt text, either recipe, `max_tokens=65536`,
 eligibility, or predictions.
 
+## Task 7 thinking calibration runner (reviewed implementation; DO NOT RUN without the live gate)
+
+Task 7 adds a separate, serial calibration surface. It is not the production
+pilot and it does not consume historical v2/v3/v4 smoke IDs. The only reviewed
+live sequence is one tripwire, a twelve-call diagnostic, explicit selection, and
+an eighteen-call paired smoke. Every command below requires the frozen capsule
+source, frozen alternate source, v2 tokenizer evidence, and an exclusive output
+root. The runner uses `jobs=1`; it never accepts a `thinking_token_budget`,
+never mutates a recipe, prompt, seed, or retry policy after an outcome, and never
+writes production specs, patches, or manifests.
+
+The corrected-serving tripwire is exactly one call and must use the longest
+`spec` prompt. Any HTTP, finish, empty-content, schema, or channel failure is a
+hard stop with the attempt and raw output retained:
+
+```powershell
+python miner/qwen_probe.py tripwire --recipe miner/recipes/qwen3.8-27b-bf16-thinking-xhigh-v2.json --experiment-id qwen38-thinking-serving-tripwire-v1 --capsules docs/miner/2026-08-15-pilot-capsules.json --alternate-specs docs/miner/2026-08-19-qwen-paired-alternate-specs.json --tokenizer-counts docs/miner/2026-08-20-qwen-thinking-tokenizer-counts-v2.json --output-root miner/out/inference
+if ($LASTEXITCODE -ne 0) { throw "thinking tripwire failed; do not run diagnostic" }
+```
+
+Only after the tripwire passes, run the four-profile diagnostic. It makes
+exactly twelve serial calls in profile order
+`xhigh-baseline, xhigh-selfcheck, medium-baseline, medium-selfcheck`, with
+family order `spec, semantic, alternate` inside each profile. A candidate is
+eliminated on its own structural failure; the other candidates still receive
+their pre-registered three calls:
+
+```powershell
+python miner/qwen_probe.py diagnostic --recipe-set docs/miner/2026-08-20-qwen-thinking-recipe-set.json --experiment-prefix qwen38-thinking-diagnostic-v1 --capsules docs/miner/2026-08-15-pilot-capsules.json --alternate-specs docs/miner/2026-08-19-qwen-paired-alternate-specs.json --tokenizer-counts docs/miner/2026-08-20-qwen-thinking-tokenizer-counts-v2.json --output-root miner/out/inference
+```
+
+Audit the diagnostic JSON, then freeze one structurally eligible exact profile.
+The selection artifact is exclusive and contains the diagnostic hash, recipe
+hash/path, rule-by-rule rationale, and timestamp. Replace the profile and recipe
+only with values present in that diagnostic artifact:
+
+```powershell
+python miner/qwen_probe.py select --diagnostic miner/out/inference/qwen38-thinking-diagnostic-v1-comparison.json --profile-id <eligible-profile-id> --recipe <eligible-recipe-path> --output docs/miner/2026-08-20-qwen-thinking-selection.json
+```
+
+The paired smoke is then nine fixed identities per arm, eighteen total calls.
+For pair indices 1 through 9 the order is
+`thinking,nonthinking`, `nonthinking,thinking`, alternating. Both arms must
+pass all nine structural gates; failures remain rendered with final answers
+only and reasoning excluded:
+
+```powershell
+python miner/qwen_probe.py paired --thinking-recipe <selected-thinking-recipe> --nonthinking-recipe miner/recipes/qwen3.8-27b-bf16-nonthinking-v2.json --selection docs/miner/2026-08-20-qwen-thinking-selection.json --experiment-prefix qwen38-thinking-paired-smoke-v1 --capsules docs/miner/2026-08-15-pilot-capsules.json --alternate-specs docs/miner/2026-08-19-qwen-paired-alternate-specs.json --tokenizer-counts docs/miner/2026-08-20-qwen-thinking-tokenizer-counts-v2.json --output-root miner/out/inference
+```
+
+The report records exact prompt/schema/seed identities, output hashes/paths,
+HTTP and finish gates, channel classification, nullable token telemetry,
+TTFT/latency/retries, and warm cost at exactly `$2.29/hour`. No weighted winner
+is computed. This calibration is reliability evidence only; it does not
+authorize a 30-capsule thinking pilot or concurrency run.
+
 ## Production pilot: qwen38-27b-bf16-nonthinking-pilot-v1
 
 This is the reviewed non-thinking pilot. No pilot call has occurred. The
