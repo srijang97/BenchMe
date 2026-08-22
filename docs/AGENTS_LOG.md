@@ -2480,3 +2480,45 @@ under ignored `miner/out/dsh-optimization`; the full report is
 `.superpowers/sdd/2026-08-22-qwen-dsh-optimization/task-2-report.md`. Focused
 checks passed; no full suite, push, or merge. DSH/model containers and tunnel
 were stopped, the VM remains running.
+
+## Checkpoint 2026-08-22 — Task 3 bounded DSH case-level concurrency
+
+Task 3 completed in the assigned `codex/qwen-dsh-prototype` worktree from
+clean commit `194abb8`. Exactly six synthetic source-only repositories were
+frozen before vLLM, in fixed order `c01,c02,c03,c04,c05,c06`, with target
+sizes 22,400 / 24,800 / 48,600 / 52,400 / 103,200 / 112,400 bytes. Panel
+SHA-256: `5d01d1cb70a4725a95f21c21da1a34e37f16cef5a12736fa2b181c4f4a9d866b`.
+Pre-registration SHA-256:
+`fad34a66e31418d8ecf8ce732d742b282e27cd28ec042feffce4e0c84f8b15a3`.
+Fresh immutable IDs were used exactly once and in order:
+`qwen38-dsh-concurrency-j1-v1`, `qwen38-dsh-concurrency-j2-v1`, and
+`qwen38-dsh-concurrency-j4-v1`.
+
+The reviewed optimized DSH/model/profile/image settings were held constant;
+only client jobs changed. No production launcher was added. The ignored
+case-level runner gave every case an isolated workspace, DSH home, output,
+container name, and internal network, with no retry path. All 18 cases were
+6/6 target-only, non-empty, syntax-valid, externally validator-qualified,
+completed, and zero-retry. Results:
+
+| jobs | wall | qualified edits/hour | p95 case latency | cost/edit | input/output tokens | steps/tools |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 243,448 ms | 88.73 | 71,470.2 ms | $0.02581 | 362,978 / 12,693 | 47 / 52 |
+| 2 | 133,708 ms | 161.55 | 54,876.2 ms | $0.01418 | 291,900 / 11,717 | 45 / 47 |
+| 4 | 60,746 ms | 355.58 | 44,659.5 ms | $0.00644 | 263,626 / 9,691 | 43 / 48 |
+
+Jobs=1 p95 was the 71,470.2 ms reference; the 142,940.5 ms stop threshold
+was not crossed by jobs=2 or jobs=4. GPU utilization peaked at 100% and
+memory at 89,584/97,871 MiB in each arm; waiting requests were zero. Prefix
+cache hit ratios were 82.23%, 82.06%, and 81.53%; direct KV pressure was
+unavailable. Jobs=4 is the selected candidate under the preregistered
+qualified-throughput-first rule. The Lambda VM remains running; the vLLM
+container is `Exited (0)`, DSH containers are absent, the 18 Task 3 networks
+were removed, and port 8000 is clear. Focused DSH harness verification was
+`9 passed, 1 skipped`; no full suite, push, PR, or merge occurred. Full report:
+`.superpowers/sdd/2026-08-22-qwen-dsh-optimization/task-3-report.md`.
+Raw evidence is ignored under `miner/out/dsh-concurrency`. Concerns retained
+in the report include unavailable provider/server TTFT and KV metrics, the
+synthetic six-case scope, batching-dependent token totals, and the distinct
+hashes of the Task 2 remote compatibility launcher versus the current local
+source launcher.

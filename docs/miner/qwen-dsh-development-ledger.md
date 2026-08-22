@@ -313,3 +313,40 @@ Focused local checks passed: qwen ops `63 passed`, DSH harness `9 passed,
 No full suite ran. Final Lambda verification found the Qwen container exited,
 no DSH/model process or local port-18000 tunnel, and the VM remained running.
 Full report: `.superpowers/sdd/2026-08-22-qwen-dsh-optimization/task-2-report.md`.
+
+## 2026-08-22 — Task 3 bounded case-level concurrency benchmark
+
+At clean starting commit `194abb8a9343c082fedcf2142fbd4dcff3b0eaac`, exactly
+six synthetic repositories were frozen before vLLM: two 20–25 KB targets,
+two 45–55 KB targets, and two 100–115 KB targets. The ordered panel was
+`c01,c02,c03,c04,c05,c06`; panel SHA-256 is
+`5d01d1cb70a4725a95f21c21da1a34e37f16cef5a12736fa2b181c4f4a9d866b` and the
+immutable pre-registration SHA-256 is
+`fad34a66e31418d8ecf8ce732d742b282e27cd28ec042feffce4e0c84f8b15a3`.
+Fresh IDs were preregistered in order:
+`qwen38-dsh-concurrency-j1-v1`, `qwen38-dsh-concurrency-j2-v1`, and
+`qwen38-dsh-concurrency-j4-v1`. The DSH image/profile/model/vLLM envelope,
+nonthinking mode, 8192 response cap, 16-step cap, zero retries, and
+`maxParallelToolCalls: 1` were held fixed; only client jobs changed.
+
+All three arms completed with 6/6 qualified target-only edits, zero failures,
+and zero retries. Warm-GPU cost uses `$2.29/GPU-hour`:
+
+| jobs | wall | qualified edits/hour | p95 case latency | cost/edit | input/output tokens | steps/tools |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 243,448 ms | 88.73 | 71,470.2 ms | $0.02581 | 362,978 / 12,693 | 47 / 52 |
+| 2 | 133,708 ms | 161.55 | 54,876.2 ms | $0.01418 | 291,900 / 11,717 | 45 / 47 |
+| 4 | 60,746 ms | 355.58 | 44,659.5 ms | $0.00644 | 263,626 / 9,691 | 43 / 48 |
+
+The jobs=1 p95 reference was 71,470.2 ms, so the 2x stop threshold was
+142,940.5 ms; neither later arm crossed it. GPU utilization peaked at 100%
+and memory at 89,584/97,871 MiB in each arm. Prometheus exposed prefix-cache
+hit ratios of 82.23%, 82.06%, and 81.53% for jobs 1/2/4; direct KV usage was
+unavailable and waiting requests remained zero. Jobs=4 is selected by the
+preregistered qualified-throughput-first rule, with p95 stability and cost
+confirming the choice. Full evidence and concerns are in
+`.superpowers/sdd/2026-08-22-qwen-dsh-optimization/task-3-report.md`; raw
+evidence is ignored under `miner/out/dsh-concurrency`. The DSH containers,
+18 Task 3 networks, and vLLM service were stopped; port 8000 was clear and
+the Lambda VM remained running. Focused DSH harness verification was `9
+passed, 1 skipped`; no full suite, push, PR, or merge occurred.
