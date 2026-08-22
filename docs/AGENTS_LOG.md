@@ -2459,3 +2459,24 @@ Resume gates passed at HEAD `2ade9705c75143631d3e101e8eb07198750d0e7f` with only
 ## Checkpoint 2026-08-21T12:51:41Z — Task 7 paired smoke terminal gate
 
 At HEAD `0fbc7522208c0b3bc06e2a79b4095241209d0b8a`, diagnostic v2 completed 12 serial calls and selection v2 froze `thinking-xhigh-selfcheck-v2`; paired v2 persisted all 18 serial calls, then failed closed at its terminal eligibility gate. All paired calls were HTTP 200 with zero retries. The nonthinking arm was structurally eligible `9/9`; thinking was `8/9` and ineligible because its alternate-longest call finished `length` and was marked `apparatus` with an unterminated JSON parse. The named `benchme-qwen38` container was stopped after audit. No retry, changed-setting run, pilot, concurrency run, test, push, or merge occurred.
+
+## Checkpoint 2026-08-22 — Task 2 optimized DSH panel
+
+At reviewed commit `64b414413388a4218b2b288bfb4561c08541857e`, the frozen
+synthetic/panel IDs, panel/capsule/parent/target hashes, optimized plan, model
+revision, DSH image digest `sha256:c3304cfddd2cd6e9d9598ebd20f3876cfcb7890881ef8d13cf542b06668e7be3`,
+vLLM image digest `sha256:a938eb2a050f0965018b4e6647e347572bb8566fa41c36144c0db1f080f624b9`,
+and treatment hashes were preregistered before requests. Tripwire v1/v2 were
+apparatus-only; fresh v3 passed once. The exact optimized panel then ran once
+serially: shortest 5 steps, lower-median 15, longest 8; aggregate
+346,732 input / 22,959 output tokens and 407,211 ms model-loop latency.
+All cases were target-only, non-empty, syntax-valid, applicable, finished, and
+zero-retry. Hidden audit: all GOLD controls survived, lower-median and longest
+survived; shortest raw `killed:regression` was retained as
+`apparatus-contaminated` after 12,680/12,680 normalized phase-2 key overlap
+with zero status differences. No valid model-quality failure; output/latency
+optimization caps missed, median-step cap passed. Raw evidence is immutable
+under ignored `miner/out/dsh-optimization`; the full report is
+`.superpowers/sdd/2026-08-22-qwen-dsh-optimization/task-2-report.md`. Focused
+checks passed; no full suite, push, or merge. DSH/model containers and tunnel
+were stopped, the VM remains running.

@@ -254,3 +254,62 @@ non-reasoning model`. No model request or tool call occurred, so the alternate
 panel was not started. v15 evidence is preserved remotely; DSH/vLLM,
 containers, and the internal network were stopped/removed, and the Lambda VM
 remains running.
+
+## 2026-08-22 — Task 2 optimized serial panel checkpoint
+
+At reviewed commit `64b414413388a4218b2b288bfb4561c08541857e`, exact
+pre-registration is preserved under `miner/out/dsh-optimization/` for
+`qwen38-dsh-finish-budget-tripwire-v1`, optimized panel
+`qwen38-dsh-alternate-3case-optimized-v1`, and baseline
+`qwen38-dsh-alternate-3case-v1`. Panel SHA-256 is
+`32a0a3dd4013ae7520650a74bbfe07391d936ed6d0a080c3fbbbc7a212676e8f`;
+the optimized plan is `72f3c5b95df7afc98ae3678ad31bf0ce3398fb776557e13e5205f0b473213bb6`.
+The frozen model was Qwen/Qwen3.8-27B revision
+`1d4bf0f2ff6012fd82039f2fa52739d0dd7c60c0`, BF16, nonthinking, response cap
+8192, DSH retries 0, serial tools, max 16 steps. DSH was built as
+`benchme-dsh:qwen-dsh-optimized-64b4144-20260822`, digest
+`sha256:c3304cfddd2cd6e9d9598ebd20f3876cfcb7890881ef8d13cf542b06668e7be3`;
+vLLM remained `benchme/vllm-gh200:0.27.1-6e448d0`, digest
+`sha256:a938eb2a050f0965018b4e6647e347572bb8566fa41c36144c0db1f080f624b9`.
+The complete treatment/source hash set is in `pre-registration.json`.
+
+Tripwire v1 stopped pre-model at Docker permission denial; v2 stopped
+pre-model at the vLLM auto-tool-choice compatibility rejection. Both were
+apparatus-only. Fresh v3 was preregistered with the compatibility launcher
+attestation, then passed exactly once: 5 requests/tools, 11,142 input, 472
+output, 11,614 total tokens, 17,081 ms loop, TTFT
+`8470/109/105/167/115` ms, zero retries, target-only/non-empty/syntax-valid,
+final edit 4 and finish step 5. Raw session SHA-256:
+`4cdf64a492f52fd732cabd1957905d1776b0fe655c505f0d4aead449a11bc503`.
+
+The exact panel then ran once serially in frozen order. All cases had zero
+retries, completed finish steps, target-only/non-empty/syntax-valid/applicable
+edits, and provider queue time null:
+
+| slot | steps/tools | input/output/total | TTFT ms | loop ms | before -> after target SHA-256 | diff / session SHA-256 |
+|---|---:|---:|---|---:|---|---|
+| shortest | 5 / 6 | 21,402 / 3,402 / 24,804 | 274/199/200/200/110 | 59,613 | `443133beb3448d44bfaa7dcabcd7a852e9abd270746c7629b5ee97361de9081f` -> `0c2127b531076ef4d47d28161a69e1a78f3f9e07136be39676765eb4c09da95b` | `7d7f3a80d47d3656bde04f1f2c21db103404f0d45d7f22c93d6c0af540ace2b` / `be32093f2977c5f0e145ed8d084fae611cbffaedb196f2ed4f4524fedb704efc` |
+| lower-median | 15 / 16 | 285,293 / 17,636 / 302,929 | 275/204/243/567/123/221/227/213/284/231/232/234/266/171/167 | 313,130 | `d813d8cc32cb50056a1197e5972af774304ee40e347b100fc01fc4f1449530f1` -> `af5c6f2624a0f10ffa721c24a2cfc34be98f44b3af342e559946baa377d09dd2` | `82cc70b26e0bb8a48c6b97afb13970fbf3c58fbbaa973c060c239dd772108a1f` / `34db5804ebdb7a843a69313a23504f2c2796311196dcaa40eb8ad99c14e02150` |
+| longest | 8 / 11 | 40,037 / 1,921 / 41,958 | 267/193/194/113/177/115/196/110 | 34,468 | `1ef213e06b7fd06497c2679c84ad77194d90f4c98e8bcdd800e87eb8779009d8` -> `2c83fab948b425cbca5102ba836715ac9e84aa01e262a5b71a79a0a4e414de33` | `0999a99b7aba8de62e50a0ac0512d001b8e78006198d37906f7e97dc936680c1` / `7751fa39661607723b99b8aba9569cf49d1c6ac926bdd90cc7e2ebf3a7459f13` |
+
+Panel aggregate was 28 steps, 33 tools, 346,732 input, 22,959 output, and
+407,211 ms model-loop latency (median 8 steps). The median-step target passed;
+output and latency targets missed their caps (16,239 and 333,898): reductions
+were 8.10% and 8.53% against baseline 24,983 output and 445,198 ms.
+
+The locked-quarter external audit ran six evaluations serially; all GOLD
+controls survived, lower-median and longest survived, and shortest reached its
+phase-1 hidden oracle but was reported `killed:regression`. GOLD and candidate
+each had 12,680 phase-2 entries; canonicalized run-identity/address/temp-path
+and unordered set/dict representations produced 12,680/12,680 key overlap and
+zero status differences. Shortest is therefore recorded as
+`apparatus-contaminated`, not upgraded to raw `survived`: 2/3 raw survived,
+1/3 apparatus-contaminated, with no valid model-quality failure. Evidence is
+in `miner/out/dsh-optimization/external/patchruns-v2.jsonl` and the patch
+manifest.
+
+Focused local checks passed: qwen ops `63 passed`, DSH harness `9 passed,
+1 skipped`, budget-core Node tests `3 passed`, and harness `py_compile`.
+No full suite ran. Final Lambda verification found the Qwen container exited,
+no DSH/model process or local port-18000 tunnel, and the VM remained running.
+Full report: `.superpowers/sdd/2026-08-22-qwen-dsh-optimization/task-2-report.md`.
