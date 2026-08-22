@@ -1,7 +1,7 @@
 # Qwen coding-harness research: DeepSeek Harness and Agentless
 
-**Date:** 2026-08-22  
-**Author:** codex agent 7  
+**Date:** 2026-08-22
+**Author:** codex agent 7
 **Decision:** prototype DeepSeek Harness first; keep Agentless as a distinct fallback treatment.
 
 ## Question
@@ -101,4 +101,3 @@ If DSH fails:
 - a tool-transport/profile/isolation failure is an apparatus result and may receive one tests-first apparatus fix followed by a fresh versioned synthetic tripwire;
 - a completed but poor patch is model+harness evidence and is never regenerated under the same identity;
 - the next architecture decision is between a Qwen Code bounded treatment and the separately specified Agentless-adapted treatment. Upstream Agentless should not be imported wholesale.
-

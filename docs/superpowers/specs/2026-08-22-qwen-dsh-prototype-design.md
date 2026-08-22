@@ -1,7 +1,7 @@
 # Qwen DeepSeek Harness bounded prototype design
 
-**Date:** 2026-08-22  
-**Author:** codex agent 7  
+**Date:** 2026-08-22
+**Author:** codex agent 7
 **Status:** founder-approved direction; implementation pending
 
 ## Decision summary
@@ -158,4 +158,3 @@ Operational usefulness is reported separately. The summary must show per-case an
 - Invalid or incorrect completed patch: model+harness quality evidence; preserve it and stop the three-case treatment without tuning.
 - DSH quality failure: compare the failure mechanism against Qwen Code and the Agentless-adapted design before choosing the next harness.
 - Major architecture change, thinking arm, concurrency, 30-capsule pilot, push, PR, or merge requires a new founder decision.
-

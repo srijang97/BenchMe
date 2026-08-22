@@ -334,4 +334,3 @@ Pass requires 3/3 mechanically valid target-only patches and at least 2/3 substa
 Run the focused test file again, `py_compile`, `git diff --check`, and inspect every changed path plus every runtime artifact hash. Append the final ledger/log entries and commit documentation only after evidence is complete.
 
 Use one focused Luna/Gemini read-only final review of production code and experiment evidence. Fix only a concrete Critical/Important apparatus defect in one bounded wave; never regenerate a consumed outcome. Do not run a full suite or another review wave.
-
