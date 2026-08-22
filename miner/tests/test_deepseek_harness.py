@@ -106,6 +106,8 @@ def test_dsh_profile_and_runner_enforce_pinned_boundary():
     assert "api: openai-completions" in profile
     assert "models:" in profile
     assert "compat:" in profile
+    assert "            reasoningEfforts: false" in profile
+    assert "            enable_thinking: false" in profile
     for disabled in ("hmr", "skill-filesystem", "goal-round-driver", "command-compact", "web-search-deepseek"):
         assert f"id: {disabled}" in profile
     assert profile.lstrip().startswith("-")
