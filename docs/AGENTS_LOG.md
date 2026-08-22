@@ -41,6 +41,30 @@ model-independent.
 
 ## Session register
 
+### codex agent 8 - 2026-08-22 (Task 4 Qwen launcher contract reconciliation)
+
+- **Model / surface**: GPT-5 via Codex desktop.
+- **Scope**: Reconcile the checked-in Qwen native-tool launcher contract with
+  the proven Task 2/3 remote compatibility envelope, without a model request.
+- **Inputs read**: Task 4 brief, the owned Qwen scripts/tests/runbook, and the
+  existing Task 2/3 DSH compatibility evidence.
+- **Artifacts produced**: `ops/qwen/run_vllm_gh200.sh`,
+  `ops/qwen/preflight_vllm_gh200.sh`, `ops/qwen/collect_evidence_vllm_gh200.sh`,
+  focused `miner/tests/test_qwen_ops.py` coverage, the operator runbook, and
+  the Task 4 report.
+- **Decisions made**: require all six grouped-help flags; preserve the exact
+  `auto` / `qwen3_coder` argument order; run the identical no-model/no-network
+  Qwen3 whitespace canary in start and preflight; fail closed on runtime drift;
+  retain `enable_in_reasoning=False` with no structured-output override.
+- **Conclusions overturned**: the prior clean-checkout contract's prohibition
+  of native-tool flags was stale; Task 2/3's proven remote envelope is now
+  represented in the checked-in scripts and tests.
+- **Verification**: strict TDD RED was captured before script edits; focused
+  GREEN and authorized no-model Lambda preflight evidence are recorded in the
+  Task 4 report. No live model request, full suite, push, PR, merge, or VM
+  termination occurred.
+- **Open questions left**: none for this bounded launcher reconciliation.
+
 ### codex agent 8 - 2026-08-22 (DSH post-panel external acceptance audit)
 
 - **Model / surface**: GPT-5.6 Luna at xhigh via Codex desktop.
@@ -2398,6 +2422,8 @@ Round 1 ruled on the oracle contract; round 2 revised round 1 on evidence from r
 | `miner/patchrun.py` experiment overrides | codex agent 2 + GPT-5.6 Luna | Safe explicit candidate-manifest/result routing with isolated resume domains and additive generation provenance; adjudication is unchanged |
 | `ops/qwen/` | codex agent 2 + GPT-5.6 Luna | Pinned ARM64 GH200 build, preflight, private launch, lifecycle, and redaction-safe evidence scripts for Qwen3.8-27B/vLLM |
 | `docs/miner/qwen-lambda-runbook.md` | codex agent 2 + GPT-5.6 Luna | Private SSH-tunnel deployment and recovery runbook with compatibility, disk, readiness, evidence, and billing gates |
+| `docs/miner/qwen-dsh-development-ledger.md` | codex agent 8 | Task 4 clean-checkout Qwen native-tool launcher reconciliation and no-model preflight evidence |
+| `.superpowers/sdd/2026-08-22-qwen-dsh-optimization/task-4-report.md` | codex agent 8 | Full Task 4 TDD, focused verification, and Lambda no-model preflight report |
 | `docs/miner/2026-08-19-qwen-paired-alternate-specs.json` | codex agent 2 + GPT-5.6 Luna | Hash-addressed 30-row Claude/Sonnet specification freeze; 20 loader-eligible rows, 18 alternate-callable rows, and no hidden fix/test/oracle payload |
 | `docs/miner/2026-08-19-qwen-pilot-predictions.md` | codex agent 2 + GPT-5.6 Luna | Pre-call paired-pilot identities, hashes, predictions, explicit family denominators, winner rule, concurrency stop rule, and conditional follow-up gates |
 | `docs/miner/qwen-development-ledger.md` | codex agent 2 + GPT-5.6 Luna | Append-friendly Qwen development/deployment evidence ledger with independent-review chronology and pending live-smoke fields |

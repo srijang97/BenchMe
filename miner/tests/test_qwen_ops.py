@@ -82,6 +82,9 @@ EXPECTED_MODEL_ARGS = [
     "--enable-prefix-caching",
     "--reasoning-parser",
     "qwen3",
+    "--enable-auto-tool-choice",
+    "--tool-call-parser",
+    "qwen3_coder",
     "--enable-per-request-metrics",
 ]
 EXPECTED_RUNTIME_ARGS = ["serve", *EXPECTED_MODEL_ARGS]
@@ -403,6 +406,8 @@ def test_run_script_has_exact_private_bf16_qwen_recipe_and_cli_gate():
         "--gpu-memory-utilization 0.92",
         "--enable-prefix-caching",
         "--reasoning-parser qwen3",
+        "--enable-auto-tool-choice",
+        "--tool-call-parser qwen3_coder",
         "--enable-per-request-metrics",
         "serve --help=all",
         "--entrypoint vllm",
@@ -429,8 +434,6 @@ def test_run_script_has_exact_private_bf16_qwen_recipe_and_cli_gate():
         "--speculative-config",
         "mtp",
         "sglang",
-        "--tool-call-parser",
-        "--enable-auto-tool-choice",
     ):
         assert forbidden not in source.lower(), forbidden
 
@@ -454,6 +457,8 @@ def test_help_gate_matches_pinned_live_parent_child_distinction():
             "--reasoning-parser",
             "--language-model-only",
             "--structured-outputs-config STRUCTURED_OUTPUTS_CONFIG",
+            "--enable-auto-tool-choice",
+            "--tool-call-parser",
         )
     )
     expected_help_needles = [
@@ -461,6 +466,8 @@ def test_help_gate_matches_pinned_live_parent_child_distinction():
         "--reasoning-parser",
         "--enable-per-request-metrics",
         "--structured-outputs-config",
+        "--enable-auto-tool-choice",
+        "--tool-call-parser",
     ]
 
     for name in ("preflight_vllm_gh200.sh", "run_vllm_gh200.sh"):
@@ -512,12 +519,53 @@ def test_structured_outputs_parser_probe_validates_exact_dotted_launch_form_with
             assert probe_start < source.index("sudo install -d -m 700 /opt/benchme/hf-cache")
 
 
+def test_qwen3_tool_parser_canary_is_exact_no_model_and_precedes_launch():
+    for name in ("preflight_vllm_gh200.sh", "run_vllm_gh200.sh"):
+        source = _script(name)
+        assert "TOOL_ARGUMENT_PROBE=" in source, name
+        probe_start = source.index("TOOL_ARGUMENT_PROBE=")
+        probe_end = source.index(
+            'record tool_parser_canary_sha256 "$TOOL_PARSER_CANARY_SHA256"',
+            probe_start,
+        )
+        probe = source[probe_start:probe_end]
+
+        for fragment in (
+            "docker run --rm --pull=never --network none --gpus all",
+            "--entrypoint python3",
+            "import hashlib",
+            "import json",
+            "from vllm.parser.qwen3 import _qwen3_arg_converter",
+            'xml_payload = """<parameter=content>',
+            'expected = "    indented\\n\\ntrailing-newline\\n"',
+            "json.loads(_qwen3_arg_converter(xml_payload, partial=False))",
+            'converted_args != {"content": expected}',
+            'parser_module={_qwen3_arg_converter.__module__}',
+            'print("parser_alias=qwen3_coder")',
+            'hashlib.sha256(converted.encode("utf-8")).hexdigest()',
+            'TOOL_PARSER_CANARY_SHA256" =~ ^[0-9a-f]{64}$',
+            'record tool_parser_module "$TOOL_PARSER_MODULE"',
+            'record tool_parser_alias "$TOOL_PARSER_ALIAS"',
+        ):
+            assert fragment in probe, (name, fragment)
+
+        for forbidden in ('"$MODEL"', "--volume", "hf-cache", "--detach"):
+            assert forbidden not in probe, (name, forbidden)
+
+        if name == "run_vllm_gh200.sh":
+            assert probe_start < source.index("sudo install -d -m 700 /opt/benchme/hf-cache")
+        else:
+            assert probe_start < source.index('STATUS="success"')
+
+
 def test_collector_runtime_attestation_accepts_safe_running_container():
     result = _run_collector_runtime_probe(_safe_runtime_inspect())
 
     assert result.returncode == 0, result.stderr
     attestation = json.loads(result.stdout)
     assert attestation["structured_outputs_enable_in_reasoning"] is False
+    assert attestation["tool_choice_mode"] == "auto"
+    assert attestation["tool_call_parser"] == "qwen3_coder"
     assert attestation["state"] == "running"
     assert attestation["image"] == "benchme/vllm-gh200:0.27.1-6e448d0"
     assert attestation["container_id"] == "container-id-123"
@@ -564,9 +612,43 @@ def test_collector_records_false_only_after_runtime_attestation():
     assert "'" not in _collector_runtime_probe()
     assert 'record structured_outputs_enable_in_reasoning "unavailable"' in source
     assert 'record structured_outputs_enable_in_reasoning "false"' in source
+    assert 'record tool_choice_mode "unavailable"' in source
+    assert 'record tool_call_parser "unavailable"' in source
+    assert 'record tool_choice_mode "$RUNTIME_TOOL_CHOICE_MODE"' in source
+    assert 'record tool_call_parser "$RUNTIME_TOOL_CALL_PARSER"' in source
     assert source.index('record structured_outputs_enable_in_reasoning "false"') > source.index(
         "RUNTIME_ATTESTATION="
     )
+
+
+@pytest.mark.parametrize(
+    ("label", "mutator"),
+    [
+        (
+            "missing auto tool choice",
+            lambda payload: payload["container"]["Args"].remove("--enable-auto-tool-choice"),
+        ),
+        (
+            "wrong tool parser",
+            lambda payload: payload["container"]["Args"].__setitem__(23, "qwen2_coder"),
+        ),
+        (
+            "reordered tool flags",
+            lambda payload: payload["container"]["Args"].__setitem__(
+                slice(21, 24),
+                ["--tool-call-parser", "qwen3_coder", "--enable-auto-tool-choice"],
+            ),
+        ),
+    ],
+)
+def test_collector_runtime_attestation_requires_exact_ordered_native_tool_flags(label: str, mutator):
+    payload = _safe_runtime_inspect()
+    mutator(payload)
+
+    result = _run_collector_runtime_probe(payload)
+
+    assert result.returncode != 0, label
+    assert "command mismatch" in result.stderr or "unexpected runtime argument" in result.stderr, label
 
 
 @pytest.mark.parametrize(
@@ -584,7 +666,7 @@ def test_collector_records_false_only_after_runtime_attestation():
         ("GPU utilization", lambda payload: payload["container"]["Args"].__setitem__(17, "0.91"), "command mismatch"),
         ("prefix caching", lambda payload: payload["container"]["Args"].__setitem__(18, "--no-prefix-caching"), "command mismatch"),
         ("reasoning parser", lambda payload: payload["container"]["Args"].__setitem__(20, "qwen2"), "command mismatch"),
-        ("metrics", lambda payload: payload["container"]["Args"].__setitem__(21, "--no-metrics"), "command mismatch"),
+        ("metrics", lambda payload: payload["container"]["Args"].__setitem__(24, "--no-metrics"), "command mismatch"),
         (
             "configured command",
             lambda payload: payload["container"]["Config"]["Cmd"].__setitem__(13, "65536"),
@@ -732,6 +814,13 @@ def test_runbook_documents_runtime_identity_and_sanitized_command_evidence():
         "--gpus all",
         'DeviceRequests[0].Driver=""',
         "--enable-per-request-metrics",
+        "--enable-auto-tool-choice",
+        "--tool-call-parser qwen3_coder",
+        "tool_choice_mode",
+        "tool_call_parser",
+        "Task 2",
+        "Task 3",
+        "f8e1bfe7b25d5ca8eecd3e55ddb15bf1afb7aa94dd681f7ec3f53f43ea1beb0d",
         "unexpected runtime argument",
         "never echoes rejected command arguments",
     ):
@@ -832,7 +921,8 @@ def test_runbook_has_operator_commands_and_explicit_safety_boundaries():
         "No MTP",
         "No speculative decoding",
         "No SGLang",
-        "No tools",
+        "Native Qwen3 tool calling",
+        "No shell, MCP",
     ):
         assert fragment in text, fragment
 

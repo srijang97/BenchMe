@@ -47,6 +47,8 @@ runtime_evidence_unavailable() {
   local reason="$1"
   record runtime_evidence_status "unavailable"
   record structured_outputs_enable_in_reasoning "unavailable"
+  record tool_choice_mode "unavailable"
+  record tool_call_parser "unavailable"
   record runtime_evidence_reason "$reason"
   die "$reason"
 }
@@ -133,6 +135,9 @@ EXPECTED_MODEL_ARGS = [
     "--enable-prefix-caching",
     "--reasoning-parser",
     "qwen3",
+    "--enable-auto-tool-choice",
+    "--tool-call-parser",
+    "qwen3_coder",
     "--enable-per-request-metrics",
 ]
 EXPECTED_RUNTIME_ARGS = ["serve", *EXPECTED_MODEL_ARGS]
@@ -269,6 +274,8 @@ print(json.dumps({
     "docker_options": EXPECTED_DOCKER_OPTIONS,
     "structured_outputs_enable_in_reasoning": False,
     "structured_outputs_source": "pinned_default",
+    "tool_choice_mode": "auto",
+    "tool_call_parser": "qwen3_coder",
 }, sort_keys=True, separators=(",", ":")))
 '
 )"; then
@@ -315,6 +322,12 @@ fi
 if ! RUNTIME_IMAGE_ARCH="$(extract_runtime_field image_arch)"; then
   runtime_evidence_unavailable "authoritative image architecture attestation unavailable"
 fi
+if ! RUNTIME_TOOL_CHOICE_MODE="$(extract_runtime_field tool_choice_mode)"; then
+  runtime_evidence_unavailable "tool choice mode attestation unavailable"
+fi
+if ! RUNTIME_TOOL_CALL_PARSER="$(extract_runtime_field tool_call_parser)"; then
+  runtime_evidence_unavailable "tool call parser attestation unavailable"
+fi
 
 record runtime_evidence_status "verified"
 record runtime_launch_arguments "$RUNTIME_ATTESTATION"
@@ -322,6 +335,8 @@ record structured_outputs_enable_in_reasoning "false"
 record image_id "$RUNTIME_IMAGE_ID"
 record repo_digest "$RUNTIME_REPO_DIGEST"
 record image_arch "$RUNTIME_IMAGE_ARCH"
+record tool_choice_mode "$RUNTIME_TOOL_CHOICE_MODE"
+record tool_call_parser "$RUNTIME_TOOL_CALL_PARSER"
 record container_state "$RUNTIME_STATE"
 record container_id "$RUNTIME_CONTAINER_ID"
 record container_image "$RUNTIME_IMAGE"

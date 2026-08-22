@@ -29,6 +29,9 @@ The baseline is one exact serving recipe:
 | Maximum sequences | `8` |
 | GPU utilization | `0.92` |
 | Cache | `/opt/benchme/hf-cache` only |
+| Native tool choice | `auto` |
+| Tool-call parser | `qwen3_coder` |
+| Structured-output reasoning | `enable_in_reasoning=False` pinned default; no override |
 | Lambda price | `2.29 USD/hour` |
 
 The build uses the `manylinux` build OS paired with the official ARM64/GH200
@@ -69,7 +72,8 @@ The serving baseline intentionally has:
 - No MTP.
 - No speculative decoding.
 - No SGLang.
-- No tools, shell, MCP, or function calling exposed to the model.
+- Native Qwen3 tool calling uses only the exact `auto` / `qwen3_coder`
+  envelope required by DSH. No shell, MCP, or other external tool is exposed.
 
 The process listens on `0.0.0.0:8000` only inside its private Docker network
 namespace. Docker publishes it on the host only as
@@ -135,7 +139,7 @@ created with restrictive permissions. Existing evidence is never overwritten.
 
 The read-only preflight verifies the pinned image architecture, runs the
 image's `vllm serve --help=all` path (the temporary check uses
-`docker run --rm`), and requires all four serving flags before a model can
+`docker run --rm`), and requires all six serving flags before a model can
 download:
 
 ```powershell
@@ -143,9 +147,30 @@ ssh -i $env:LAMBDA_SSH_KEY "ubuntu@$env:LAMBDA_HOST" "sudo -n bash /opt/benchme/
 ```
 
 The full-help gate requires `--language-model-only`, `--reasoning-parser`,
-`--enable-per-request-metrics`, and the parent
-`--structured-outputs-config`. A missing or renamed flag is a hard stop
-requiring a reviewed recipe correction.
+`--enable-per-request-metrics`, the parent `--structured-outputs-config`,
+`--enable-auto-tool-choice`, and `--tool-call-parser`. A missing or renamed
+flag is a hard stop requiring a reviewed recipe correction.
+
+The server launch appends exactly:
+
+```text
+--enable-auto-tool-choice
+--tool-call-parser qwen3_coder
+```
+
+These two arguments must remain in this order after `--reasoning-parser qwen3`
+and before `--enable-per-request-metrics`. The runtime collector rejects a
+missing, extra, reordered, or changed argument and records
+`tool_choice_mode=auto` and `tool_call_parser=qwen3_coder` only after that
+exact attestation succeeds.
+
+Both preflight and start also run the no-model Qwen3 argument-converter canary
+with `--pull=never --network none`, importing
+`vllm.parser.qwen3._qwen3_arg_converter`. The canary converts a multiline
+`<parameter=content>` payload, checks exact whitespace preservation, asserts
+module `vllm.parser.qwen3` and alias `qwen3_coder`, and records a lowercase
+64-character SHA-256 of the converted content. It does not mount the model
+cache, pass a model argument, detach a container, or make a network request.
 
 The exact pinned vLLM CLI uses grouped help. Bare `vllm serve --help` lists
 configuration groups, while `vllm serve --help=all` lists every parameter
@@ -190,6 +215,15 @@ The launch command intentionally omits
 default is used. Do not set a structured-output override through a shell or
 container environment. If the parser probe does not attest `False`, stop and
 do not start the server.
+
+Clean-checkout reproducibility: Task 2 and Task 3 both used the same proven
+remote compatibility launcher envelope, SHA-256
+`f8e1bfe7b25d5ca8eecd3e55ddb15bf1afb7aa94dd681f7ec3f53f43ea1beb0d`.
+The checked-in run and preflight scripts must preserve the native-tool flags,
+the parser canary, and the attestation fields above so a clean checkout has the
+same tool-calling compatibility contract. This reconciliation changes no
+model, revision, precision, structured-output default, scheduler setting,
+network exposure, or experiment result.
 
 Pinned `FlexibleArgumentParser` rewrites the dotted child into the parent JSON
 object before argparse validation

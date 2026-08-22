@@ -86,7 +86,9 @@ for REQUIRED_FLAG in \
   "--language-model-only" \
   "--reasoning-parser" \
   "--enable-per-request-metrics" \
-  "--structured-outputs-config"; do
+  "--structured-outputs-config" \
+  "--enable-auto-tool-choice" \
+  "--tool-call-parser"; do
   grep -Fq -- "$REQUIRED_FLAG" <<< "$HELP_OUTPUT" || die "pinned image does not advertise required flag: $REQUIRED_FLAG"
 done
 
@@ -110,6 +112,45 @@ print(config.enable_in_reasoning)
 )"
 record structured_outputs_parser "$STRUCTURED_OUTPUTS_PROBE"
 record structured_outputs_enable_in_reasoning "false"
+
+TOOL_ARGUMENT_PROBE="$(
+  sudo docker run --rm --pull=never --network none --gpus all \
+    --platform linux/arm64 --entrypoint python3 "$IMAGE" -c '
+import hashlib
+import json
+
+from vllm.parser.qwen3 import _qwen3_arg_converter
+
+xml_payload = """<parameter=content>
+    indented
+
+trailing-newline
+
+</parameter>"""
+expected = "    indented\n\ntrailing-newline\n"
+converted_args = json.loads(_qwen3_arg_converter(xml_payload, partial=False))
+if converted_args != {"content": expected}:
+    raise SystemExit(
+        f"qwen3_coder payload conversion changed whitespace: {converted_args!r}"
+    )
+converted = converted_args["content"]
+print(f"parser_module={_qwen3_arg_converter.__module__}")
+print("parser_alias=qwen3_coder")
+print(
+    "canary_output_sha256="
+    + hashlib.sha256(converted.encode("utf-8")).hexdigest()
+)
+'
+)"
+TOOL_PARSER_MODULE="$(printf '%s\n' "$TOOL_ARGUMENT_PROBE" | awk -F= '$1 == "parser_module" {print substr($0, index($0, "=") + 1)}')"
+TOOL_PARSER_ALIAS="$(printf '%s\n' "$TOOL_ARGUMENT_PROBE" | awk -F= '$1 == "parser_alias" {print substr($0, index($0, "=") + 1)}')"
+TOOL_PARSER_CANARY_SHA256="$(printf '%s\n' "$TOOL_ARGUMENT_PROBE" | awk -F= '$1 == "canary_output_sha256" {print substr($0, index($0, "=") + 1)}')"
+[[ "$TOOL_PARSER_MODULE" == "vllm.parser.qwen3" ]] || die "unexpected Qwen3 parser module: $TOOL_PARSER_MODULE"
+[[ "$TOOL_PARSER_ALIAS" == "qwen3_coder" ]] || die "unexpected Qwen3 parser alias: $TOOL_PARSER_ALIAS"
+[[ "$TOOL_PARSER_CANARY_SHA256" =~ ^[0-9a-f]{64}$ ]] || die "invalid Qwen3 parser canary hash: $TOOL_PARSER_CANARY_SHA256"
+record tool_parser_module "$TOOL_PARSER_MODULE"
+record tool_parser_alias "$TOOL_PARSER_ALIAS"
+record tool_parser_canary_sha256 "$TOOL_PARSER_CANARY_SHA256"
 
 if sudo docker container inspect "$CONTAINER_NAME" >/dev/null 2>&1; then
   record container_state "$(sudo docker container inspect --format '{{.State.Status}}' "$CONTAINER_NAME")"

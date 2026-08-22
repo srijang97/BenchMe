@@ -1,5 +1,27 @@
 # Qwen DeepSeek Harness development ledger
 
+## 2026-08-22 — Task 4 Qwen tool-calling launcher reconciliation
+
+Task 4 corrected the clean-checkout contract in the three owned Qwen scripts.
+Both `run_vllm_gh200.sh` and `preflight_vllm_gh200.sh` now require grouped-help
+support for the six pinned flags, run the proven no-model/no-network Qwen3
+argument-converter whitespace canary, and record its parser module, alias, and
+64-character lowercase SHA-256. The server launch preserves the existing
+model/revision/BF16/context/scheduler/prefix-cache/loopback recipe and appends
+exactly `--enable-auto-tool-choice --tool-call-parser qwen3_coder`.
+
+`collect_evidence_vllm_gh200.sh` now rejects missing, extra, reordered, or
+changed native-tool arguments and records `tool_choice_mode=auto` and
+`tool_call_parser=qwen3_coder` only after the full runtime identity and
+structured-output fail-closed checks pass. Task 2 and Task 3 used the same
+proven remote compatibility launcher envelope, SHA-256
+`f8e1bfe7b25d5ca8eecd3e55ddb15bf1afb7aa94dd681f7ec3f53f43ea1beb0d`.
+
+No live model request, inference rerun, full suite, push, PR, merge, or VM
+termination occurred. The authorized Lambda action is limited to a fresh
+script sync and no-model preflight/parser compatibility probe; the VM remains
+running.
+
 ## 2026-08-22 — Task 1 and Task 2 apparatus checkpoint
 
 The immutable matched panel is
