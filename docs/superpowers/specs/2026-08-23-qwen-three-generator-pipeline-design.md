@@ -1,7 +1,7 @@
 # Qwen three-generator pipeline design
 
-**Date:** 2026-08-23  
-**Author:** codex agent 9  
+**Date:** 2026-08-23
+**Author:** codex agent 9
 **Status:** founder-approved autonomous scope through the Step 5 pilot
 
 ## Goal
