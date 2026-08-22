@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+workspace=${1:?workspace mount}
+prompt_file=${2:?prompt file}
+output_dir=${3:?output directory}
+quarter_image=${4:?test image}
+network_name=${5:?internal network}
+: "${DSH_IMAGE:?DSH_IMAGE must be pinned by the operator}"
+: "${VLLM_CONTAINER:=benchme-qwen38}"
+: "${DSH_PROFILE:?DSH_PROFILE must be supplied}"
+
+test -d "$workspace"
+test -f "$prompt_file"
+test -d "$output_dir"
+test "$(find "$output_dir" -mindepth 1 -maxdepth 1 -print -quit)" = ""
+test -f "$DSH_PROFILE"
+docker network inspect "$network_name" >/dev/null 2>&1 || docker network create --internal "$network_name" >/dev/null
+docker network connect "$network_name" "$VLLM_CONTAINER" >/dev/null 2>&1 || true
+
+export DSH_TELEMETRY_DISABLED=1
+timeout --signal=KILL 900s docker run --rm \
+  --name "benchme-dsh-$(basename "$output_dir")" \
+  --network "$network_name" \
+  --cap-drop=ALL --security-opt=no-new-privileges --read-only \
+  --pids-limit=512 --memory=8g --tmpfs /tmp:rw,noexec,nosuid,size=1g \
+  -v "$workspace:/workspace:rw" \
+  -v "$output_dir:/evidence:rw" \
+  -v "$prompt_file:/task/prompt:ro" \
+  -v "$DSH_PROFILE:/task/profile:ro" \
+  "$DSH_IMAGE" --profile /task/profile -- "$(<"$prompt_file")"

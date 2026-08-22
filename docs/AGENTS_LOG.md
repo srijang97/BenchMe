@@ -41,6 +41,18 @@ model-independent.
 
 ## Session register
 
+### codex agent 8 - 2026-08-22 (DSH Task 2 apparatus boundary)
+
+- **Model / surface**: GPT-5.6 Luna at xhigh via Codex desktop.
+- **Scope**: Add the pinned DSH profile/container boundary, deterministic parent staging and workspace audit, raw JSONL telemetry parser, and bounded run documentation.
+- **Inputs read**: the controlling DSH plan/spec/research, Task 1 panel/controller, and the prior custom-controller evidence only for non-secret comparison metadata.
+- **Artifacts produced**: `ops/dsh/Dockerfile`, `ops/dsh/benchme.cordis.patch.yml`, `ops/dsh/run_case.sh`, `docs/miner/qwen-dsh-runbook.md`, `docs/miner/qwen-dsh-development-ledger.md`, and Task 2 controller/tests.
+- **Decisions made**: runtime uses a disposable read-only-root container with dropped capabilities, no-new-privileges, bounded memory/PIDs, an internal network, telemetry disabled, and only staged workspace/evidence mounts; filesystem audit remains authoritative over assistant prose.
+- **Conclusions overturned**: none.
+- **Verification**: Task 2 RED was the expected missing `DshTelemetry` import; focused GREEN is `python -m pytest miner/tests/test_deepseek_harness.py miner/tests/test_experiment.py -q` = `51 passed, 1 skipped`; `python -m py_compile miner/deepseek_harness.py` and `git diff --check` passed.
+- **Open questions left**: exact DSH config-dump compatibility, Lambda image build, synthetic tripwire, and the live matched panel remain unrun.
+
+
 ### codex agent 8 - 2026-08-22 (DSH Task 1 deterministic panel and planner)
 
 - **Model / surface**: GPT-5.6 Luna at xhigh via Codex desktop.

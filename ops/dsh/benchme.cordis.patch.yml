@@ -1,0 +1,33 @@
+profile: headless
+model:
+  provider: llm-pi-ai
+  protocol: openai-completions
+  baseURL: http://benchme-qwen38:8000/v1
+  model: benchme-qwen3.8-27b-bf16
+  supportsDeveloperRole: false
+  maxTokensField: max_tokens
+  reasoningEffort: off
+  maxTokens: 8192
+  maxParallelToolCalls: 1
+  thinkingFormat: qwen-chat-template
+  chatTemplateKwargs:
+    enable_thinking: false
+  retries: 0
+tools:
+  shell: true
+  str_replace_editor: true
+  web: false
+  subagents: false
+  skills: false
+  workflows: false
+  goals: false
+  todo: false
+  jobs: false
+session:
+  persistence: raw-jsonl
+  compression: none
+  packChunks: false
+  telemetry: false
+systemPrompt: >-
+  You are a bounded coding agent. Work only in the mounted workspace and obey the
+  task prompt. Never use network access, Git history, credentials, or hidden files.

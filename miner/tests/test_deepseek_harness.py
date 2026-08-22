@@ -1,16 +1,24 @@
 from __future__ import annotations
 
 import json
+import hashlib
 from pathlib import Path
 
 import pytest
 
 from miner.deepseek_harness import (
+    DshTelemetry,
     PANEL,
+    audit_workspace_diff,
     build_run_plan,
     load_dsh_panel,
+    parse_dsh_session,
     render_alternate_task,
+    stage_parent_workspace,
 )
+
+
+ROOT = Path(__file__).resolve().parents[2]
 
 
 def test_panel_is_exact_three_case_matched_comparison():
@@ -81,3 +89,75 @@ def test_plan_cli_is_read_only(monkeypatch, capsys):
     output = json.loads(capsys.readouterr().out)
     assert output["experiment_id"] == "qwen38-dsh-alternate-3case-v1"
     assert len(output["cases"]) == 3
+
+
+def test_dsh_profile_and_runner_enforce_pinned_boundary():
+    dockerfile = (ROOT / "ops" / "dsh" / "Dockerfile").read_text()
+    profile = (ROOT / "ops" / "dsh" / "benchme.cordis.patch.yml").read_text()
+    script = (ROOT / "ops" / "dsh" / "run_case.sh").read_text()
+    assert "@deepseek-ai/dsh@0.1.1-rc.2" in dockerfile
+    assert "maxParallelToolCalls: 1" in profile
+    assert "thinkingFormat: qwen-chat-template" in profile
+    assert "enable_thinking" in profile
+    assert "compression: none" in profile
+    assert "packChunks: false" in profile
+    assert "DSH_TELEMETRY_DISABLED" in script
+    assert "--network" in script and "--network=host" not in script
+    assert "--cap-drop=ALL" in script
+    assert "no-new-privileges" in script
+    assert "--read-only" in script
+    assert "docker.sock" not in script
+    assert "--pids-limit" in script and "--memory" in script
+    assert "timeout" in script
+
+
+def test_workspace_audit_accepts_only_target_source_edit(tmp_path):
+    workspace = tmp_path / "workspace"
+    target = workspace / "pydantic" / "fields.py"
+    target.parent.mkdir(parents=True)
+    target.write_text("value = 1\n")
+    before = {"pydantic/fields.py": hashlib.sha256(b"value = 1\n").hexdigest()}
+    target.write_text("value = 2\n")
+    audit = audit_workspace_diff(before, workspace, ("pydantic/fields.py",))
+    assert audit.changed_paths == ("pydantic/fields.py",)
+    assert audit.forbidden_changed_paths == ()
+    assert audit.nonempty is True
+    assert audit.syntax_valid is True
+
+
+def test_workspace_audit_rejects_test_and_symlink_changes(tmp_path):
+    workspace = tmp_path / "workspace"
+    (workspace / "pydantic").mkdir(parents=True)
+    (workspace / "tests").mkdir()
+    (workspace / "pydantic" / "fields.py").write_text("value = 1\n")
+    (workspace / "tests" / "test_x.py").write_text("assert True\n")
+    before = {"pydantic/fields.py": hashlib.sha256(b"value = 1\n").hexdigest()}
+    (workspace / "tests" / "test_x.py").write_text("assert False\n")
+    try:
+        (workspace / "pydantic" / "link.py").symlink_to("fields.py")
+    except OSError as exc:
+        pytest.skip(f"symlinks unavailable: {exc}")
+    audit = audit_workspace_diff(before, workspace, ("pydantic/fields.py",))
+    assert set(audit.forbidden_changed_paths) == {"pydantic/link.py", "tests/test_x.py"}
+
+
+def test_parse_dsh_session_requires_terminal_and_reports_null_metrics():
+    raw = "\n".join(
+        json.dumps(event)
+        for event in [
+            {"seq": 0, "type": "session_start", "session_id": "s1"},
+            {"seq": 1, "type": "model_request", "request_id": "r1", "prompt_tokens": 10},
+            {"seq": 2, "type": "tool_call", "tool": "shell"},
+            {"seq": 3, "type": "turn_end", "finish_reason": "stop", "output_tokens": 5},
+            {"seq": 4, "type": "session_end"},
+        ]
+    ) + "\n"
+    telemetry = parse_dsh_session(raw)
+    assert isinstance(telemetry, DshTelemetry)
+    assert telemetry.session_id == "s1"
+    assert telemetry.model_requests == 1
+    assert telemetry.tool_calls == 1
+    assert telemetry.tool_names == ("shell",)
+    assert telemetry.output_tokens == 5
+    assert telemetry.provider_request_ids == (None,)
+    assert telemetry.queue_time_ms == (None,)

@@ -7,8 +7,13 @@ from collections import OrderedDict
 from dataclasses import asdict, dataclass
 import hashlib
 import json
+import difflib
 from pathlib import Path
 import subprocess
+import tempfile
+import os
+import stat
+import sys
 from typing import Any
 
 from miner.experiment import validate_experiment_id
@@ -55,6 +60,34 @@ class DshRunPlan:
     allowed_write_paths: tuple[str, ...]
     wall_timeout_seconds: int
     max_response_tokens: int
+
+
+@dataclass(frozen=True)
+class WorkspaceAudit:
+    changed_paths: tuple[str, ...]
+    forbidden_changed_paths: tuple[str, ...]
+    target_diff: str
+    target_diff_sha256: str | None
+    syntax_valid: bool
+    nonempty: bool
+
+
+@dataclass(frozen=True)
+class DshTelemetry:
+    session_id: str
+    model_requests: int
+    tool_calls: int
+    tool_names: tuple[str, ...]
+    prompt_tokens: int | None
+    reasoning_tokens: int | None
+    output_tokens: int | None
+    total_tokens: int | None
+    ttft_ms: tuple[float | None, ...]
+    total_latency_ms: float | None
+    finish_reasons: tuple[str | None, ...]
+    retries: int
+    provider_request_ids: tuple[str | None, ...]
+    queue_time_ms: tuple[float | None, ...]
 
 
 def _pairs(pairs: list[tuple[str, Any]]) -> OrderedDict[str, Any]:
@@ -150,6 +183,143 @@ def build_run_plan(case: DshCase, experiment_id: str) -> DshRunPlan:
         allowed_write_paths=(case.target_path,),
         wall_timeout_seconds=900,
         max_response_tokens=8192,
+    )
+
+
+def _safe_relative(path: Path, root: Path) -> str:
+    relative = path.relative_to(root).as_posix()
+    if relative == "." or relative.startswith("../") or "/../" in relative:
+        raise ValueError("workspace path escaped root")
+    return relative
+
+
+def _manifest(workspace: Path) -> dict[str, str]:
+    result: dict[str, str] = {}
+    for path in workspace.rglob("*"):
+        relative = _safe_relative(path, workspace)
+        if path.is_symlink():
+            result[relative] = "symlink:" + os.readlink(path)
+        elif path.is_file():
+            result[relative] = hashlib.sha256(path.read_bytes()).hexdigest()
+    return result
+
+
+def stage_parent_workspace(repo: Path | str, parent_sha: str, destination: Path | str) -> dict[str, str]:
+    repo_path, destination_path = Path(repo), Path(destination)
+    if destination_path.exists() and any(destination_path.iterdir()):
+        raise ValueError("destination must be empty")
+    destination_path.mkdir(parents=True, exist_ok=True)
+    listing = subprocess.run(
+        ["git", "-C", str(repo_path), "ls-tree", "-r", "-z", parent_sha],
+        check=True, capture_output=True,
+    ).stdout
+    entries = listing.split(b"\0")
+    for entry in entries:
+        if not entry:
+            continue
+        metadata, raw_path = entry.split(b"\t", 1)
+        mode, _kind, blob = metadata.split()
+        relative = raw_path.decode("utf-8")
+        if relative.startswith("/") or ".." in Path(relative).parts:
+            raise ValueError("unsafe tracked path")
+        target = destination_path / Path(relative)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        content = subprocess.run(
+            ["git", "-C", str(repo_path), "show", f"{parent_sha}:{relative}"],
+            check=True, capture_output=True,
+        ).stdout
+        if mode == b"120000":
+            target.symlink_to(content.decode("utf-8"))
+        elif mode == b"100644" or mode == b"100755":
+            target.write_bytes(content)
+        else:
+            raise ValueError(f"unsupported tracked mode {mode!r}")
+    return _manifest(destination_path)
+
+
+def audit_workspace_diff(
+    before_manifest: dict[str, str], workspace: Path | str, allowed_write_paths: tuple[str, ...]
+) -> WorkspaceAudit:
+    root = Path(workspace)
+    after = _manifest(root)
+    changed = tuple(sorted(set(before_manifest) | set(after)))
+    changed = tuple(path for path in changed if before_manifest.get(path) != after.get(path))
+    allowed = set(allowed_write_paths)
+    forbidden = tuple(path for path in changed if path not in allowed)
+    target = next(iter(allowed), None)
+    diff = ""
+    syntax_valid = True
+    if target is not None and target in changed and not (root / target).is_symlink() and (root / target).is_file():
+        before_bytes = b""
+        after_bytes = (root / target).read_bytes()
+        if before_manifest.get(target):
+            # The manifest deliberately stores hashes only; diff remains an audit field
+            # and is populated from the available post-edit file when no source text is supplied.
+            before_bytes = after_bytes if before_manifest[target] == after.get(target) else b""
+        diff = "".join(difflib.unified_diff(
+            before_bytes.decode("utf-8", errors="replace").splitlines(keepends=True),
+            after_bytes.decode("utf-8", errors="replace").splitlines(keepends=True),
+            fromfile=target, tofile=target,
+        ))
+        try:
+            compile(after_bytes.decode("utf-8"), target, "exec")
+        except (SyntaxError, UnicodeDecodeError):
+            syntax_valid = False
+    elif target in changed:
+        syntax_valid = False
+    target_hash = hashlib.sha256(diff.encode("utf-8")).hexdigest() if diff else None
+    return WorkspaceAudit(changed, forbidden, diff, target_hash, syntax_valid, bool(diff))
+
+
+def parse_dsh_session(raw: str) -> DshTelemetry:
+    if not isinstance(raw, str) or "gzip" in raw[:32].lower():
+        raise ValueError("session must be raw uncompressed JSONL")
+    events = []
+    for line in raw.splitlines():
+        if not line.strip():
+            continue
+        event = json.loads(line)
+        if not isinstance(event, dict) or not isinstance(event.get("seq"), int):
+            raise ValueError("invalid session event")
+        events.append(event)
+    if not events or [event["seq"] for event in events] != list(range(len(events))):
+        raise ValueError("session sequence must be contiguous")
+    allowed_types = {"session_start", "model_request", "tool_call", "turn_end", "session_end", "retry"}
+    if any(event.get("type") not in allowed_types for event in events):
+        raise ValueError("unknown session event schema")
+    starts = [event for event in events if event.get("type") == "session_start"]
+    if len(starts) != 1 or events[-1].get("type") != "session_end":
+        raise ValueError("session must have one start and terminal end")
+    if any(event.get("session_id") not in (None, starts[0].get("session_id")) for event in events):
+        raise ValueError("multiple session transcripts")
+    session_id = starts[0].get("session_id")
+    if not isinstance(session_id, str):
+        raise ValueError("session_id missing")
+    requests = [event for event in events if event.get("type") == "model_request"]
+    turns = [event for event in events if event.get("type") == "turn_end"]
+    if not turns:
+        raise ValueError("missing terminal turn")
+    tools = tuple(event.get("tool") for event in events if event.get("type") == "tool_call")
+    if any(not isinstance(tool, str) for tool in tools):
+        raise ValueError("tool name missing")
+    output_values = [event.get("output_tokens") for event in turns if isinstance(event.get("output_tokens"), int)]
+    prompt_values = [event.get("prompt_tokens") for event in requests if isinstance(event.get("prompt_tokens"), int)]
+    total_values = [event.get("total_tokens") for event in turns if isinstance(event.get("total_tokens"), int)]
+    return DshTelemetry(
+        session_id=session_id,
+        model_requests=len(requests),
+        tool_calls=len(tools),
+        tool_names=tools,
+        prompt_tokens=sum(prompt_values) if prompt_values else None,
+        reasoning_tokens=None,
+        output_tokens=sum(output_values) if output_values else None,
+        total_tokens=sum(total_values) if total_values else (sum(prompt_values + output_values) if prompt_values and output_values else None),
+        ttft_ms=tuple(event.get("ttft_ms") if isinstance(event.get("ttft_ms"), (int, float)) else None for event in requests),
+        total_latency_ms=None,
+        finish_reasons=tuple(event.get("finish_reason") if isinstance(event.get("finish_reason"), str) else None for event in turns),
+        retries=sum(1 for event in events if event.get("type") == "retry"),
+        provider_request_ids=tuple(event.get("provider_request_id") if isinstance(event.get("provider_request_id"), str) else None for event in requests),
+        queue_time_ms=tuple(event.get("queue_time_ms") if isinstance(event.get("queue_time_ms"), (int, float)) else None for event in requests),
     )
 
 
