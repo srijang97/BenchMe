@@ -41,6 +41,50 @@ model-independent.
 
 ## Session register
 
+### codex agent 7 - 2026-08-22 (DSH and Agentless identity correction, research, and prototype plan)
+
+- **Model / surface**: GPT-5 Codex desktop.
+- **Scope**: Correct the DeepSeek Harness/Agentless conflation, research both
+  systems independently from primary sources and exact source revisions, and
+  preregister the smallest DSH-first alternate prototype for Luna execution.
+- **Inputs read**: this log and standing rules; project knowledge base and
+  orchestration methodology; mutant/Qwen inference/thinking specs and evidence
+  contracts; the preserved custom-controller v2 panel/audit; official
+  `deepseek-ai/deepseek-harness` source at
+  `b150a551b8d465e31e418e1b2eaf5e79bbb7d28e`; official
+  `OpenAutoCoder/Agentless` source at
+  `5ce5888b9f149beaace393957a55ea8ee46c9f71`; the Agentless paper; and the
+  Qwen3.8-27B model card/serving documentation.
+- **Artifacts produced**:
+  `docs/miner/2026-08-22-qwen-harness-research.md`,
+  `docs/superpowers/specs/2026-08-22-qwen-dsh-prototype-design.md`, and
+  `docs/superpowers/plans/2026-08-22-qwen-dsh-prototype.md`.
+- **Decisions made**:
+  - DeepSeek Harness and Agentless are separate systems; the former is the
+    first prototype and the latter is an unimplemented fallback treatment;
+  - use pinned DSH `0.1.1-rc.2`, a two-tool native profile, non-thinking Qwen,
+    serial tool calls, no DSH retries, and an external disposable-container
+    boundary rather than trusting DSH's file-effect sandbox for network/read
+    isolation;
+  - expose the buggy parent repository and pre-existing parent tests, but no
+    `.git`, reference fix, task test patch, oracle, credentials, or internet;
+  - run one synthetic tripwire, then exactly one matched three-case alternate
+    panel only on pass; no semantic, thinking, concurrency, or 30-capsule work;
+  - classify the result as a harness-level deployable-pipeline comparison, not
+    a base-model apples-to-apples comparison.
+- **Conclusions overturned**: the prior Fable-backed statement that the
+  “DeepSeek harness” was Agentless was wrong. Agentless was used in older model
+  evaluation, but it is not `deepseek-ai/deepseek-harness`.
+- **Verification**: official repository identities and relevant source
+  contracts were inspected locally; Lambda was inspected read-only and has the
+  stopped pinned vLLM container/image but no reusable Pydantic quarter images;
+  `git diff --check` passed for the three new documents. No model call,
+  container start/build, experiment, push, PR, or merge occurred.
+- **Open questions left**: Luna must implement the tests-first apparatus, prove
+  the composed DSH profile without a model call, and run the authorized live
+  sequence. Agentless adaptation is considered only after the DSH result.
+- **Cost / effort**: research and planning only; zero Lambda generation cost.
+
 ### codex agent 2 - 2026-08-21 (Task 8 recipe-set tokenizer CLI repair)
 
 - **Model / surface**: GPT-5 Codex desktop
@@ -2240,6 +2284,9 @@ Round 1 ruled on the oracle contract; round 2 revised round 1 on evidence from r
 | `docs/miner/2026-08-19-qwen-pilot-predictions.md` | codex agent 2 + GPT-5.6 Luna | Pre-call paired-pilot identities, hashes, predictions, explicit family denominators, winner rule, concurrency stop rule, and conditional follow-up gates |
 | `docs/miner/qwen-development-ledger.md` | codex agent 2 + GPT-5.6 Luna | Append-friendly Qwen development/deployment evidence ledger with independent-review chronology and pending live-smoke fields |
 | `docs/miner/2026-08-20-qwen-tokenizer-counts.json` | codex agent 2 + GPT-5.6 Luna | Committed two-map Qwen tokenizer preregistration: 168 frozen identities per mode, exact endpoint/tokenizer/recipe hashes, and measured context counts before generation |
+| `docs/miner/2026-08-22-qwen-harness-research.md` | codex agent 7 | Primary-source correction and comparison of actual DeepSeek Harness, Agentless, and the failed custom controller; selects DSH first |
+| `docs/superpowers/specs/2026-08-22-qwen-dsh-prototype-design.md` | codex agent 7 | Founder-approved bounded DSH alternate treatment, information boundary, isolation, evidence contract, and gate |
+| `docs/superpowers/plans/2026-08-22-qwen-dsh-prototype.md` | codex agent 7 | Tests-first Luna implementation and one-time synthetic plus three-case live execution plan |
 
 ---
 
