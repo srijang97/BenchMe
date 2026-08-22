@@ -41,6 +41,18 @@ model-independent.
 
 ## Session register
 
+### codex agent 8 - 2026-08-22 (DSH v17 sentinel and workspace-root stop)
+
+- **Model / surface**: GPT-5.6 Luna at xhigh via Codex desktop.
+- **Scope**: Add the fixed internal no-auth sentinel binding and run synthetic v17 exactly once.
+- **Inputs read**: installed adapter credential source/README, v16 evidence, focused tests, and composed config dump.
+- **Artifacts produced**: sentinel profile/runner/test repair in commit `a245ea2`; v17 apparatus checkpoint in the DSH ledger.
+- **Decisions made**: use only `BENCHME_LOCAL_VLLM_NOAUTH=benchme-local-vllm-noauth` on the internal route; stop after v17 exposed the missing `/workspace` working-directory mount; do not classify it as model quality or retry/panel-run.
+- **Conclusions overturned**: none.
+- **Verification**: RED was the absent sentinel/private-route assertions; GREEN was `7 passed, 1 skipped`, `py_compile`, diff check, and config dump. v17 created a real DSH session but left the workspace unchanged because DSH ran from `/opt/dsh` and sandbox-denied `/workspace` edits.
+- **Open questions left**: a new bounded repair must set the container working directory to `/workspace`; the exact alternate panel remains unconsumed.
+
+
 ### codex agent 8 - 2026-08-22 (DSH v16 nonthinking validation stop)
 
 - **Model / surface**: GPT-5.6 Luna at xhigh via Codex desktop.

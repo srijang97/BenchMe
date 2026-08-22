@@ -73,6 +73,24 @@ started. v14 evidence and its raw session JSONL remain preserved remotely.
 DSH/vLLM, containers, and the internal network were stopped/removed; the
 Lambda VM remains running.
 
+## 2026-08-22 — v17 sentinel credential and workspace-root stop
+
+The source-verified credential repair was committed as `a245ea2`. The route
+uses `apiKeyEnv: BENCHME_LOCAL_VLLM_NOAUTH`; the runner injects the fixed
+non-secret value `benchme-local-vllm-noauth` only inside the internal Docker
+network. The base URL remains `http://benchme-qwen38:8000/v1`.
+
+Fresh `qwen38-dsh-synthetic-tripwire-v17` reached a real DSH model session and
+produced a non-passing synthetic result. The runner did not set Docker's
+working directory to `/workspace`, so DSH started in the image's `/opt/dsh`
+cwd while the mounted buggy repository was `/workspace`; the DSH sandbox then
+denied the intended workspace edit. The workspace remained unchanged at its
+before hash, and the session reported the edit only in `/tmp` rather than in
+the mounted workspace. This is apparatus evidence, not a valid model-quality
+result; the alternate panel was not started and v17 was not retried.
+DSH/vLLM, containers, and the internal network were stopped/removed, and the
+Lambda VM remains running.
+
 ## 2026-08-22 — v16 nonthinking validation checkpoint
 
 The focused nonthinking repair was committed as `ed6c748`: the configured
