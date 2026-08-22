@@ -41,6 +41,18 @@ model-independent.
 
 ## Session register
 
+### codex agent 8 - 2026-08-22 (DSH direct Node-flag repair and v13 stop)
+
+- **Model / surface**: GPT-5.6 Luna at xhigh via Codex desktop.
+- **Scope**: Apply the one authorized pre-model repair to invoke DSH through Node with `--expose-internals` directly, then run synthetic v13 exactly once.
+- **Inputs read**: prior v1-v12 apparatus evidence, current DSH image entrypoint, `run_case.sh`, focused tests, and the no-model composed config dump.
+- **Artifacts produced**: focused launch regression and `run_case.sh` repair in commit `7960a92`; v13 apparatus checkpoint in the DSH ledger.
+- **Decisions made**: resolve `/usr/local/lib/node_modules/@deepseek-ai/dsh/lib/bin.js` and invoke `node --expose-internals`; preserve the frozen profile/settings; stop after v13’s unrelated root-owned evidence-home failure without another repair loop or panel run.
+- **Conclusions overturned**: none.
+- **Verification**: RED was the absent direct-Node launch assertion; GREEN was `7 passed, 1 skipped`, `py_compile`, diff check, and composed config dump. v13 made no model request/tool call and failed at `EACCES` creating `/evidence/dsh-home/profiles/node_modules`.
+- **Open questions left**: next authority must repair host/container evidence-home ownership in a new bounded wave; the exact alternate panel remains unconsumed.
+
+
 ### codex agent 8 - 2026-08-22 (DSH synthetic apparatus gate)
 
 - **Model / surface**: GPT-5.6 Luna at xhigh via Codex desktop.

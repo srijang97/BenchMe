@@ -38,3 +38,21 @@ The synthetic gate therefore failed closed as `apparatus` and the matched
 alternate panel was not started. DSH containers were removed, the internal
 network was removed, `benchme-qwen38` was stopped, and the Lambda VM was left
 running. No consumed ID was retried or regenerated after an outcome.
+
+## 2026-08-22 — v13 direct Node-flag repair checkpoint
+
+The focused repair commit `7960a92` changed only the launch path: Docker now
+uses `--entrypoint node --expose-internals
+ /usr/local/lib/node_modules/@deepseek-ai/dsh/lib/bin.js`; `NODE_OPTIONS` is not
+ used. The focused test suite was `7 passed, 1 skipped`, and the no-model
+ composed-config dump passed with HMR disabled and only shell/editor enabled.
+
+Fresh `qwen38-dsh-synthetic-tripwire-v13` was run exactly once through the
+repaired `run_case.sh`. It failed before any model request or tool call with:
+`EACCES: permission denied, mkdir '/evidence/dsh-home/profiles/node_modules'`.
+The new root cause is host-side `sudo` creation of `dsh-home`/`home` as
+`root:root` while the container is intentionally run as UID/GID `1000:1000`.
+Per the bounded sequence, no second repair was attempted and the alternate
+panel was not started. v13 is preserved as apparatus evidence; DSH/vLLM,
+containers, and the internal network were stopped/removed, and the VM remains
+running.
