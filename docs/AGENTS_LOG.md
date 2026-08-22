@@ -41,6 +41,18 @@ model-independent.
 
 ## Session register
 
+### codex agent 8 - 2026-08-22 (DSH synthetic apparatus gate)
+
+- **Model / surface**: GPT-5.6 Luna at xhigh via Codex desktop.
+- **Scope**: Execute the one authorized synthetic DSH tripwire and stop before the matched panel on any apparatus failure.
+- **Inputs read**: committed DSH panel/controller/profile/runbook, pinned Lambda/vLLM environment, and the DSH config dump.
+- **Artifacts produced**: append-only DSH synthetic evidence under remote `/tmp/benchme-dsh-synthetic-v1` through `v12`, plus the DSH development-ledger checkpoint.
+- **Decisions made**: classify the gate as apparatus-only because no model request occurred; preserve all consumed setup IDs/evidence; do not start the three-case panel; stop DSH containers, internal network, and vLLM while leaving the VM running.
+- **Conclusions overturned**: none.
+- **Verification**: Lambda key/host inspection, DSH image build, composed config dump, and local focused tests passed; runtime bootstrap stopped at HMR/service activation before inference. Final focused verification remains local and no live quality claim is made.
+- **Open questions left**: resolve DSH runtime HMR activation/profile semantics in a new authorized treatment before any fresh tripwire; Agentless remains unimplemented fallback.
+
+
 ### codex agent 8 - 2026-08-22 (DSH Task 2 apparatus boundary)
 
 - **Model / surface**: GPT-5.6 Luna at xhigh via Codex desktop.
