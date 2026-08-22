@@ -102,7 +102,7 @@ def test_dsh_profile_and_runner_enforce_pinned_boundary():
     assert "compression: none" in profile
     assert "packChunks: false" in profile
     assert "dshHomePath('sessions')" in profile
-    for disabled in ("skill-filesystem", "goal-round-driver", "command-compact", "web-search-deepseek"):
+    for disabled in ("hmr", "skill-filesystem", "goal-round-driver", "command-compact", "web-search-deepseek"):
         assert f"id: {disabled}" in profile
     assert profile.lstrip().startswith("-")
     assert "DSH_TELEMETRY_DISABLED" in script
