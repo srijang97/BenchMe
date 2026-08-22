@@ -22,6 +22,7 @@ docker network connect "$network_name" "$VLLM_CONTAINER" >/dev/null 2>&1 || true
 export DSH_TELEMETRY_DISABLED=1
 timeout --signal=KILL 900s docker run --rm \
   --name "benchme-dsh-$(basename "$output_dir")" \
+  --user 1000:1000 \
   --network "$network_name" \
   --cap-drop=ALL --security-opt=no-new-privileges --read-only \
   --pids-limit=512 --memory=8g --tmpfs /tmp:rw,noexec,nosuid,size=1g \

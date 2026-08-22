@@ -109,6 +109,7 @@ def test_dsh_profile_and_runner_enforce_pinned_boundary():
     assert "--read-only" in script
     assert "docker.sock" not in script
     assert "--pids-limit" in script and "--memory" in script
+    assert "--user 1000:1000" in script
     assert "timeout" in script
     assert "--profile headless" in script
     assert "--patch" in script
