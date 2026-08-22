@@ -108,6 +108,10 @@ def test_dsh_profile_and_runner_enforce_pinned_boundary():
     assert "compat:" in profile
     assert "            reasoningEfforts: false" in profile
     assert "            enable_thinking: false" in profile
+    assert "        apiKeyEnv: BENCHME_LOCAL_VLLM_NOAUTH" in profile
+    assert "http://benchme-qwen38:8000/v1" in profile
+    assert "BENCHME_LOCAL_VLLM_NOAUTH=benchme-local-vllm-noauth" in script
+    assert "http://benchme-qwen38:8000/v1" in profile
     for disabled in ("hmr", "skill-filesystem", "goal-round-driver", "command-compact", "web-search-deepseek"):
         assert f"id: {disabled}" in profile
     assert profile.lstrip().startswith("-")

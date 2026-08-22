@@ -11,6 +11,7 @@
   config:
     providers:
       llm-pi-ai:
+        apiKeyEnv: BENCHME_LOCAL_VLLM_NOAUTH
         api: openai-completions
         baseURL: http://benchme-qwen38:8000/v1
         reasoning: off

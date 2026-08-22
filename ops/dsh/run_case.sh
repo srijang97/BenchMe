@@ -10,6 +10,7 @@ network_name=${5:?internal network}
 : "${VLLM_CONTAINER:=benchme-qwen38}"
 : "${DSH_PROFILE:?DSH_PROFILE must be supplied}"
 readonly DSH_JS_ENTRYPOINT="/usr/local/lib/node_modules/@deepseek-ai/dsh/lib/bin.js"
+readonly BENCHME_LOCAL_VLLM_NOAUTH="benchme-local-vllm-noauth"
 
 test -d "$workspace"
 test -f "$prompt_file"
@@ -33,5 +34,6 @@ timeout --signal=KILL 900s docker run --rm \
   -v "$prompt_file:/evidence/prompt:ro" \
   -v "$DSH_PROFILE:/evidence/profile:ro" \
   -e HOME=/evidence/home -e DSH_HOME=/evidence/dsh-home \
+  -e BENCHME_LOCAL_VLLM_NOAUTH=benchme-local-vllm-noauth \
   --entrypoint node "$DSH_IMAGE" --expose-internals "$DSH_JS_ENTRYPOINT" \
   --profile headless --patch /evidence/profile -- "$(<"$prompt_file")"
