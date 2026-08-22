@@ -66,6 +66,27 @@ def test_build_run_plan_freezes_case_contract():
     assert plan.case_id.startswith("qwen38-dsh-alternate-3case-v1:shortest:")
 
 
+def test_optimized_plan_freezes_step_budget_and_prompt_boundary():
+    case = load_dsh_panel(PANEL)[0]
+    plan = build_run_plan(case, "qwen38-dsh-alternate-3case-optimized-v1")
+    assert plan.max_model_steps == 16
+    assert plan.max_response_tokens == 8192
+    assert "finish_edit" in plan.dsh_task_prompt
+    assert "Python, pytest, and Git are unavailable" in plan.dsh_task_prompt
+    assert "Hidden validation runs externally" in plan.dsh_task_prompt
+    assert "step 10" in plan.dsh_task_prompt
+
+
+def test_optimized_runtime_mounts_terminal_tool_and_step_guard():
+    dockerfile = (ROOT / "ops" / "dsh" / "Dockerfile").read_text()
+    profile = (ROOT / "ops" / "dsh" / "benchme.cordis.patch.yml").read_text()
+    assert "benchme-budget-plugin.mjs" in dockerfile
+    assert "benchme-budget-plugin.mjs" in profile
+    assert "insert:" in profile
+    assert "  - id: benchme-budget" in profile
+    assert "maxSteps: 16" in profile
+
+
 def test_plan_cli_is_read_only(monkeypatch, capsys):
     import miner.deepseek_harness as harness
 

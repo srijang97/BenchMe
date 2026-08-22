@@ -59,6 +59,7 @@ class DshRunPlan:
     workspace_parent_sha: str
     allowed_write_paths: tuple[str, ...]
     wall_timeout_seconds: int
+    max_model_steps: int
     max_response_tokens: int
 
 
@@ -159,12 +160,15 @@ def _panel_hash(raw: dict[str, Any]) -> str:
 def render_alternate_task(case: DshCase) -> str:
     return (
         "You are implementing one correct alternate solution in an existing Python repository.\n\n"
-        "Implement the required observable behaviour below. Inspect the repository and run existing\n"
-        "tests when useful. Work independently; do not guess or reconstruct another developer's patch.\n\n"
+        "Implement the required observable behaviour below. Inspect the target and relevant surrounding\n"
+        "source; do not guess or reconstruct another developer's patch.\n\n"
         f"Rules:\n- Modify only {case.target_path}. Do not modify tests, configuration, generated files, or other source files.\n"
         "- Keep the change minimal and follow surrounding conventions.\n"
         "- Do not use the network or Git history.\n"
-        "- Finish only after inspecting the final diff and running the most relevant existing checks available.\n\n"
+        "- Python, pytest, and Git are unavailable inside this runtime. Do not search for or retry them.\n"
+        "- Hidden validation runs externally after you finish; do not attempt to discover it.\n"
+        "- Inspect the target and relevant surrounding source, make the smallest correct edit, inspect the final target file, then call finish_edit exactly once.\n"
+        "- You have at most 16 model steps. Aim to complete and call finish_edit by step 10.\n\n"
         f"COMMIT SUBJECT: {case.subject}\n\nREQUIRED BEHAVIOUR:\n{case.behavior_spec}\n"
     )
 
@@ -182,6 +186,7 @@ def build_run_plan(case: DshCase, experiment_id: str) -> DshRunPlan:
         workspace_parent_sha=case.parent_sha,
         allowed_write_paths=(case.target_path,),
         wall_timeout_seconds=900,
+        max_model_steps=16,
         max_response_tokens=8192,
     )
 
