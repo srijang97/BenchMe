@@ -9,16 +9,24 @@
     maxParallelToolCalls: 1
 - id: llm-pi-ai
   config:
-    protocol: openai-completions
-    baseURL: http://benchme-qwen38:8000/v1
-    model: benchme-qwen3.8-27b-bf16
-    supportsDeveloperRole: false
-    maxTokensField: max_tokens
-    maxTokens: 8192
-    thinkingFormat: qwen-chat-template
-    chatTemplateKwargs:
-      enable_thinking: false
-    reasoningEffort: off
+    providers:
+      llm-pi-ai:
+        api: openai-completions
+        baseURL: http://benchme-qwen38:8000/v1
+        reasoning: off
+        compat:
+          supportsDeveloperRole: false
+          maxTokensField: max_tokens
+          thinkingFormat: qwen-chat-template
+          chatTemplateKwargs:
+            enable_thinking: false
+        models:
+          - id: benchme-qwen3.8-27b-bf16
+            name: benchme-qwen3.8-27b-bf16
+            contextWindow: 131072
+            maxTokens: 8192
+            reasoningEfforts:
+              off:
 - id: llm-retry
   disabled: true
 - id: session-telemetry-otel

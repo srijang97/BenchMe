@@ -102,6 +102,10 @@ def test_dsh_profile_and_runner_enforce_pinned_boundary():
     assert "compression: none" in profile
     assert "packChunks: false" in profile
     assert "dshHomePath('sessions')" in profile
+    assert "- id: llm-pi-ai\n  config:\n    providers:\n      llm-pi-ai:" in profile
+    assert "api: openai-completions" in profile
+    assert "models:" in profile
+    assert "compat:" in profile
     for disabled in ("hmr", "skill-filesystem", "goal-round-driver", "command-compact", "web-search-deepseek"):
         assert f"id: {disabled}" in profile
     assert profile.lstrip().startswith("-")
