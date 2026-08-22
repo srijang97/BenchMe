@@ -17,6 +17,7 @@ test -d "$output_dir"
 test "$(find "$output_dir" -mindepth 1 -maxdepth 1 -print -quit)" = ""
 test -f "$DSH_PROFILE"
 mkdir -p "$output_dir/dsh-home" "$output_dir/home"
+chown -R -- 1000:1000 "$workspace" "$output_dir/dsh-home" "$output_dir/home"
 docker network inspect "$network_name" >/dev/null 2>&1 || docker network create --internal "$network_name" >/dev/null
 docker network connect "$network_name" "$VLLM_CONTAINER" >/dev/null 2>&1 || true
 

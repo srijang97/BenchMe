@@ -122,6 +122,7 @@ def test_dsh_profile_and_runner_enforce_pinned_boundary():
     assert "--patch" in script
     assert "DSH_HOME=/evidence/dsh-home" in script
     assert "mkdir -p \"$output_dir/dsh-home\"" in script
+    assert "chown -R -- 1000:1000 \"$workspace\" \"$output_dir/dsh-home\" \"$output_dir/home\"" in script
 
 
 def test_workspace_audit_accepts_only_target_source_edit(tmp_path):
