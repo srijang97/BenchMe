@@ -142,9 +142,10 @@ maps the edited virtual files back through the existing splice machinery and
 retains the existing post-splice syntax and drift guards. Thus DSH changes the
 edit interface while the region estimand remains explicit.
 
-The agent also writes one bounded claim artifact containing `why_wrong`, a
-concrete `distinguishing_input`, and confidence. The claim is evidence only;
-confidence never gates acceptance. The claim file is not spliced into source.
+The semantic profile exposes a separate terminal `finish_semantic_edit` tool
+whose required arguments are `why_wrong`, a concrete `distinguishing_input`,
+and confidence. The claim is evidence only; confidence never gates acceptance.
+It is recorded from the terminal tool event and is never spliced into source.
 
 The direct and virtual-region DSH arms are compared on a fresh three-case
 development panel. The selected treatment is frozen before the 30-capsule
@@ -187,19 +188,23 @@ is no selective retry, patch repair after execution, or overwritten artifact.
 
 ## Validator stability
 
-Before candidate scoring, the patch runner gains a prospective, symmetric
-pytest identity contract:
+Before candidate scoring, the reporter and patch runner gain a prospective,
+symmetric pytest identity contract:
 
-- canonicalize only known nondeterministic fragments (addresses, temp roots,
-  UUIDs, and stable representations of unordered literal containers);
-- apply the same canonicalizer to NULL, GOLD, and every candidate;
-- reject canonical-key collisions rather than merging tests; and
+- retain raw pytest node IDs as selectors and evidence;
+- emit a separate stable ID at collection time from repository-relative test
+  path, test function/class identity, and deterministic `callspec` parameter
+  indices—never runtime reprs, addresses, UUIDs, temp paths, or unordered
+  container rendering;
+- apply the same stable identity to NULL, GOLD, and every candidate;
+- reject missing mappings, stable-key collisions, multiplicity changes, or
+  incomplete phase maps rather than merging tests; and
 - run a GOLD-vs-GOLD stability probe per capsule before candidate verdicts.
 
-If canonical GOLD maps still differ, that capsule's regression dimension is
+If stable GOLD maps still differ, that capsule's regression dimension is
 `apparatus_contaminated` for every family before candidate inspection. It is
 not rescued to `survived`. Raw node IDs and raw maps remain preserved beside
-canonical maps.
+stable maps.
 
 ## Staged gates
 
