@@ -41,6 +41,18 @@ model-independent.
 
 ## Session register
 
+### codex agent 8 - 2026-08-22 (DSH v15 adapter-route stop)
+
+- **Model / surface**: GPT-5.6 Luna at xhigh via Codex desktop.
+- **Scope**: Identify and repair the precise dormant `llm-pi-ai` route defect, then execute synthetic v15 exactly once.
+- **Inputs read**: installed DSH `0.1.1-rc.2` adapter README/source, registration code, composed config dump, and v14 evidence.
+- **Artifacts produced**: adapter-route profile/test repair in commit `46978f0`; v15 apparatus checkpoint in the DSH ledger.
+- **Decisions made**: declare the OpenAI-compatible route under `config.providers.llm-pi-ai` with `api`, endpoint, compat, and model catalog; preserve all sandbox/model settings; stop on the adapter's new reasoning validation error without another repair or panel run.
+- **Conclusions overturned**: none.
+- **Verification**: RED was the absent registered-route assertion; GREEN was `7 passed, 1 skipped`, `py_compile`, diff check, and composed dump. v15 reached adapter validation but made no model request/tool call.
+- **Open questions left**: adapter requires `reasoningEfforts: false` for the frozen nonthinking model; this needs a new bounded repair authorization before another tripwire.
+
+
 ### codex agent 8 - 2026-08-22 (DSH v14 ownership repair and stop)
 
 - **Model / surface**: GPT-5.6 Luna at xhigh via Codex desktop.

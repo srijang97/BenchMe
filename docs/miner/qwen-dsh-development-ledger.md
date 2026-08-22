@@ -72,3 +72,19 @@ No model request or tool call occurred, so the alternate panel was not
 started. v14 evidence and its raw session JSONL remain preserved remotely.
 DSH/vLLM, containers, and the internal network were stopped/removed; the
 Lambda VM remains running.
+
+## 2026-08-22 — v15 adapter-route checkpoint
+
+The source-backed adapter-route repair was committed as `46978f0`. The final
+composed dump showed `dsh-llm-pi-ai` with a registered `providers.llm-pi-ai`
+route, `api: openai-completions`, the pinned private endpoint, compat settings,
+and the served model catalog.
+
+Fresh `qwen38-dsh-synthetic-tripwire-v15` ran exactly once. The dormant-route
+defect was resolved, but DSH stopped before inference with the installed
+adapter's validation error: `reasoningEfforts offers no level beyond "off";
+declare a thinking level, or set reasoningEfforts to false for a
+non-reasoning model`. No model request or tool call occurred, so the alternate
+panel was not started. v15 evidence is preserved remotely; DSH/vLLM,
+containers, and the internal network were stopped/removed, and the Lambda VM
+remains running.
