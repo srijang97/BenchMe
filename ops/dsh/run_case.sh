@@ -28,4 +28,4 @@ timeout --signal=KILL 900s docker run --rm \
   -v "$output_dir:/evidence:rw" \
   -v "$prompt_file:/task/prompt:ro" \
   -v "$DSH_PROFILE:/task/profile:ro" \
-  "$DSH_IMAGE" --profile /task/profile -- "$(<"$prompt_file")"
+  "$DSH_IMAGE" --profile headless --patch /task/profile -- "$(<"$prompt_file")"

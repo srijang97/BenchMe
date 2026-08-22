@@ -109,6 +109,8 @@ def test_dsh_profile_and_runner_enforce_pinned_boundary():
     assert "docker.sock" not in script
     assert "--pids-limit" in script and "--memory" in script
     assert "timeout" in script
+    assert "--profile headless" in script
+    assert "--patch" in script
 
 
 def test_workspace_audit_accepts_only_target_source_edit(tmp_path):
