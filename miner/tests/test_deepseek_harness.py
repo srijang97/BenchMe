@@ -113,6 +113,10 @@ def test_dsh_profile_and_runner_enforce_pinned_boundary():
     assert "docker.sock" not in script
     assert "--pids-limit" in script and "--memory" in script
     assert "--user 1000:1000" in script
+    assert "--entrypoint node" in script
+    assert "--expose-internals" in script
+    assert "/usr/local/lib/node_modules/@deepseek-ai/dsh/lib/bin.js" in script
+    assert "NODE_OPTIONS" not in script
     assert "timeout" in script
     assert "--profile headless" in script
     assert "--patch" in script

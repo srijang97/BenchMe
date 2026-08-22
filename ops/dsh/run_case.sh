@@ -9,6 +9,7 @@ network_name=${5:?internal network}
 : "${DSH_IMAGE:?DSH_IMAGE must be pinned by the operator}"
 : "${VLLM_CONTAINER:=benchme-qwen38}"
 : "${DSH_PROFILE:?DSH_PROFILE must be supplied}"
+readonly DSH_JS_ENTRYPOINT="/usr/local/lib/node_modules/@deepseek-ai/dsh/lib/bin.js"
 
 test -d "$workspace"
 test -f "$prompt_file"
@@ -31,4 +32,5 @@ timeout --signal=KILL 900s docker run --rm \
   -v "$prompt_file:/evidence/prompt:ro" \
   -v "$DSH_PROFILE:/evidence/profile:ro" \
   -e HOME=/evidence/home -e DSH_HOME=/evidence/dsh-home \
-  "$DSH_IMAGE" --profile headless --patch /evidence/profile -- "$(<"$prompt_file")"
+  --entrypoint node "$DSH_IMAGE" --expose-internals "$DSH_JS_ENTRYPOINT" \
+  --profile headless --patch /evidence/profile -- "$(<"$prompt_file")"
