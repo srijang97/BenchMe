@@ -41,6 +41,17 @@ model-independent.
 
 ## Session register
 
+### codex agent 8 - 2026-08-22 (DSH v18 repair and matched-panel completion)
+
+- **Model / surface**: GPT-5.6 Luna at xhigh via Codex desktop.
+- **Scope**: Add only Docker `--workdir /workspace`, run synthetic v18 once, and on its mechanical pass run the frozen three-case panel once serially.
+- **Inputs read**: v17 evidence, the controlling DSH plan/spec/research/runbook, current runner/profile/tests, exact panel, and exact Pydantic parent blobs.
+- **Artifacts produced**: focused runner/test repair in commit `5bf2c69`; v18 and panel evidence recorded in `docs/miner/qwen-dsh-development-ledger.md`.
+- **Decisions made**: preserve v1-v17; accept v18 as a mechanical synthetic pass because the target-only edit succeeded while recording the DSH image's missing pytest as a deviation; execute the exact panel once in order; classify all three source-level correct diffs as unvalidated by executable tests rather than claiming a test pass; stop DSH/vLLM/network and leave the VM running.
+- **Conclusions overturned**: none.
+- **Verification**: focused RED was `1 failed, 6 passed, 1 skipped`; GREEN was `7 passed, 1 skipped`, with `py_compile`, `git diff --check`, and the read-only plan CLI passing. v18 used one turn, 12 model steps, 12 tools, zero retries. Panel slots completed with 18/32/23 tool calls respectively, zero retries, target-only diffs, and source-level fixes matching all three behavior specifications. DSH transcript timestamps supplied TTFT/model-loop latency; provider queue, IDs, and server finish fields were unavailable. No Python/pytest was present in the DSH image.
+- **Open questions left**: executable quarter-environment validation and Agentless adaptation remain future work; this bounded DSH result is not a production integration or a fully test-validated quality rate.
+
 ### codex agent 8 - 2026-08-22 (DSH v17 sentinel and workspace-root stop)
 
 - **Model / surface**: GPT-5.6 Luna at xhigh via Codex desktop.

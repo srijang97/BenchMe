@@ -91,6 +91,87 @@ result; the alternate panel was not started and v17 was not retried.
 DSH/vLLM, containers, and the internal network were stopped/removed, and the
 Lambda VM remains running.
 
+## 2026-08-22 — v18 workspace working-directory repair and matched panel
+
+The focused repair commit is `5bf2c69`. It adds Docker `--workdir /workspace`
+to the existing strict runner and the corresponding focused launch assertion;
+all profile, model, prompt, tool, sandbox, network, credential-sentinel, and
+token settings remain unchanged. The RED focused command was
+`python -m pytest miner/tests/test_deepseek_harness.py -q` with
+`1 failed, 6 passed, 1 skipped`; GREEN was the same command with
+`7 passed, 1 skipped`. `py_compile`, `git diff --check`, and the read-only
+panel `plan` CLI also passed.
+
+Fresh `qwen38-dsh-synthetic-tripwire-v18` ran exactly once. The repaired
+working directory allowed a completed DSH turn to inspect the synthetic files,
+edit only `synthetic_tripwire.py`, and verify the result mechanically. The
+authoritative workspace changed the target from `return 1` to `return 2`, with
+no test edit. The DSH image has no Python/pytest, so the synthetic gate is a
+mechanical pass with test execution unavailable, recorded as a deviation rather
+than a pytest claim. Its raw session is 3,898 JSONL lines, SHA-256
+`8e0ba81ee90f0c7dee9fb38eebb2d87926718ea3a71d7cb1c7e403b1d114c725`; it had
+one completed turn, 12 model steps, 12 tool calls (9 bash, 3 editor), zero
+retries, 4,183 reported output tokens, transcript-derived first-chunk TTFT
+8,375 ms, and model-loop latency 82,300 ms. The synthetic workspace before
+and after target hashes were
+`5d080563b57287276f589c2b2714ef499269efe7405a288b3c1474f5a92bf271` and
+`d3fe37235936f63ebabd6ba2bb8d3cf67404555d856dc63b0611fe9b6231ec13`.
+
+Because v18 passed mechanically, the frozen panel
+`qwen38-dsh-alternate-3case-v1` was run once, serially, in committed order.
+All three sessions completed one turn with zero retries and changed exactly
+the named source file; no test/config/reference/oracle file changed. The
+DSH image could not execute pytest, and the host had no matching pytest and
+Pydantic-core environment, so substantive status is source-level audit only,
+not an executable test pass:
+
+| slot | case identity / target | DSH steps / tools | output tokens | TTFT / model-loop latency | target after SHA-256 | session SHA-256 |
+|---|---|---:|---:|---:|---|---|
+| shortest | `05bc5da8…` / `_typing_extra.py` | 12 / 18 (`bash` 15, editor 3) | 5,587 | 280 ms / 99,237 ms | `31b4ee5e3f1ca46cd01978c783f523b7ce6125c8d102823a1478cd936b2639c6` | `6154aef6efa6f3b8596aa1e8a084606a001a8cd545f9c35657fc6f9f8029224d` |
+| lower_median | `332eac4b…` / `fields.py` | 23 / 32 (`bash` 30, editor 2) | 13,903 | 279 ms / 247,476 ms | `99856b15817dcf03dd702c706d69ec6fef06d8ee69ab0ee476e1517b16c1cc2b` | `a3ba1ee44a4d2563095e4f5c4e8eb910d25f080f6f29e7e343d591f1ffc600f1` |
+| longest | `061e62ca…` / `json_schema.py` | 18 / 23 (`bash` 17, editor 6) | 5,493 | 278 ms / 98,485 ms | `2c83fab948b425cbca5102ba836715ac9e84aa01e262a5b71a79a0a4e414de33` | `9933049e8ac2a494afa5e76497f920e7b9bb87f9ba362607d1a9df32caa0ffd3` |
+
+The unabridged hashes and exact session paths are retained under the remote
+run root `/tmp/benchme-dsh-alternate-3case-v1/` and were copied to the local
+operator audit directory. Provider queue time, provider request IDs, and
+server-side TTFT/finish-reason fields were unavailable in DSH's raw session;
+the recorded TTFT is transcript timestamp-derived first-chunk latency and
+the recorded latency is model-loop start-to-turn-end, not full container wall
+time. The three source-level fixes were: class-local annotation lookup;
+explicit `None` default inclusion; and JSON Schema `number` for float
+literal/enum types. No model-quality failure occurred, but executable
+substantive validation remains unmeasured.
+
+The vLLM image was `benchme/vllm-gh200:0.27.1-6e448d0`, image ID
+`sha256:a938eb2a050f0965018b4e6647e347572bb8566fa41c36144c0db1f080f624b9`,
+served alias `benchme-qwen3.8-27b-bf16`, Qwen revision
+`1d4bf0f2ff6012fd82039f2fa52739d0dd7c60c0`, BF16, max context 131,072,
+and vLLM `0.27.1`. The DSH image was
+`benchme-dsh:0.1.1-rc.2`, image digest
+`sha256:5ca38fb1f71144bd2d89205987b3095cff5cc2e722e2fcf095c093d8f19db549`,
+Node `v24.19.0`, and DSH `0.1.1-rc.2`. The profile kept nonthinking
+(`reasoning: off`, `reasoningEfforts: false`,
+`enable_thinking: false`), `maxTokens: 8192`, serial tool calls, and no DSH
+retry. DSH did not expose the recipe's direct sampler/seed fields; those are
+recorded as unavailable rather than inferred.
+
+The committed panel SHA-256 remained
+`32a0a3dd4013ae7520650a74bbfe07391d936ed6d0a080c3fbbbc7a212676e8f`.
+The live runner, composed profile, and focused test file SHA-256 values were
+respectively
+`6af24f24ea3162160a6e932289e2d839b8e43f475523b52a6ed4aa9a6accb736`,
+`136dd04bb1951f971cf0c533bfad748a71402b2ebde60c359a8ff35c5db6049`, and
+`a394a4da4f4c8a619ecf82a4e1800c406e97696ebd3222508b0da8492503642d9`.
+
+The observed model-loop duration was 445.198 seconds for the three panel
+slots; at the frozen `$2.29/hour` instance rate this is approximately `$0.2832`
+of model-loop GPU time. The billed container window from vLLM start at
+`2026-08-22T12:14:28.729536705Z` through stop at
+`2026-08-22T12:42:30Z` was approximately `$1.0695`, including staging and
+idle time. DSH containers were removed by `--rm`, the internal network was
+removed, vLLM was stopped, no tunnel remained, and the Lambda VM was left
+running. No panel case was regenerated or retried.
+
 ## 2026-08-22 — v16 nonthinking validation checkpoint
 
 The focused nonthinking repair was committed as `ed6c748`: the configured
