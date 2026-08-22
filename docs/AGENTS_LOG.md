@@ -41,6 +41,18 @@ model-independent.
 
 ## Session register
 
+### codex agent 8 - 2026-08-22 (DSH Task 1 deterministic panel and planner)
+
+- **Model / surface**: GPT-5.6 Luna at xhigh via Codex desktop.
+- **Scope**: Implement the tests-first deterministic panel, prompt renderer, immutable case planner, and read-only `plan` CLI for the preregistered DSH prototype.
+- **Inputs read**: the DSH plan/spec/research documents; the frozen paired alternate specs and pilot capsules; the preserved custom-controller v2 panel evidence; `miner/experiment.py` and `miner/inference.py` contracts.
+- **Artifacts produced**: `miner/deepseek_harness.py`, `miner/tests/test_deepseek_harness.py`, and `docs/miner/2026-08-22-qwen-dsh-alternate-panel.json`.
+- **Decisions made**: copied only the exact three matched case identities and source hashes; froze 900-second case timeout, 8192 response tokens, exact target-only write path, and a distinct DSH prompt hash; `plan` performs no repository, subprocess, network, SSH, Docker, or model side effects.
+- **Conclusions overturned**: none.
+- **Verification**: TDD RED was the expected missing-module collection error; GREEN is `python -m pytest miner/tests/test_deepseek_harness.py -q` = `4 passed`.
+- **Open questions left**: Task 2 isolation profile, staging/diff audit, raw DSH parser, and container runner remain to be implemented and tested before any live call.
+
+
 ### codex agent 7 - 2026-08-22 (DSH and Agentless identity correction, research, and prototype plan)
 
 - **Model / surface**: GPT-5 Codex desktop.
