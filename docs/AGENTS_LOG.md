@@ -41,6 +41,18 @@ model-independent.
 
 ## Session register
 
+### codex agent 8 - 2026-08-22 (DSH v14 ownership repair and stop)
+
+- **Model / surface**: GPT-5.6 Luna at xhigh via Codex desktop.
+- **Scope**: Repair only per-run mount ownership, then execute synthetic v14 exactly once.
+- **Inputs read**: v13 evidence, current `run_case.sh`, focused runner tests, and the frozen DSH profile/container settings.
+- **Artifacts produced**: ownership regression and `run_case.sh` repair in commit `fead14b`; v14 apparatus checkpoint in the DSH ledger.
+- **Decisions made**: chown only the staged workspace and evidence `dsh-home`/`home` directories to `1000:1000`; preserve container UID/capabilities/read-only root/profile/model/network; stop on the new adapter bootstrap defect without another repair or panel run.
+- **Conclusions overturned**: none.
+- **Verification**: RED was the absent ownership assertion; GREEN was `7 passed, 1 skipped`, `py_compile`, and diff check. v14 resolved ownership but stopped at `NO_ADAPTER` before any model request/tool call.
+- **Open questions left**: DSH `llm-pi-ai` adapter registration requires a new authorized bootstrap investigation; exact alternate panel remains unconsumed.
+
+
 ### codex agent 8 - 2026-08-22 (DSH direct Node-flag repair and v13 stop)
 
 - **Model / surface**: GPT-5.6 Luna at xhigh via Codex desktop.

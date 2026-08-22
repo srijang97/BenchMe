@@ -56,3 +56,19 @@ Per the bounded sequence, no second repair was attempted and the alternate
 panel was not started. v13 is preserved as apparatus evidence; DSH/vLLM,
 containers, and the internal network were stopped/removed, and the VM remains
 running.
+
+## 2026-08-22 — v14 ownership repair checkpoint
+
+The ownership repair was committed as `fead14b`. It chowns only the staged
+workspace and per-run `dsh-home`/`home` directories to `1000:1000` before the
+read-only container starts; the container UID, capabilities, root filesystem,
+network, profile, prompt, model, and token caps remain frozen.
+
+Fresh `qwen38-dsh-synthetic-tripwire-v14` ran exactly once. The ownership
+defect was resolved: the container created its DSH profile/session tree as
+UID/GID `1000:1000`. DSH then stopped before inference with the new bootstrap
+error `dsh: NO_ADAPTER: no adapter registered for provider "llm-pi-ai"`.
+No model request or tool call occurred, so the alternate panel was not
+started. v14 evidence and its raw session JSONL remain preserved remotely.
+DSH/vLLM, containers, and the internal network were stopped/removed; the
+Lambda VM remains running.
