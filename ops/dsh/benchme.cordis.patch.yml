@@ -23,6 +23,7 @@
   disabled: true
 - id: session-persistence-jsonl
   config:
+    root: !!js dshHomePath('sessions')
     compression: none
     packChunks: false
 - id: tool-subagent

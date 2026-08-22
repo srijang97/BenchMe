@@ -101,6 +101,7 @@ def test_dsh_profile_and_runner_enforce_pinned_boundary():
     assert "enable_thinking" in profile
     assert "compression: none" in profile
     assert "packChunks: false" in profile
+    assert "dshHomePath('sessions')" in profile
     assert profile.lstrip().startswith("-")
     assert "DSH_TELEMETRY_DISABLED" in script
     assert "--network" in script and "--network=host" not in script
