@@ -41,6 +41,18 @@ model-independent.
 
 ## Session register
 
+### codex agent 8 - 2026-08-22 (DSH v16 nonthinking validation stop)
+
+- **Model / surface**: GPT-5.6 Luna at xhigh via Codex desktop.
+- **Scope**: Apply the exact adapter-required `reasoningEfforts: false` nonthinking repair and execute synthetic v16 exactly once.
+- **Inputs read**: v15 evidence, frozen profile, focused tests, and composed config dump.
+- **Artifacts produced**: nonthinking profile/test repair in commit `ed6c748`; v16 apparatus checkpoint in the DSH ledger.
+- **Decisions made**: preserve `reasoning: off` and `enable_thinking: false`; do not add credentials or run another repair after the new pre-model credential error; do not start the alternate panel.
+- **Conclusions overturned**: none.
+- **Verification**: RED was the absent boolean assertion; GREEN was `7 passed, 1 skipped`, `py_compile`, diff check, and config dump. v16 activated the adapter but stopped with `PI_AI_ERROR: No API key for provider: llm-pi-ai` before inference/tool use.
+- **Open questions left**: credential handling for the private OpenAI-compatible route requires a new bounded authorization; exact panel remains unconsumed.
+
+
 ### codex agent 8 - 2026-08-22 (DSH v15 adapter-route stop)
 
 - **Model / surface**: GPT-5.6 Luna at xhigh via Codex desktop.

@@ -73,6 +73,19 @@ started. v14 evidence and its raw session JSONL remain preserved remotely.
 DSH/vLLM, containers, and the internal network were stopped/removed; the
 Lambda VM remains running.
 
+## 2026-08-22 — v16 nonthinking validation checkpoint
+
+The focused nonthinking repair was committed as `ed6c748`: the configured
+Qwen model now uses `reasoningEfforts: false`, while the route remains
+`reasoning: off` and `chatTemplateKwargs.enable_thinking: false`.
+
+Fresh `qwen38-dsh-synthetic-tripwire-v16` ran exactly once. Adapter activation
+and nonthinking validation succeeded, but the run stopped before any model
+request or tool call with `PI_AI_ERROR: No API key for provider: llm-pi-ai`.
+No credential was added or inferred. The alternate panel was not started.
+v16 evidence is preserved remotely; DSH/vLLM, containers, and the internal
+network were stopped/removed, and the Lambda VM remains running.
+
 ## 2026-08-22 — v15 adapter-route checkpoint
 
 The source-backed adapter-route repair was committed as `46978f0`. The final
