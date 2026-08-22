@@ -127,7 +127,7 @@ not an executable test pass:
 
 | slot | case identity / target | DSH steps / tools | output tokens | TTFT / model-loop latency | target after SHA-256 | session SHA-256 |
 |---|---|---:|---:|---:|---|---|
-| shortest | `05bc5da8…` / `_typing_extra.py` | 12 / 18 (`bash` 15, editor 3) | 5,587 | 280 ms / 99,237 ms | `31b4ee5e3f1ca46cd01978c783f523b7ce6125c8d102823a1478cd936b2639c6` | `6154aef6efa6f3b8596aa1e8a084606a001a8cd545f9c35657fc6f9f8029224d` |
+| shortest | `05bc5da8…` / `_typing_extra.py` | 12 / 18 (`bash` 11, editor 7) | 5,587 | 280 ms / 99,237 ms | `31b4ee5e3f1ca46cd01978c783f523b7ce6125c8d102823a1478cd936b2639c6` | `6154aef6efa6f3b8596aa1e8a084606a001a8cd545f9c35657fc6f9f8029224d` |
 | lower_median | `332eac4b…` / `fields.py` | 23 / 32 (`bash` 30, editor 2) | 13,903 | 279 ms / 247,476 ms | `99856b15817dcf03dd702c706d69ec6fef06d8ee69ab0ee476e1517b16c1cc2b` | `a3ba1ee44a4d2563095e4f5c4e8eb910d25f080f6f29e7e343d591f1ffc600f1` |
 | longest | `061e62ca…` / `json_schema.py` | 18 / 23 (`bash` 17, editor 6) | 5,493 | 278 ms / 98,485 ms | `2c83fab948b425cbca5102ba836715ac9e84aa01e262a5b71a79a0a4e414de33` | `9933049e8ac2a494afa5e76497f920e7b9bb87f9ba362607d1a9df32caa0ffd3` |
 
@@ -171,6 +171,60 @@ of model-loop GPU time. The billed container window from vLLM start at
 idle time. DSH containers were removed by `--rm`, the internal network was
 removed, vLLM was stopped, no tunnel remained, and the Lambda VM was left
 running. No panel case was regenerated or retried.
+
+## 2026-08-22 — post-panel external acceptance audit
+
+The three authoritative before/after source diffs were materialized without
+editing their contents under the ignored audit root
+`miner/out/dsh-panel-audit/patches/`:
+
+| slot | frozen patch SHA-256 | gold target SHA-256 | external result |
+|---|---|---|---|
+| shortest | `580e9217e61a279c7f030df29e15c79c0720500fa486a8ea0359196a98cd5c1e` | `d8dadf23bac49eab76aa5bb2d7150e9f7d5c17cfabe2883e684ea700e24d10f1` | `killed:regression` — apparatus-contaminated |
+| lower_median | `d98ad686c3da6d2ad20e3a592bb268a6743e49628430afa0893024b509bc2a91` | `92d6a80c8f6e96885f18bacb7ebc41b89246a0ccdb2baf9be645f2468ee9a9cf` | `survived` |
+| longest | `47de70f9d0d236664c310cf8bccb68080bc090f2e510d0b28426fed485d0c60a` | `2c83fab948b425cbca5102ba836715ac9e84aa01e262a5b71a79a0a4e414de33` | `survived` |
+
+The existing locked-quarter patch runner performed six evaluations: one GOLD
+control and one frozen candidate per case, serially, using the already-present
+images `benchme-miner/pydantic:2026q3`, `:2024q1`, and `:2024q3`. All three
+images reported `export=frozen`; no dependency was altered and no image was
+rebuilt. Every GOLD control survived. Every candidate applied and passed its
+phase-1 hidden fail-to-pass oracle: shortest `1/1`, lower-median `3/3`, and
+longest `2/2`. Lower-median and longest then survived phase 2 with no
+regressions.
+
+The shortest phase-2 `killed:regression` is not a subject-quality result. GOLD
+and candidate each had exactly 12,680 status entries with 12,078 passed, 498
+skipped, and 104 failures. The runner nevertheless reported 43 regressions
+because 43 parametrized node IDs changed between separate pytest sessions:
+object addresses, temporary workdir strings, UUIDs, and unordered set/dict
+representations are embedded in the IDs. The post hoc normalized-key audit
+found 19 raw key substitutions remaining and zero status differences on every
+normalized overlap; this diagnostic is not promoted to a new validator or to a
+`survived` verdict. The exact existing machinery therefore leaves shortest's
+parent-regression gate apparatus-contaminated, while its hidden f2p oracle,
+syntax/applicability, source audit, and aggregate phase-2 counts are
+preserved.
+
+Independent source comparison against the exact capsule commits confirmed the
+longest candidate is byte-equivalent to gold. The shortest candidate is
+semantically equivalent to gold's nested `if`/`else` control flow; the
+lower-median candidate is semantically equivalent to gold because `default`
+and `default_factory` are mutually exclusive under `FieldInfo`'s constructor
+invariant. No generated patch was normalized or regenerated.
+
+Raw-session observability was independently recomputed into the ignored
+`miner/out/dsh-panel-audit/observability.json`. Prompt SHA-256, session ID,
+processed input token sum, output token sum, model steps, tools, retries,
+transcript TTFT, model-loop latency, and unavailable request/queue/finish/
+sampler/seed fields are recorded there. The recomputed processed-input total
+is `85,400 + 293,553 + 165,513 = 544,466`; output total is `24,983`.
+
+The formal acceptance gate is therefore incomplete as a strict `3/3`
+external-verifier claim: two candidates are `survived`, and shortest is
+preserved as an existing-runner apparatus contamination rather than a model
+failure. The source-level audit remains 3/3 gold-equivalent (one byte-exact,
+two semantically equivalent). No retry or patch change is authorized.
 
 ## 2026-08-22 — v16 nonthinking validation checkpoint
 

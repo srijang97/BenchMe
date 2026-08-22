@@ -41,6 +41,17 @@ model-independent.
 
 ## Session register
 
+### codex agent 8 - 2026-08-22 (DSH post-panel external acceptance audit)
+
+- **Model / surface**: GPT-5.6 Luna at xhigh via Codex desktop.
+- **Scope**: Audit the three frozen DSH patches through the existing locked-quarter patch runner, without model calls or patch regeneration.
+- **Inputs read**: frozen DSH sessions/prompt hashes, authoritative before/after files, exact capsule/parent records, `miner/patchrun.py`, `miner/quarters.py`, and existing quarter images.
+- **Artifacts produced**: ignored frozen patch artifacts, external patch-run records/logs, source-equivalence comparison, and recomputed observability under `miner/out/dsh-panel-audit/`; post-panel results in the DSH ledger.
+- **Decisions made**: preserve the shortest `killed:regression` as apparatus-contaminated because the existing comparator keys dynamic parametrized pytest IDs; do not normalize the runner, rerun a patch, or promote the post hoc key diagnostic to a new validator. Record the strict gate as incomplete: lower-median and longest survived, shortest's hidden f2p passed but phase-2 regression status was not trustworthy.
+- **Conclusions overturned**: the prior unqualified source-level `3/3` panel impression is narrowed to `3/3` gold-equivalent source audit, with only `2/3` strict external-runner acceptance.
+- **Verification**: all three GOLD controls survived; candidate phase-1 f2p passed `1/1`, `3/3`, and `2/2`; lower-median and longest survived phase 2. Shortest GOLD and candidate had identical aggregate phase-2 status counts but 43 unstable raw node IDs, causing the existing runner's apparatus-contaminated regression verdict. Processed input sums independently recomputed to `85,400`, `293,553`, `165,513`; outputs to `5,587`, `13,903`, `5,493`.
+- **Open questions left**: repair and separately preregister a stable phase-2 node identity contract before any future DSH evaluation; no current patch or model call should be repeated.
+
 ### codex agent 8 - 2026-08-22 (DSH v18 repair and matched-panel completion)
 
 - **Model / surface**: GPT-5.6 Luna at xhigh via Codex desktop.
