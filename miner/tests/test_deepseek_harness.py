@@ -112,6 +112,7 @@ def test_dsh_profile_and_runner_enforce_pinned_boundary():
     assert "http://benchme-qwen38:8000/v1" in profile
     assert "BENCHME_LOCAL_VLLM_NOAUTH=benchme-local-vllm-noauth" in script
     assert "http://benchme-qwen38:8000/v1" in profile
+    assert "--workdir /workspace" in script
     for disabled in ("hmr", "skill-filesystem", "goal-round-driver", "command-compact", "web-search-deepseek"):
         assert f"id: {disabled}" in profile
     assert profile.lstrip().startswith("-")
