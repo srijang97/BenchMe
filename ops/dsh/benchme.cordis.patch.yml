@@ -1,33 +1,92 @@
-profile: headless
-model:
-  provider: llm-pi-ai
-  protocol: openai-completions
-  baseURL: http://benchme-qwen38:8000/v1
-  model: benchme-qwen3.8-27b-bf16
-  supportsDeveloperRole: false
-  maxTokensField: max_tokens
-  reasoningEffort: off
-  maxTokens: 8192
-  maxParallelToolCalls: 1
-  thinkingFormat: qwen-chat-template
-  chatTemplateKwargs:
-    enable_thinking: false
-  retries: 0
-tools:
-  shell: true
-  str_replace_editor: true
-  web: false
-  subagents: false
-  skills: false
-  workflows: false
-  goals: false
-  todo: false
-  jobs: false
-session:
-  persistence: raw-jsonl
-  compression: none
-  packChunks: false
-  telemetry: false
-systemPrompt: >-
-  You are a bounded coding agent. Work only in the mounted workspace and obey the
-  task prompt. Never use network access, Git history, credentials, or hidden files.
+- id: agent-default-model
+  config:
+    provider: llm-pi-ai
+    model: benchme-qwen3.8-27b-bf16
+- id: agent
+  config:
+    maxParallelToolCalls: 1
+- id: llm-pi-ai
+  config:
+    protocol: openai-completions
+    baseURL: http://benchme-qwen38:8000/v1
+    model: benchme-qwen3.8-27b-bf16
+    supportsDeveloperRole: false
+    maxTokensField: max_tokens
+    maxTokens: 8192
+    thinkingFormat: qwen-chat-template
+    chatTemplateKwargs:
+      enable_thinking: false
+    reasoningEffort: off
+- id: llm-retry
+  disabled: true
+- id: session-telemetry-otel
+  disabled: true
+- id: session-persistence-jsonl
+  config:
+    compression: none
+    packChunks: false
+- id: tool-subagent
+  disabled: true
+- id: tool-subagent-fork
+  disabled: true
+- id: tool-workflow
+  disabled: true
+- id: tool-jobs
+  disabled: true
+- id: tool-fs
+  disabled: true
+- id: tool-fs-search
+  disabled: true
+- id: tool-pwsh
+  disabled: true
+- id: tool-ralph
+  disabled: true
+- id: commands
+  disabled: true
+- id: command-feedback
+  disabled: true
+- id: command-goal
+  disabled: true
+- id: plan-mode
+  disabled: true
+- id: user-questions
+  disabled: true
+- id: workflow-worker-thread
+  disabled: true
+- id: tool-subagent-report
+  disabled: true
+- id: tool-subagent-control
+  disabled: true
+- id: tool-subagent-list-agents
+  disabled: true
+- id: repeat-tool-reminder
+  disabled: true
+- id: tool-goal
+  disabled: true
+- id: tool-todo
+  disabled: true
+- id: tool-skill
+  disabled: true
+- id: tool-web
+  disabled: true
+- id: web
+  disabled: true
+- id: skill
+  disabled: true
+- id: goal
+  disabled: true
+- id: jobs
+  disabled: true
+- id: tools
+  config:
+    mode: native
+- id: tool-bash
+  disabled: false
+- id: tool-str-replace-editor
+  disabled: false
+- id: system-prompt
+  config:
+    persona: >-
+      You are a bounded coding agent. Work only in the mounted workspace and
+      obey the task prompt. Never use network access, Git history, credentials,
+      hidden files, or public internet.
