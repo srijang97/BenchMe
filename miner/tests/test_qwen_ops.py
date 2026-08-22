@@ -630,12 +630,12 @@ def test_collector_records_false_only_after_runtime_attestation():
         ),
         (
             "wrong tool parser",
-            lambda payload: payload["container"]["Args"].__setitem__(23, "qwen2_coder"),
+            lambda payload: payload["container"]["Args"].__setitem__(24, "qwen2_coder"),
         ),
         (
             "reordered tool flags",
             lambda payload: payload["container"]["Args"].__setitem__(
-                slice(21, 24),
+                slice(22, 25),
                 ["--tool-call-parser", "qwen3_coder", "--enable-auto-tool-choice"],
             ),
         ),
