@@ -112,6 +112,8 @@ def test_dsh_profile_and_runner_enforce_pinned_boundary():
     assert "timeout" in script
     assert "--profile headless" in script
     assert "--patch" in script
+    assert "DSH_HOME=/evidence/dsh-home" in script
+    assert "mkdir -p \"$output_dir/dsh-home\"" in script
 
 
 def test_workspace_audit_accepts_only_target_source_edit(tmp_path):

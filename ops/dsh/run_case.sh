@@ -15,6 +15,7 @@ test -f "$prompt_file"
 test -d "$output_dir"
 test "$(find "$output_dir" -mindepth 1 -maxdepth 1 -print -quit)" = ""
 test -f "$DSH_PROFILE"
+mkdir -p "$output_dir/dsh-home" "$output_dir/home"
 docker network inspect "$network_name" >/dev/null 2>&1 || docker network create --internal "$network_name" >/dev/null
 docker network connect "$network_name" "$VLLM_CONTAINER" >/dev/null 2>&1 || true
 
@@ -26,6 +27,7 @@ timeout --signal=KILL 900s docker run --rm \
   --pids-limit=512 --memory=8g --tmpfs /tmp:rw,noexec,nosuid,size=1g \
   -v "$workspace:/workspace:rw" \
   -v "$output_dir:/evidence:rw" \
-  -v "$prompt_file:/task/prompt:ro" \
-  -v "$DSH_PROFILE:/task/profile:ro" \
-  "$DSH_IMAGE" --profile headless --patch /task/profile -- "$(<"$prompt_file")"
+  -v "$prompt_file:/evidence/prompt:ro" \
+  -v "$DSH_PROFILE:/evidence/profile:ro" \
+  -e HOME=/evidence/home -e DSH_HOME=/evidence/dsh-home \
+  "$DSH_IMAGE" --profile headless --patch /evidence/profile -- "$(<"$prompt_file")"
