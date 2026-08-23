@@ -474,6 +474,8 @@ def test_v6_launcher_binds_direct_revision_snapshot_read_only_and_freezes_manife
 
 def test_v6_runtime_attestor_is_a_fixed_private_post_start_gate():
     source = _script("attest_vllm_gh200.sh")
+    assert 'if [[ ! "${SUDO_GID:-}" =~ ^[0-9]+$ ]]; then' in source
+    assert '\\${SUDO_GID:-}' not in source
     for fragment in (
         'IMAGE_REF="benchme/vllm-gh200@$IMAGE_DIGEST"',
         'ACTIVE_MANIFEST_FILE="/opt/benchme/qwen-evidence/active-snapshot-manifest.json"',

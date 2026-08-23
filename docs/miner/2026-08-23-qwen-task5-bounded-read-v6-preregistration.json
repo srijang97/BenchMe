@@ -81,7 +81,7 @@
     "snapshot_manifest_runner": {"path": "ops/qwen/qwen_snapshot_manifest.py", "sha256": "ada952767497f18032239f32d407c2e711b4b5d092a5f33589ac32897514a50d"},
     "runtime_launcher": {"path": "ops/qwen/run_vllm_gh200.sh", "sha256": "92095cdf1ef4a0a62a21cd09afffd1537c668f3ca40faa2c6db2038af4d3035a"},
     "runtime_preflight": {"path": "ops/qwen/preflight_vllm_gh200.sh", "sha256": "1a6ba977b29b1b29fee7acaf03680f3a9d633d8c020248862cc0aef22eb96dc6"},
-    "runtime_attestor": {"path": "ops/qwen/attest_vllm_gh200.sh", "sha256": "e5af504bec152916df8c6a24700d3812d63abc97c4bc4d4db6afa4e44c57872b"},
+    "runtime_attestor": {"path": "ops/qwen/attest_vllm_gh200.sh", "sha256": "d40487f5be96e19f94a97f2f53e9d46b8b724af6ae55c6547200d6441b0f36ee"},
     "historical_tokenizer_count_artifact": {"path": "docs/miner/2026-08-20-qwen-tokenizer-counts.json", "sha256": "e3bb41f48809b87db1e237d969aae24299ba937550f0f9a6544181434da2e844"}
   }
 }
