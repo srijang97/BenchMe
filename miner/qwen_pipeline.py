@@ -1218,6 +1218,8 @@ def run_pipeline(
 
     if dry_run:
         return PipelineRunResult(True, plan.logical_keys, (), ())
+    if plan.config.source_mode == "production" and not isinstance(transports, PipelineTransportMap):
+        raise TypeError("production run_pipeline requires PipelineTransportMap")
     store = _store_for(transports)
     if store is None or not isinstance(getattr(store, "root", None), (str, Path)):
         raise RuntimeError("run_pipeline requires an exclusive durable outcome store")

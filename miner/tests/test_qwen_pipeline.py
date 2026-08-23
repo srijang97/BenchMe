@@ -24,6 +24,8 @@ from miner.qwen_pipeline import (
     plan_pipeline,
     preflight_plan,
     run_pipeline,
+    PipelineStageTransport,
+    PipelineTransportMap,
 )
 from miner.pipeline_records import LogicalOutcomeKey, OutcomeStore
 from miner import experiment
@@ -169,6 +171,16 @@ def _valid_config(source: FrozenSpecSource | None = None) -> PipelineConfig:
         validator=hashlib.sha256((ROOT / "miner" / "validate_response.py").read_bytes()).hexdigest(),
         runtime_hashes={"recipe": RECIPE_SHA, "model_revision": MODEL_REVISION},
         source_mode=source.mode if source is not None else "production",
+        semantic_selection="dsh-virtual-region",
+    )
+
+
+def _typed_transports(store, runner):
+    return PipelineTransportMap(
+        store=store,
+        spec=PipelineStageTransport("spec", "direct-qwen", "qwen", 2, runner),
+        alternate=PipelineStageTransport("alternate", "dsh", "dsh", 4, runner),
+        semantic=PipelineStageTransport("semantic", "dsh-virtual-region", "dsh", 4, runner),
     )
 
 
@@ -246,13 +258,46 @@ def test_run_pipeline_enforces_terminal_stage_barriers(tmp_path):
 
     result = run_pipeline(
         plan,
-        type("Transports", (), {"spec": staticmethod(transport), "alternate": staticmethod(transport), "semantic": staticmethod(transport), "store": store})(),
+        _typed_transports(store, transport),
     )
 
     assert result.completed_stage_names == ("spec", "alternate", "semantic")
     assert calls[:30] == ["spec"] * 30
     assert calls[30:66] == ["alternate"] * 36
     assert calls[66:] == ["semantic"] * 120
+
+
+def test_production_run_pipeline_rejects_plain_mapping_or_callable_before_fallback_calls(tmp_path):
+    source = freeze_spec_source(_production_document(), tmp_path / "frozen.json", mode="production")
+    plan = plan_pipeline(_valid_config(source))
+    store = OutcomeStore(tmp_path / "outcomes")
+    calls = []
+
+    def fallback(item):
+        calls.append(item.key)
+        raise AssertionError("plain fallback must not be invoked")
+
+    plain_mapping = {
+        "store": store,
+        "spec": fallback,
+        "alternate": fallback,
+        "semantic": fallback,
+    }
+
+    class PlainCallable:
+        def __init__(self):
+            self.store = store
+            self.spec = fallback
+            self.alternate = fallback
+            self.semantic = fallback
+
+        def __call__(self, item):
+            return fallback(item)
+
+    for transports in (plain_mapping, PlainCallable()):
+        with pytest.raises(TypeError, match="PipelineTransportMap"):
+            run_pipeline(plan, transports)
+    assert calls == []
 
 
 def test_run_pipeline_refuses_downstream_when_frozen_source_is_absent(tmp_path):
@@ -278,7 +323,7 @@ def test_run_pipeline_refuses_downstream_when_frozen_source_is_absent(tmp_path):
         return DurableTerminalRecord(record=record, path=path, content_sha256=hashlib.sha256(path.read_bytes()).hexdigest())
 
     with pytest.raises(RuntimeError, match="frozen specification"):
-        run_pipeline(plan, type("Transports", (), {"spec": staticmethod(transport), "alternate": staticmethod(transport), "semantic": staticmethod(transport), "store": store})())
+        run_pipeline(plan, _typed_transports(store, transport))
     assert called == ["spec"] * 30
 
 
@@ -597,9 +642,10 @@ def test_plan_rejects_non_preregistered_jobs_or_family_treatment(mutation, tmp_p
 def test_terminal_barrier_rejects_permissive_mapping_and_requires_reload(tmp_path):
     source = freeze_spec_source(_production_document(), tmp_path / "frozen.json", mode="production")
     plan = plan_pipeline(_valid_config(source))
+    store = OutcomeStore(tmp_path / "outcomes")
 
     with pytest.raises(RuntimeError, match="durable"):
-        run_pipeline(plan, {"spec": lambda item: {"terminal": True}}, dry_run=False)
+        run_pipeline(plan, _typed_transports(store, lambda item: {"terminal": True}), dry_run=False)
 
 
 def test_run_pipeline_reloads_store_before_releasing_each_downstream_barrier(tmp_path):
@@ -626,7 +672,7 @@ def test_run_pipeline_reloads_store_before_releasing_each_downstream_barrier(tmp
     with pytest.raises(RuntimeError, match="specification stage"):
         run_pipeline(
             plan,
-            type("Transports", (), {"spec": staticmethod(transport), "alternate": staticmethod(transport), "semantic": staticmethod(transport), "store": store})(),
+            _typed_transports(store, transport),
         )
 
 
@@ -674,7 +720,7 @@ def test_new_run_refuses_existing_root_even_when_durable_records_exist(tmp_path)
     with pytest.raises(FileExistsError, match="collision"):
         run_pipeline(
             plan,
-            {"spec": transport, "alternate": transport, "semantic": transport, "store": store},
+            _typed_transports(store, transport),
         )
     assert calls == []
 
@@ -694,7 +740,7 @@ def test_resume_reloads_stage_stop_and_never_bypasses_it(tmp_path):
 
     first = run_pipeline(
         plan,
-        {"spec": first_transport, "alternate": first_transport, "semantic": first_transport, "store": store},
+        _typed_transports(store, first_transport),
     )
     assert first.stage_stop == "apparatus_stop"
     before_resume = len(calls)
@@ -704,7 +750,7 @@ def test_resume_reloads_stage_stop_and_never_bypasses_it(tmp_path):
 
     resumed = run_pipeline(
         plan,
-        {"spec": resumed_transport, "alternate": resumed_transport, "semantic": resumed_transport, "store": store},
+        _typed_transports(store, resumed_transport),
         resume=True,
     )
     assert resumed.stage_stop == "apparatus_stop"
@@ -727,7 +773,7 @@ def test_resume_interrupted_stage_schedules_only_missing_terminal_keys(tmp_path)
     with pytest.raises(RuntimeError, match="operator interruption"):
         run_pipeline(
             plan,
-            {"spec": interrupted, "alternate": interrupted, "semantic": interrupted, "store": store},
+            _typed_transports(store, interrupted),
         )
 
     resumed_calls = []
@@ -738,7 +784,7 @@ def test_resume_interrupted_stage_schedules_only_missing_terminal_keys(tmp_path)
 
     result = run_pipeline(
         plan,
-        {"spec": resumed, "alternate": resumed, "semantic": resumed, "store": store},
+        _typed_transports(store, resumed),
         resume=True,
     )
     assert result.stage_stop is None
@@ -760,14 +806,14 @@ def test_resume_rejects_corrupt_durable_record_before_scheduling(tmp_path):
     with pytest.raises(RuntimeError, match="operator interruption"):
         run_pipeline(
             plan,
-            {"spec": interrupted, "alternate": interrupted, "semantic": interrupted, "store": store},
+            _typed_transports(store, interrupted),
         )
     corrupt = next((tmp_path / "outcomes" / plan.config.experiment_id / "outcomes").glob("spec/*/*.json"))
     corrupt.write_text('{"terminal":true}\n', encoding="utf-8")
     with pytest.raises(RuntimeError, match="malformed persisted"):
         run_pipeline(
             plan,
-            {"spec": lambda item: None, "alternate": lambda item: None, "semantic": lambda item: None, "store": store},
+            _typed_transports(store, lambda item: None),
             resume=True,
         )
 
@@ -786,14 +832,14 @@ def test_resume_rejects_missing_record_after_terminal_progress_was_durable(tmp_p
     with pytest.raises(RuntimeError, match="operator interruption"):
         run_pipeline(
             plan,
-            {"spec": interrupted, "alternate": interrupted, "semantic": interrupted, "store": store},
+            _typed_transports(store, interrupted),
         )
     terminal_path = next((tmp_path / "outcomes" / plan.config.experiment_id / "outcomes").glob("spec/*/*.json"))
     terminal_path.unlink()
     with pytest.raises(RuntimeError, match="missing"):
         run_pipeline(
             plan,
-            {"spec": lambda item: None, "alternate": lambda item: None, "semantic": lambda item: None, "store": store},
+            _typed_transports(store, lambda item: None),
             resume=True,
         )
 
@@ -834,6 +880,9 @@ def test_runtime_dispatch_validates_exact_recipe_and_nonthinking_before_provider
     from miner.qwen_pipeline import validate_runtime_dispatch
 
     config = _valid_config()
+    unselected_values = {field: getattr(config, field) for field in config.__dataclass_fields__}
+    unselected_values["semantic_selection"] = None
+    config = PipelineConfig(**unselected_values)
     with pytest.raises(ValueError, match="recipe"):
         validate_runtime_dispatch(config, tmp_path / "wrong-recipe.json", semantic_selection="dsh-virtual-region")
     with pytest.raises(ValueError, match="semantic selection"):

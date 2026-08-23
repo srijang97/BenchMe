@@ -48,7 +48,7 @@
     },
     "qwen_pipeline": {
       "path": "miner/qwen_pipeline.py",
-      "sha256": "8abc295a81c0cb4fe88326ea0583516571051d3d678005ae48d71f8d2493daca"
+      "sha256": "024c41f21a061d76ee6278901998cba504097e476cec5cb18373ff3fd6d03a36"
     }
   },
   "dsh_runtime": {
