@@ -2671,3 +2671,36 @@ Lambda/SSH/model/DSH service, v4 root, freeze, or outcome was created; prior
 evidence remains immutable. The ignored preflight packet is
 `miner/out/qwen-pipeline-rd/preflight-v4-tokenizer-blocked.json`, SHA-256
 `59d2a6d4569bf8cac9e656ea96eefc49027dee94575012ee79ceb4da051cb188`.
+
+## Codex Agent 9 — 2026-08-23 — v6 revision-attestation terminal stop
+
+At base 28e7baa, implemented and committed the Council-approved v6
+revision-attestation apparatus without changing the v5 frozen cases or
+treatment. Commits: 72b0da4, 727cb35, 358ca75. The active IDs are
+qwen38-task5-alternate-bounded-read-spec-input-v6 and
+qwen38-task5-alternate-bounded-read-3case-v6. The final non-overwriting
+freeze is
+miner/out/qwen-pipeline-rd/qwen38-task5-v6-revision-attestation-r3/freeze-record.json,
+freeze SHA af5031f4f94c12a18d6b7aac63e37deee0c803538fa592fa716db6a9b4b60d74.
+It preserves the exact v5 small/large/multi capsules, parent/child/source
+hashes, prompts, contexts, and token IDs (1478, 749, 2234).
+
+Focused RED/GREEN evidence: snapshot/runtime contracts and ops tests ended
+75 passed, 2 skipped; generator/spec/DSH focused tests had already passed
+52 passed, 2 skipped; Node bounded-read tests passed 13; pycompile, Node
+syntax, prereg JSON, and diff checks passed. Bash syntax could not run on
+this Windows host because /bin/bash is unavailable.
+
+The no-model pinned-image preflight passed, then one corrected private launch
+reached a healthy server. The independent attestor failed closed before
+provider construction because actual Docker inspect reported
+Config.Entrypoint=["vllm","serve"] and Path="vllm" while the validator required
+/usr/local/bin/vllm. A prior pre-valid launch also exposed and preserved the
+incorrect blob mount geometry; both were classified as apparatus-only and no
+model output was received. Provider constructions, chat requests, spec calls,
+DSH sessions, and output tokens were all zero; quality, structural, latency,
+token, and cost gates were not evaluated. Raw evidence and the terminal packet
+are under the ignored v6 r3 evidence root. Qwen/DSH services and related
+networks were stopped/removed, port 8000 and tunnel port 18000 were clear,
+and the Lambda VM remains running. This is terminal: no v7, rerun, DSH
+alternate, semantic/validator gate, Task 6, push, PR, merge, or quality claim.

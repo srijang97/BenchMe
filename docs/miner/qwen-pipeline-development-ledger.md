@@ -371,6 +371,60 @@ Lambda startup, spec generation, DSH, or any outcome. Immutable evidence is
 `miner/out/qwen-pipeline-rd/preflight-v4-tokenizer-blocked.json` with SHA-256
 `59d2a6d4569bf8cac9e656ea96eefc49027dee94575012ee79ceb4da051cb188`.
 
+## Codex Agent 9 — 2026-08-23 — v6 revision-attestation terminal stop
+
+Starting from 28e7baa, the conservative Council continuation preserved v5
+and created the exact fresh v6 IDs
+qwen38-task5-alternate-bounded-read-spec-input-v6 and
+qwen38-task5-alternate-bounded-read-3case-v6. The committed repairs are
+72b0da4 (direct immutable snapshot/image attestation), 727cb35 (HF
+../../blobs mount geometry), and 358ca75 (attestor shell guard). The v6
+freeze kept the same frozen order, capsules, parents/children, source paths,
+source hashes, rendered contexts, spec prompts, and token IDs as v5. The
+final non-overwriting freeze is
+miner/out/qwen-pipeline-rd/qwen38-task5-v6-revision-attestation-r3/freeze-record.json,
+internal freeze SHA af5031f4f94c12a18d6b7aac63e37deee0c803538fa592fa716db6a9b4b60d74.
+The three cases were:
+
+| slot | capsule | parent | source paths | spec prompt | token IDs |
+|---|---|---|---|---|---:|
+| small_single | 2e454031dd0d777d2565188555cc9140989f3343 | 372d4e2f51f348bcb6b4f00966872e8efe9e4d13 | pydantic/type_adapter.py | ec7c23054150d3c6ee5f4ba93da19d380b641389bc464432ad55d2cb5e5b5a4e | 1478 |
+| large_single | 00b4b4fe9548cdf9195f5909d922b1de8f59850f | fc0cb917c9462466661ed5402179ce4687abbb8d | pydantic/json_schema.py | d2424f1c336542c70b73bc3e0c44bc5b95c2d15915aba3d22d854f88a137fd61 | 749 |
+| multi | 050972eb42e0d42fa5a7cf0da8cd480506e2af3e | eb4110e4b1eff77cb3ea7ed487baa045d4b05890 | pydantic/_internal/_generate_schema.py, pydantic/_internal/_validators.py | 9b3ca7e249336ed533d9537e07cc7d9e2ca12ed0be8eeb9c40d1fc41b9d81bf9 | 2234 |
+
+The no-model pinned-image preflight passed once with vLLM 0.27.1, image
+digest sha256:a938eb2a050f0965018b4e6647e347572bb8566fa41c36144c0db1f080f624b9,
+and source commit 6e448d0ea9bf3d88d898b65449ca6dc2aec170ac; raw evidence is
+/opt/benchme/qwen-evidence/preflight-20260823T135451Z.txt.
+
+The first private launch stopped before server readiness because the direct
+snapshot's relative ../../blobs links were mounted at the wrong container
+destination. That raw launch failure is preserved under the ignored v6
+evidence root and was corrected test-first without changing the model,
+recipe, sampling, capsules, or treatment. The corrected launch reached a
+healthy server and loaded the exact snapshot. The independent attestor then
+failed closed before accepting runtime identity: Docker's actual
+Config.Entrypoint=["vllm","serve"] and Path="vllm" did not match the
+validator's incorrectly hard-coded absolute /usr/local/bin/vllm form. Raw
+inspect, image, /version, /v1/models, model-realpath, manifest, and Docker-log
+evidence is preserved under
+miner/out/qwen-pipeline-rd/qwen38-task5-v6-revision-attestation-r3/remote-evidence/
+and the corresponding remote /opt/benchme/qwen-evidence/ paths. The local
+terminal packet is
+miner/out/qwen-pipeline-rd/qwen38-task5-v6-revision-attestation-r3/terminal-packet.json
+with SHA-256
+4218a9fecea77735c86903e2831dc00bba3ca996ce428fb66f7bb7686a0e1317.
+
+Terminal denominators: provider constructions 0, chat-completions requests
+0, specification calls 0, DSH sessions 0, output tokens 0, retries 0, and
+model-quality/substantive/latency/cost denominators not applicable. The
+valid-quality and alternate structural gates were therefore not evaluated.
+The final v6 alternate panel is stopped permanently at the approved
+attestation gate; no v7, spec rerun, DSH run, semantic/validator treatment,
+Task 6 import, or quality claim is authorized. Qwen/DSH containers and
+related networks were removed, remote port 8000 and local tunnel port 18000
+were closed, and the Lambda VM remains running.
+
 ## 2026-08-23 — Task 5 v4 attested tokenizer sidecar and live spec apparatus stop
 
 Starting from `5c9e7c5`, the exact pinned Lambda image was inspected read-only:
