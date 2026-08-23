@@ -842,6 +842,29 @@ def _prepare_qwen_capsule(tmp_path, monkeypatch):
     return caps_file, sha
 
 
+def test_qwen_spec_persistence_is_exclusive_for_a_new_pipeline_run(tmp_path, monkeypatch):
+    caps_file, sha = _prepare_qwen_capsule(tmp_path, monkeypatch)
+    monkeypatch.setattr(generate.qwen, "QwenClient", _FakeQwenClient)
+    experiment_id = "qwen-exclusive-spec"
+    spec_path = tmp_path / "inference" / experiment_id / "specs" / f"{sha[:12]}.json"
+    spec_path.parent.mkdir(parents=True)
+    original = b'{"sha":"historical","spec":"do not overwrite"}\n'
+    spec_path.write_bytes(original)
+
+    with pytest.raises(FileExistsError):
+        generate.run_generation(
+            pilot=False,
+            family="spec",
+            limit=1,
+            capsules_path=str(caps_file),
+            provider="qwen",
+            recipe=str(_qwen_recipe_path()),
+            experiment_id=experiment_id,
+        )
+
+    assert spec_path.read_bytes() == original
+
+
 def _exact_parent_region_response():
     from regions import Region, render_region
 

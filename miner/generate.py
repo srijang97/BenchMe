@@ -133,6 +133,19 @@ def _nonempty_patch(patch_text: str) -> bool:
     return isinstance(patch_text, str) and patch_text != ""
 
 
+def _write_patch_exclusive(path, patch_text):
+    """Create a patch once; permit only an identical existing artifact."""
+    encoded = patch_text.encode("utf-8")
+    try:
+        with open(path, "xb") as handle:
+            handle.write(encoded)
+            handle.flush()
+            os.fsync(handle.fileno())
+    except FileExistsError:
+        if Path(path).read_bytes() != encoded:
+            raise
+
+
 def check_syntax(code_str: str) -> bool:
     """Return True if code_str parses as syntactically valid Python."""
     try:
@@ -1097,8 +1110,10 @@ def _persist_qwen_spec_outcome(outcome, context, metadata, run, specs_root):
     _qwen_record_attempts(run, call_info)
     specs_root.mkdir(parents=True, exist_ok=True)
     spec_file = specs_root / f"{context.sha[:12]}.json"
-    with open(spec_file, "w", encoding="utf-8") as handle:
+    with open(spec_file, "x", encoding="utf-8") as handle:
         handle.write(json.dumps(spec_data, indent=2) + "\n")
+        handle.flush()
+        os.fsync(handle.fileno())
     return _qwen_session_limit(result)
 
 
@@ -1154,8 +1169,7 @@ def _persist_qwen_semantic_outcome(
             patch_name = f"semantic-{job.sample_index:02d}.patch"
             out_dir = patches_root / context.sha[:12]
             out_dir.mkdir(parents=True, exist_ok=True)
-            with open(out_dir / patch_name, "w", encoding="utf-8") as handle:
-                handle.write(patch_text)
+            _write_patch_exclusive(out_dir / patch_name, patch_text)
             patch_path = f"{patches_rel}/{context.sha[:12]}/{patch_name}"
             patch_digest = hashlib.sha256(patch_text.encode("utf-8")).hexdigest()
         else:
@@ -1224,8 +1238,7 @@ def _persist_qwen_alternate_outcome(
             patch_name = f"alternate-{job.sample_index:02d}.patch"
             out_dir = patches_root / context.sha[:12]
             out_dir.mkdir(parents=True, exist_ok=True)
-            with open(out_dir / patch_name, "w", encoding="utf-8") as handle:
-                handle.write(patch_text)
+            _write_patch_exclusive(out_dir / patch_name, patch_text)
             patch_path = f"{patches_rel}/{context.sha[:12]}/{patch_name}"
             patch_digest = hashlib.sha256(patch_text.encode("utf-8")).hexdigest()
         else:
@@ -1389,8 +1402,7 @@ def _run_qwen_generation(
                 out_dir = patches_root / context.sha[:12]
                 out_dir.mkdir(parents=True, exist_ok=True)
                 patch_file = out_dir / patch_name
-                with open(patch_file, "w", encoding="utf-8") as handle:
-                    handle.write(patch_text)
+                _write_patch_exclusive(patch_file, patch_text)
                 manifest_record = {
                     "sha": context.sha,
                     "family": "operator",
@@ -1885,8 +1897,10 @@ def run_generation(pilot=True, family=None, limit=None, dry_run=False,
                     _qwen_record_attempts(qwen_run, call_info)
 
                 specs_root.mkdir(parents=True, exist_ok=True)
-                with open(spec_file, "w", encoding="utf-8") as sf:
+                with open(spec_file, "x", encoding="utf-8") as sf:
                     sf.write(json.dumps(sdata, indent=2) + "\n")
+                    sf.flush()
+                    os.fsync(sf.fileno())
 
         # ---------------------------------------------------------------------
         # 2. OPERATOR
@@ -1939,8 +1953,7 @@ def run_generation(pilot=True, family=None, limit=None, dry_run=False,
                     patch_text = make_unified_diff(src_parent, mut.source, mut.path)
                     patch_name = f"operator-{op_idx:02d}.patch"
                     patch_file = out_dir / patch_name
-                    with open(patch_file, "w", encoding="utf-8") as pf:
-                        pf.write(patch_text)
+                    _write_patch_exclusive(patch_file, patch_text)
 
                     p_sha256 = hashlib.sha256(patch_text.encode("utf-8")).hexdigest()
                     manifest_rec = {
@@ -2109,8 +2122,7 @@ def run_generation(pilot=True, family=None, limit=None, dry_run=False,
                             out_dir = patches_root / sha12
                             out_dir.mkdir(parents=True, exist_ok=True)
                             patch_file = out_dir / patch_name
-                            with open(patch_file, "w", encoding="utf-8") as pf:
-                                pf.write(patch_text)
+                            _write_patch_exclusive(patch_file, patch_text)
 
                             patch_path_str = f"{patches_rel}/{sha12}/{patch_name}"
                             p_sha256 = hashlib.sha256(patch_text.encode("utf-8")).hexdigest()
@@ -2270,8 +2282,7 @@ def run_generation(pilot=True, family=None, limit=None, dry_run=False,
                                 out_dir = patches_root / sha12
                                 out_dir.mkdir(parents=True, exist_ok=True)
                                 patch_file = out_dir / patch_name
-                                with open(patch_file, "w", encoding="utf-8") as pf:
-                                    pf.write(patch_text)
+                                _write_patch_exclusive(patch_file, patch_text)
 
                                 patch_path_str = f"{patches_rel}/{sha12}/{patch_name}"
                                 p_sha256 = hashlib.sha256(patch_text.encode("utf-8")).hexdigest()
