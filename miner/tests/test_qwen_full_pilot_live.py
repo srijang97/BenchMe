@@ -188,6 +188,32 @@ def test_local_attestation_builder_accepts_scp_nested_runtime_evidence(tmp_path)
     assert payload["runtime"]["resolved_executable"] == "/usr/local/bin/vllm"
 
 
+def test_local_attestation_builder_accepts_stable_collector_filenames(tmp_path):
+    source = (
+        Path(__file__).resolve().parents[1]
+        / "out"
+        / "qwen-pipeline-rd"
+        / "qwen38-task5-v6-revision-attestation-r3"
+        / "remote-evidence"
+    )
+    nested = tmp_path / "remote-runtime-evidence" / "attestation"
+    nested.mkdir(parents=True)
+    for pattern, destination in (
+        ("container-inspect-*.json", "container-inspect.json"),
+        ("image-inspect-*.json", "image-inspect.json"),
+        ("model-realpath-*.txt", "model-realpath.txt"),
+        ("models-*.json", "models.json"),
+        ("version-*.json", "version.json"),
+        ("*active-snapshot-manifest*.json", "snapshot-manifest.json"),
+    ):
+        shutil.copy2(next(source.glob(pattern)), nested / destination)
+
+    payload = live.build_attestation_from_evidence(nested.parent)
+
+    assert payload["schema_version"] == "qwen-runtime-attestation-v1"
+    assert payload["runtime"]["resolved_executable"] == "/usr/local/bin/vllm"
+
+
 def test_nonrunning_named_qwen_container_is_rechecked_and_removed_before_start(monkeypatch):
     calls = []
 

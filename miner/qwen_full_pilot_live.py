@@ -90,13 +90,13 @@ def build_attestation_from_evidence(evidence_root: str | Path) -> dict[str, Any]
     if not snapshot_candidates:
         raise FileNotFoundError(f"missing snapshot manifest under {root}")
     payload = qwen_runtime_attestation.build_runtime_attestation(
-        container_inspect_raw=_latest_evidence_file(root, "container-inspect-*.json").read_text(encoding="utf-8"),
-        image_inspect_raw=_latest_evidence_file(root, "image-inspect-*.json").read_text(encoding="utf-8"),
+        container_inspect_raw=_latest_evidence_file(root, "container-inspect*.json").read_text(encoding="utf-8"),
+        image_inspect_raw=_latest_evidence_file(root, "image-inspect*.json").read_text(encoding="utf-8"),
         snapshot_manifest=json.loads(snapshot_candidates[-1].read_text(encoding="utf-8")),
-        version_raw=_latest_evidence_file(root, "version-*.json").read_text(encoding="utf-8"),
-        models_raw=_latest_evidence_file(root, "models-*.json").read_text(encoding="utf-8"),
+        version_raw=_latest_evidence_file(root, "version*.json").read_text(encoding="utf-8"),
+        models_raw=_latest_evidence_file(root, "models*.json").read_text(encoding="utf-8"),
         attestation_code_sha256=_sha256_bytes(Path(qwen_runtime_attestation.__file__).read_bytes()),
-        model_realpath_raw=_latest_evidence_file(root, "model-realpath-*.txt").read_text(encoding="utf-8"),
+        model_realpath_raw=_latest_evidence_file(root, "model-realpath*.txt").read_text(encoding="utf-8"),
     )
     return qwen_runtime_attestation.validate_attestation_payload(payload)
 
