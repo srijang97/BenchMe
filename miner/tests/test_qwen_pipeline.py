@@ -488,6 +488,48 @@ def test_qwen_writer_roundtrip_uses_actual_run_store_raw_paths(tmp_path, monkeyp
     assert all(Path(row["raw_attempt_path"]).is_file() for row in frozen.rows)
 
 
+def test_materializer_recovers_writer_schema_hash_from_authoritative_call_ledger(tmp_path, monkeypatch):
+    """A consumed writer row may be enriched from its immutable call ledger, never guessed."""
+    monkeypatch.setattr(experiment, "DEFAULT_OUTPUT_ROOT", tmp_path / "inference")
+    run_store = experiment.start_run("qwen-schema-recovery", {}, output_root=tmp_path / "inference")
+    raw_paths = []
+    for index in range(30):
+        relative = run_store.store_raw(f"authoritative raw attempt {index}")
+        raw_paths.append(run_store.raw_dir / Path(relative).name)
+    document = _production_document(
+        raw_paths,
+        run_id=run_store.run_id,
+        experiment_id=run_store.experiment_id,
+        raw_evidence_root=run_store.run_dir,
+    )
+    expected_schema = inference.canonical_sha256(validate_response.json_schema_for("spec"))
+    calls = []
+    for row in document["rows"]:
+        row.pop("schema_sha256")
+        calls.append({
+            "request_id": row["request_id"],
+            "capsule_sha": row["sha"],
+            "family": "spec",
+            "schema_kind": "spec",
+            "schema_sha256": expected_schema,
+        })
+    (run_store.run_dir / "calls.jsonl").write_text(
+        "".join(json.dumps(call, sort_keys=True) + "\n" for call in calls),
+        encoding="utf-8",
+    )
+    specs_root = tmp_path / "specs"
+    specs_root.mkdir()
+    for row in document["rows"]:
+        (specs_root / f"{row['sha'][:12]}.json").write_text(json.dumps(row), encoding="utf-8")
+
+    frozen = generate.materialize_qwen_spec_handoff(
+        specs_root, tmp_path / "handoff.json", document["capsule_source_path"]
+    )
+
+    assert all(row["schema_sha256"] == expected_schema for row in frozen.rows)
+    assert all("schema_sha256" not in row for row in document["rows"])
+
+
 @pytest.mark.parametrize("mutation", [
     lambda row: row.update({"raw_attempt_path": str(RAW_FIXTURE_ROOT / "missing.txt")}),
     lambda row: row.update({"raw_attempt_sha256": "0" * 64}),

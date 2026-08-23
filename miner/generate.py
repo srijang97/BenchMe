@@ -1267,6 +1267,7 @@ def _qwen_spec_handoff_fields(context, metadata, run, result, spec_data):
         "capsule_source_row_sha256": hashlib.sha256(
             inference.canonical_json_bytes(source_row)
         ).hexdigest(),
+        "schema_sha256": metadata["schema_sha256"],
         "experiment_id": run.experiment_id,
         "run_id": run.run_id,
         "request_id": metadata["request_id"],
@@ -1403,6 +1404,8 @@ def materialize_qwen_spec_handoff(specs_root, destination, capsules_path=None, a
     source_payload = json.loads(source_path.read_text(encoding="utf-8"))
     source_rows = source_payload.get("capsules", [])
     rows = []
+    call_ledgers = {}
+    expected_schema = inference.canonical_sha256(validate_response.json_schema_for("spec"))
     for capsule in source_rows:
         path = Path(specs_root) / f"{capsule['sha'][:12]}.json"
         if not path.is_file():
@@ -1410,6 +1413,35 @@ def materialize_qwen_spec_handoff(specs_root, destination, capsules_path=None, a
         row = json.loads(path.read_text(encoding="utf-8"))
         if not isinstance(row, dict):
             raise ValueError(f"malformed Qwen specification writer row: {path}")
+        # Older writer rows omitted this deterministic controller field even
+        # though the immutable call ledger persisted it. Recover only from
+        # that authoritative ledger; never guess or alter the writer row.
+        if "schema_sha256" not in row:
+            evidence_root = Path(row.get("run_evidence_root", ""))
+            calls_path = evidence_root / "calls.jsonl"
+            if calls_path not in call_ledgers:
+                if not calls_path.is_file() or calls_path.is_symlink():
+                    raise ValueError("missing authoritative Qwen call ledger for schema recovery")
+                calls = []
+                for line in calls_path.read_text(encoding="utf-8").splitlines():
+                    if line.strip():
+                        value = json.loads(line)
+                        if not isinstance(value, dict):
+                            raise ValueError("malformed authoritative Qwen call ledger")
+                        calls.append(value)
+                call_ledgers[calls_path] = calls
+            matches = [
+                call for call in call_ledgers[calls_path]
+                if call.get("request_id") == row.get("request_id")
+                and call.get("capsule_sha") == row.get("sha")
+                and call.get("family") == "spec"
+            ]
+            if len(matches) != 1 or matches[0].get("schema_kind") != "spec":
+                raise ValueError("Qwen schema recovery requires exactly one matching spec call")
+            observed_schema = matches[0].get("schema_sha256")
+            if observed_schema != expected_schema:
+                raise ValueError("authoritative Qwen call schema does not match the frozen spec schema")
+            row = {**row, "schema_sha256": observed_schema}
         rows.append(row)
     payload = {
         "schema_version": 2,
