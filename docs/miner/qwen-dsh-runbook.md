@@ -138,3 +138,46 @@ capsule tripwire declaration. It does not launch the standard DSH batch launcher
 or provide a live execution path. Later operator execution must persist exactly
 one terminal row per logical key and stop only on mechanical apparatus failure;
 quality failures never gate continuation.
+
+## Full 30-capsule live operator
+
+Task 3/4 uses the committed `qwen38-full30-standard-dsh-v1` operator with the
+same pinned non-thinking BF16 recipe and exact standard treatment: 32 model
+steps, 16,384 response tokens, 1,800 seconds, one parallel tool call, one
+attempt, zero retries, and jobs=4. The local evidence root is created exactly
+once at:
+
+```text
+miner/out/qwen-pipeline-rd/qwen38-full30-standard-dsh-v1
+```
+
+The operator refuses that root and the Qwen inference root when either already
+exists. It runs `attest-replay`, starts/attests the named Lambda runtime, uses
+the loopback SSH tunnel at `127.0.0.1:18000`, and calls the existing
+`miner.generate` Qwen path for all 30 specifications before calling
+`materialize_qwen_spec_handoff`. Only eligible rows from that fresh handoff may
+produce alternate DSH cases; each predefined callable row whose fresh spec is
+unusable receives two terminal `spec_unusable` rows and no model call.
+
+The operator then prepares source-only alternate and gold-applied full-source
+semantic workspaces, syncs only the prepared case tree and pinned `ops/dsh`
+launchers to `/opt/benchme/runs/qwen38-full30-standard-dsh-v1` (or a fresh
+versioned physical root if that attempted root already exists), and runs the
+first 6 alternate and 12 semantic cases as the apparatus subset. Terminal
+evidence, raw sessions, authoritative diffs, metrics, and hashes are copied
+back before the remaining cases run. Quality, no-change, and wrong-patch
+outcomes do not stop continuation; missing/corrupt terminal persistence,
+unsafe writes, invalid runtime, or unusable transport does.
+
+Run only after the focused Task 3 tests and the two offline gates pass:
+
+```powershell
+python -m miner.qwen_full_pilot attest-replay
+python -m miner.qwen_full_pilot plan --dry-run
+python -m miner.qwen_full_pilot_live run
+```
+
+The final cleanup stops the DSH cases, the named `benchme-qwen38` container,
+the private DSH network when created by the operator, and the SSH tunnel. It
+verifies those services are stopped, hashes the copied evidence, and never
+terminates the Lambda VM.

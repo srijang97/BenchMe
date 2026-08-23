@@ -1,0 +1,76 @@
+from __future__ import annotations
+
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from miner import qwen_full_pilot as pilot
+from miner import qwen_full_pilot_live as live
+
+
+def test_fresh_callable_specs_bind_to_handoff_rows_not_historical_plan_text():
+    plan = pilot.build_full_pilot_plan()
+    first = plan.callable_capsule_shas[0]
+    second = plan.callable_capsule_shas[1]
+    source = SimpleNamespace(
+        rows=(
+            {"sha": first, "alternate_callable": True, "eligible": True, "spec": "fresh-first"},
+            {"sha": second, "alternate_callable": True, "eligible": False, "spec": ""},
+        ),
+        entries={first: "fresh-first"},
+    )
+
+    selected, unusable = live.select_fresh_callable_specs(plan, source)
+
+    assert selected == {first: "fresh-first"}
+    assert unusable == (second, *plan.callable_capsule_shas[2:])
+    assert selected[first] != plan.callable_specs[first]
+
+
+def test_tripwire_partition_is_exactly_six_alternate_and_twelve_semantic_cases():
+    plan = pilot.build_full_pilot_plan()
+    rows = [
+        {"case_id": ":".join((key.experiment_id, key.capsule_sha, key.family, str(key.sample_index))), "family": key.family, "capsule_sha": key.capsule_sha}
+        for key in plan.logical_keys
+        if key.family in {"alternate", "semantic"}
+    ]
+
+    tripwire, remaining = live.partition_tripwire(rows, plan)
+
+    assert len([row for row in tripwire if row["family"] == "alternate"]) == 6
+    assert len([row for row in tripwire if row["family"] == "semantic"]) == 12
+    assert len(tripwire) == 18
+    assert len(remaining) == 138
+    assert {row["case_id"] for row in tripwire}.isdisjoint({row["case_id"] for row in remaining})
+
+
+def test_live_root_must_be_absent_before_creation(tmp_path: Path):
+    root = tmp_path / "qwen38-full30-standard-dsh-v1"
+    live.require_absent_root(root)
+    root.mkdir()
+
+    with pytest.raises(FileExistsError, match="refusing existing live root"):
+        live.require_absent_root(root)
+
+
+def test_terminal_accounting_requires_all_186_unique_logical_keys():
+    plan = pilot.build_full_pilot_plan()
+    rows = [key.as_mapping() | {"terminal": True} for key in plan.logical_keys]
+
+    summary = live.audit_terminal_accounting(plan, rows)
+
+    assert summary == {"spec": 30, "alternate": 36, "semantic": 120, "total": 186}
+    with pytest.raises(ValueError, match="duplicate or missing"):
+        live.audit_terminal_accounting(plan, rows[:-1] + [rows[0]])
+
+
+def test_unusable_fresh_callable_rows_create_two_terminal_rows_without_cases():
+    plan = pilot.build_full_pilot_plan()
+
+    rows = live.spec_unusable_terminal_rows(plan, plan.callable_capsule_shas[:2])
+
+    assert len(rows) == 4
+    assert all(row["terminal_status"] == "spec_unusable" for row in rows)
+    assert {row["family"] for row in rows} == {"alternate"}
+    assert {row["sample_index"] for row in rows} == {1, 2}

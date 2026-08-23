@@ -497,6 +497,7 @@ def prepare_full_pilot_plan(
     destination: str | Path,
     *,
     repo: str | Path = REPO,
+    fresh_spec_source: qwen_pipeline.FrozenSpecSource | str | Path | None = None,
 ) -> Path:
     destination_path = Path(destination)
     if destination_path.exists():
@@ -507,12 +508,44 @@ def prepare_full_pilot_plan(
     destination_path.mkdir(parents=True)
     source_cache: dict[str, dict[str, bytes]] = {}
     manifests: dict[str, list[dict[str, Any]]] = {"alternate": [], "semantic": []}
+    terminal_rows: list[dict[str, Any]] = []
     rows_by_sha = {row["sha"]: row for row in plan.capsule_rows}
+    fresh_specs = dict(plan.callable_specs)
+    if fresh_spec_source is not None:
+        fresh = (
+            qwen_pipeline.load_frozen_spec_source(fresh_spec_source)
+            if isinstance(fresh_spec_source, (str, Path))
+            else fresh_spec_source
+        )
+        if getattr(fresh, "mode", None) != "production":
+            raise ValueError("fresh specification handoff must be a production source")
+        if tuple(getattr(fresh, "source_order", ())) != tuple(row["sha"] for row in plan.capsule_rows):
+            raise ValueError("fresh specification handoff order does not match the frozen capsules")
+        fresh_specs = dict(getattr(fresh, "entries", {}))
     for key in plan.logical_keys:
         if key.family not in manifests:
             continue
         row = rows_by_sha[key.capsule_sha]
-        spec = plan.callable_specs.get(key.capsule_sha)
+        spec = fresh_specs.get(key.capsule_sha)
+        if key.family == "alternate" and spec is None:
+            terminal_rows.append(
+                {
+                    **key.as_mapping(),
+                    "terminal": True,
+                    "terminal_status": "spec_unusable",
+                    "apparatus_status": "clean",
+                    "structural_status": "unusable_spec",
+                    "substantive_status": "not_run",
+                    "hidden_status": "not_applicable",
+                    "attempt_count": 0,
+                    "retry_count": 0,
+                    "request_id": None,
+                    "seed": None,
+                    "queue_ms": None,
+                    "reason": "fresh specification was ineligible or unusable",
+                }
+            )
+            continue
         manifests[key.family].append(
             _prepare_case(
                 plan=plan,
@@ -546,6 +579,10 @@ def prepare_full_pilot_plan(
     _write_text_exclusive(destination_path / "stages" / "spec" / "manifest.jsonl", "".join(json.dumps(row, sort_keys=True) + "\n" for row in spec_manifest))
     for family in ("alternate", "semantic"):
         _write_text_exclusive(destination_path / "stages" / family / "manifest.jsonl", "".join(json.dumps(row, sort_keys=True) + "\n" for row in manifests[family]))
+    _write_text_exclusive(
+        destination_path / "stages" / "alternate" / "terminal.jsonl",
+        "".join(json.dumps(row, sort_keys=True) + "\n" for row in terminal_rows),
+    )
     _write_json_exclusive(
         destination_path / "tripwire.json",
         {
