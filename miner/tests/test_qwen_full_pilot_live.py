@@ -152,3 +152,19 @@ def test_qwen_health_wait_retries_transport_until_ready(monkeypatch):
 
     assert len(calls) == 2
     assert all("127.0.0.1:8000/health" in command for command in calls)
+
+
+def test_local_attestation_builder_accepts_preserved_exact_runtime_evidence():
+    evidence = (
+        Path(__file__).resolve().parents[1]
+        / "out"
+        / "qwen-pipeline-rd"
+        / "qwen38-task5-v6-revision-attestation-r3"
+        / "remote-evidence"
+    )
+
+    payload = live.build_attestation_from_evidence(evidence)
+
+    assert payload["schema_version"] == "qwen-runtime-attestation-v1"
+    assert payload["runtime"]["resolved_executable"] == "/usr/local/bin/vllm"
+    assert payload["runtime"]["model_mount"]["rw"] is False

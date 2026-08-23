@@ -70,6 +70,33 @@ def _read_jsonl(path: Path) -> list[dict[str, Any]]:
     return rows
 
 
+def _latest_evidence_file(root: Path, pattern: str) -> Path:
+    matches = sorted(root.glob(pattern), key=lambda path: path.name)
+    if not matches:
+        raise FileNotFoundError(f"missing runtime evidence {pattern} under {root}")
+    return matches[-1]
+
+
+def build_attestation_from_evidence(evidence_root: str | Path) -> dict[str, Any]:
+    root = Path(evidence_root)
+    snapshot_candidates = sorted(
+        [*root.glob("active-snapshot-manifest.json"), *root.glob("*active-snapshot-manifest*.json"), *root.glob("snapshot-manifest.json")],
+        key=lambda path: path.name,
+    )
+    if not snapshot_candidates:
+        raise FileNotFoundError(f"missing snapshot manifest under {root}")
+    payload = qwen_runtime_attestation.build_runtime_attestation(
+        container_inspect_raw=_latest_evidence_file(root, "container-inspect-*.json").read_text(encoding="utf-8"),
+        image_inspect_raw=_latest_evidence_file(root, "image-inspect-*.json").read_text(encoding="utf-8"),
+        snapshot_manifest=json.loads(snapshot_candidates[-1].read_text(encoding="utf-8")),
+        version_raw=_latest_evidence_file(root, "version-*.json").read_text(encoding="utf-8"),
+        models_raw=_latest_evidence_file(root, "models-*.json").read_text(encoding="utf-8"),
+        attestation_code_sha256=_sha256_bytes(Path(qwen_runtime_attestation.__file__).read_bytes()),
+        model_realpath_raw=_latest_evidence_file(root, "model-realpath-*.txt").read_text(encoding="utf-8"),
+    )
+    return qwen_runtime_attestation.validate_attestation_payload(payload)
+
+
 def require_absent_root(path: str | Path) -> Path:
     root = Path(path)
     if root.exists() or root.is_symlink():
@@ -293,6 +320,24 @@ def _wait_for_qwen_health(
             detail = " ".join((result.stderr or result.stdout or "").split())[:300]
             raise RuntimeError(f"Qwen health did not become ready: {detail}")
         time.sleep(min(poll_seconds, max(0, int(deadline - time.monotonic()))))
+
+
+def _collect_remote_runtime_evidence(key: str, host: str, remote_root: str | PurePosixPath) -> PurePosixPath:
+    destination = PurePosixPath(str(remote_root)) / "attestation"
+    command = (
+        "set -eu; "
+        f"sudo -n install -d -m 0750 {shlex.quote(str(destination))}; "
+        f"sudo -n docker container inspect --format '{{{{json .}}}}' {shlex.quote(DSH_CONTAINER)} > {shlex.quote(str(destination / 'container-inspect.json'))}; "
+        f"sudo -n docker image inspect --format '{{{{json .}}}}' {shlex.quote(DSH_IMAGE)} > {shlex.quote(str(destination / 'image-inspect.json'))}; "
+        f"curl --fail --silent --show-error --max-time 30 http://127.0.0.1:8000/version > {shlex.quote(str(destination / 'version.json'))}; "
+        f"curl --fail --silent --show-error --max-time 30 http://127.0.0.1:8000/v1/models > {shlex.quote(str(destination / 'models.json'))}; "
+        f"sudo -n docker exec {shlex.quote(DSH_CONTAINER)} readlink -f /opt/benchme/qwen-snapshot > {shlex.quote(str(destination / 'model-realpath.txt'))}; "
+        f"sudo -n cp /opt/benchme/qwen-evidence/active-snapshot-manifest.json {shlex.quote(str(destination / 'snapshot-manifest.json'))}; "
+        f"sudo -n chown -R ubuntu:ubuntu {shlex.quote(str(destination))}"
+    )
+    result = _run_ssh(key, host, command, timeout=120)
+    _require_remote_ok(result, "scoped runtime evidence collection")
+    return destination
 
 
 def _remote_root_choice(key: str, host: str) -> PurePosixPath:
@@ -589,7 +634,10 @@ def run_live(
         network_created = _remote_network_and_qwen(ssh_key, lambda_host, operations, remote_root=remote_root)
         _wait_for_qwen_health(ssh_key, lambda_host)
         operations.append({"action": "qwen_health", "returncode": 0})
-        remote_attestation = qwen_runtime_attestation.run_remote_attestation(ssh_key=ssh_key, host=_ssh_target(lambda_host))
+        remote_attestation_remote_root = _collect_remote_runtime_evidence(ssh_key, lambda_host, remote_root)
+        remote_attestation_local_root = local_root / "remote-runtime-evidence"
+        _copy_from_remote(ssh_key, lambda_host, str(remote_attestation_remote_root), remote_attestation_local_root, recursive=True)
+        remote_attestation = build_attestation_from_evidence(remote_attestation_local_root)
         _write_json_exclusive(local_root / "remote-runtime-attestation.json", remote_attestation)
         tunnel = _start_tunnel(ssh_key, lambda_host)
         previous_base_url = os.environ.get("BENCHME_QWEN_BASE_URL")
@@ -733,6 +781,7 @@ __all__ = [
     "LiveConfig",
     "REMOTE_LIVE_ROOT",
     "audit_terminal_accounting",
+    "build_attestation_from_evidence",
     "choose_local_root",
     "main",
     "partition_tripwire",
