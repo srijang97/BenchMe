@@ -106,7 +106,9 @@ def preflight_live_qwen_models(base_url: str) -> dict[str, Any]:
     return qwen.preflight_qwen_models(
         base_url,
         model_repository=qwen_runtime_attestation.MODEL_CONTAINER_PATH,
-        model_revision=qwen_runtime_attestation.MODEL_REVISION,
+        # This vLLM card omits revision; the scoped runtime attestation binds
+        # the exact revision to the immutable snapshot manifest.
+        model_revision=None,
         served_model_alias=qwen_runtime_attestation.SERVED_MODEL_ALIAS,
     )
 

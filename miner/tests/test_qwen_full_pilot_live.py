@@ -228,7 +228,7 @@ def test_live_qwen_preflight_matches_served_snapshot_root(monkeypatch):
     assert calls == {
         "base_url": "http://127.0.0.1:18000/v1",
         "model_repository": live.qwen_runtime_attestation.MODEL_CONTAINER_PATH,
-        "model_revision": live.qwen_runtime_attestation.MODEL_REVISION,
+        "model_revision": None,
         "served_model_alias": live.qwen_runtime_attestation.SERVED_MODEL_ALIAS,
     }
 
