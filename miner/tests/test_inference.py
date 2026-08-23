@@ -289,6 +289,33 @@ def test_paired_qwen_recipes_differ_only_in_approved_sampling_fields():
     assert inference.load_recipe(nonthinking_path).recipe_hash != inference.load_recipe(thinking_path).recipe_hash
 
 
+def _recursive_differences(left, right, path=()):
+    if isinstance(left, dict) and isinstance(right, dict):
+        differences = []
+        for key in sorted(set(left) | set(right)):
+            if key not in left or key not in right:
+                differences.append(path + (key,))
+            else:
+                differences.extend(_recursive_differences(left[key], right[key], path + (key,)))
+        return differences
+    if left != right:
+        return [path]
+    return []
+
+
+def test_single_attempt_nonthinking_recipe_changes_only_retry_limit_from_v2():
+    recipe_dir = Path(__file__).resolve().parents[1] / 'recipes'
+    v2_path = recipe_dir / 'qwen3.8-27b-bf16-nonthinking-v2.json'
+    v3_path = recipe_dir / 'qwen3.8-27b-bf16-nonthinking-single-attempt-v3.json'
+    v2 = json.loads(v2_path.read_text(encoding='utf-8'))
+    v3 = json.loads(v3_path.read_text(encoding='utf-8'))
+
+    assert _recursive_differences(v2, v3) == [('retry', 'max_attempts')]
+    assert v2['retry']['max_attempts'] == 3
+    assert v3['retry']['max_attempts'] == 1
+    assert inference.load_recipe(v2_path).recipe_hash != inference.load_recipe(v3_path).recipe_hash
+
+
 def test_load_recipe_rejects_zero_lambda_price(tmp_path):
     payload = _valid_recipe_payload()
     payload['cost']['lambda_usd_per_hour'] = 0.0

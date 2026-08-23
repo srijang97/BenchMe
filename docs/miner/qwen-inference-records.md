@@ -38,6 +38,61 @@ attempt number.
 The production root is exactly `miner/out/inference`. Tests inject a temporary
 parent root, so unit tests never write repository outputs.
 
+## Pipeline outcomes and event evidence
+
+The three-generator pipeline uses one logical record per generator outcome:
+
+```text
+miner/out/inference/<experiment_id>/outcomes/<family>/<capsule_sha>/<sample_index>.json
+miner/out/inference/events.jsonl
+miner/out/inference/events.jsonl.lock
+```
+
+The typed logical key is exactly
+`(experiment_id, capsule_sha, family, sample_index)`. `experiment_id` is
+validated by the same `validate_experiment_id` contract used by the existing
+experiment store. `capsule_sha` is a lowercase 40-character commit SHA,
+`family` is one safe path component, and `sample_index` is a non-negative
+integer. These values determine the outcome path; the store does not accept a
+caller-supplied path.
+
+An outcome is serialized with the shared canonical JSON encoder, then created
+with exclusive file creation and fsynced before `create()` returns. A second
+record with the same logical key raises `FileExistsError`; it never rewrites
+the first bytes. The event log is append-only canonical JSONL. Each append
+holds the store lock, writes one complete line, flushes, and fsyncs before
+returning. Events are attempt/session evidence and are never used to replace
+the logical outcome.
+
+Raw responses and transcripts are stored separately by their lowercase
+SHA-256 references (`raw_response_sha256` and `transcript_sha256`), not in
+these records. The record boundary rejects raw text and credential-bearing
+endpoint URLs. Endpoint credentials, tokens, and private material must never
+be copied into tracked evidence.
+
+### Independent outcome dimensions
+
+Every terminal outcome carries four separate fields:
+
+| Field | Ownership | Example values |
+|---|---|---|
+| `apparatus_status` | transport, serving, and harness availability | `clean`, `apparatus`, `null` |
+| `structural_status` | parse, schema, applicability, and bounded-shape checks | `valid`, `invalid`, `null` |
+| `substantive_status` | behavioral usefulness/adjudication | `useful`, `not_useful`, `null` |
+| `hidden_status` | external hidden-verifier result | `passed`, `failed`, `not_run`, `null` |
+
+These dimensions are independent: an apparatus failure is not a structural or
+quality verdict, and a missing hidden verifier result is not a pass. There is
+no composite `status` field that replaces them. Any unavailable telemetry—such
+as queue time, request ID, seed, or cost—is written as JSON `null`, never as a
+zero, estimate, or inferred value.
+
+Direct specification generation uses
+`qwen3.8-27b-bf16-nonthinking-single-attempt-v3.json`. It is byte-for-byte
+the v2 nonthinking recipe except `retry.max_attempts` is `1`, so a logical
+request is not selectively retried or regenerated after an outcome is
+consumed.
+
 ## `run.json`
 
 `run.json` is an immutable, single-write configuration record. It is created
