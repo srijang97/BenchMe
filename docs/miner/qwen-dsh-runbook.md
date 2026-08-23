@@ -42,3 +42,39 @@ optimized prompt, model, panel, step budget, retry policy, or outcome IDs.
 After live work, stop DSH containers, detach/remove the unused internal
 network, stop `benchme-qwen38`, copy and hash raw JSONL/session/evidence, and
 leave the Lambda VM running. Do not push, merge, or terminate the VM.
+
+## Task 3 family-general contracts
+
+Task 3 adds two typed controller contracts. An alternate request carries only
+the capsule and parent identities, an accepted specification plus provenance,
+source bytes, and its source write allowlist. Its staged workspace is a fresh
+source-only tree: `.git`, tests, credentials, and hidden files are omitted.
+The request has no reference diff, test patch, oracle, or execution feedback.
+
+A semantic request carries one frozen mutation angle, the controller-frozen
+reference source diff, source-coordinate region maps, and hashes for the
+deterministic virtual region files. The staged directory contains those
+virtual files only; the repository, tests, oracle, alternate specification,
+credentials, and region/hash maps remain controller-side. `finish_semantic_edit`
+requires nonempty `why_wrong`, a concrete `distinguishing_input`, and one of
+`high|medium|low`; alternate sessions continue to use the argument-free
+`finish_edit` tool.
+
+The controller uses `splice_all` to reconstruct complete source files and then
+fails closed on syntax errors, region drift, no-change, reference-equivalent
+patches, extra/forbidden paths, malformed virtual output, or malformed claims.
+Raw DSH JSONL sessions are copied before downstream parsing. Metrics that DSH
+or the provider cannot expose remain explicit `null` rather than estimates.
+
+For serial or bounded case execution, use:
+
+```text
+bash ops/dsh/run_batch.sh JOBS MANIFEST OUTPUT_ROOT
+```
+
+`JOBS` is exactly `1`, `2`, or `4`. The JSONL manifest is consumed once in
+input order; every case receives a new staged workspace and evidence/session
+root, has exactly one launcher attempt, and contributes one terminal record to
+`aggregate.json`. The launcher exits nonzero if any terminal record is absent
+or any case command fails. Set `RUN_CASE_COMMAND` only for a controlled fake
+or operator wrapper; the default is the private `run_case.sh` above.

@@ -1,6 +1,11 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { createPreStepLimiter, finishEdit } from '../benchme-budget-core.mjs'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { createPreStepLimiter, finishEdit, finishSemanticEdit, validateSemanticClaim } from '../benchme-budget-core.mjs'
+
+const PLUGIN = join(fileURLToPath(new URL('.', import.meta.url)), '..', 'benchme-budget-plugin.mjs')
 
 test('step limiter admits sixteen model requests and rejects the seventeenth', async () => {
   const listener = createPreStepLimiter(16)
@@ -35,4 +40,37 @@ test('finishEdit marks the successful tool result terminal exactly once', () => 
   assert.equal(conclusions, 1)
   assert.equal(typeof value, 'string')
   assert.ok(value.length > 0)
+})
+
+test('finishSemanticEdit requires the exact nonempty claim and frozen confidence enum', () => {
+  let conclusions = 0
+  const claim = finishSemanticEdit({ concludeTurn() { conclusions += 1 } }, {
+    why_wrong: 'reverses the boundary for empty input',
+    distinguishing_input: 'value(0) returns 1 instead of 0',
+    confidence: 'medium',
+  })
+  assert.deepEqual(claim, {
+    why_wrong: 'reverses the boundary for empty input',
+    distinguishing_input: 'value(0) returns 1 instead of 0',
+    confidence: 'medium',
+  })
+  assert.equal(conclusions, 1)
+  assert.throws(() => finishSemanticEdit({ concludeTurn() {} }, {
+    why_wrong: '', distinguishing_input: 'x', confidence: 'medium',
+  }), /why_wrong/)
+  assert.throws(() => finishSemanticEdit({ concludeTurn() {} }, {
+    why_wrong: 'wrong', distinguishing_input: 'x', confidence: 'certain',
+  }), /confidence/)
+  assert.deepEqual(validateSemanticClaim({
+    why_wrong: ' wrong ', distinguishing_input: ' concrete input ', confidence: 'low',
+  }), {
+    why_wrong: 'wrong', distinguishing_input: 'concrete input', confidence: 'low',
+  })
+})
+
+test('semantic plugin declares the DSH implicit parameter map rather than a raw JSON schema', () => {
+  const source = readFileSync(PLUGIN, 'utf8')
+  assert.equal(source.includes('parameters: {\n        why_wrong:'), true)
+  assert.equal(source.includes('parameters: {\n        type:'), false)
+  assert.equal(source.includes('        required: ['), false)
 })

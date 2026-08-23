@@ -216,6 +216,29 @@ def _manifest(workspace: Path) -> dict[str, str]:
     return result
 
 
+def snapshot_workspace(workspace: Path | str) -> WorkspaceSnapshot:
+    """Capture both hashes and immutable regular-file preimages.
+
+    Task-specific staging code uses this controller-side snapshot after it has
+    deliberately selected the files visible to a DSH session.  Keeping the
+    preimage capture here makes every later audit use the same authoritative
+    representation as the parent-tree staging path.
+    """
+    root = Path(workspace)
+    if not root.is_dir():
+        raise ValueError("workspace must be a directory")
+    manifest = _manifest(root)
+    file_bytes = {
+        relative: (root / Path(relative)).read_bytes()
+        for relative, digest in manifest.items()
+        if not digest.startswith("symlink:")
+    }
+    return WorkspaceSnapshot(
+        manifest=MappingProxyType(dict(manifest)),
+        file_bytes=MappingProxyType(dict(file_bytes)),
+    )
+
+
 def stage_parent_workspace(
     repo: Path | str, parent_sha: str, destination: Path | str
 ) -> WorkspaceSnapshot:
