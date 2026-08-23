@@ -69,6 +69,15 @@ def test_bounded_read_ids_and_contract_are_frozen_without_live_roots():
     assert bounded_read_contract_sha256(CONTRACT) == CONTRACT["identity"]["contract_sha256"] or CONTRACT["identity"]["contract_sha256"] == "0" * 64
 
 
+def test_fresh_v3_alternate_identity_is_accepted_after_preprovider_retirement():
+    v3_alternate = "qwen38-task5-alternate-bounded-read-3case-v3"
+
+    plan = build_bounded_read_plan(v3_alternate, CONTRACT, SOURCE)
+
+    assert plan.experiment_id == v3_alternate
+    assert v3_alternate in plan.case_id
+
+
 def test_bounded_read_prompt_seeds_targets_counts_and_only_allowed_excerpts():
     prompt = render_bounded_read_task(CONTRACT, SOURCE)
     assert "ACCEPTED NEW-PANEL SPECIFICATION" in prompt

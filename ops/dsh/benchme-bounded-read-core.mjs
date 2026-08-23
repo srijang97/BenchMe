@@ -13,8 +13,14 @@ export const BOUNDED_READ_LIMITS = Object.freeze({
 const CONTRACT_KEYS = ['accepted_spec', 'changed_region_coordinates', 'identity', 'schema_version', 'source_file_sha256', 'source_paths', 'subject', 'target_line_counts', 'target_paths']
 const IDENTITY_KEYS = ['case_id', 'capsule_sha256', 'contract_sha256', 'controller_sha256', 'experiment_id', 'parent_sha256', 'profile_sha256', 'prompt_sha256', 'slot', 'spec_sha256']
 const PATH_FORBIDDEN_EXACT = new Set(['.env', '.git', '.hg', '.svn', '__pycache__', 'credential', 'credentials', 'key', 'keys', 'oracle', 'secret', 'secrets', 'test', 'tests'])
-const ALTERNATE_EXPERIMENT_ID = 'qwen38-task5-alternate-bounded-read-3case-v1'
-const SPEC_EXPERIMENT_ID = 'qwen38-task5-alternate-bounded-read-spec-input-v1'
+const ALTERNATE_EXPERIMENT_IDS = new Set([
+  'qwen38-task5-alternate-bounded-read-3case-v1',
+  'qwen38-task5-alternate-bounded-read-3case-v3',
+])
+const SPEC_EXPERIMENT_IDS = new Set([
+  'qwen38-task5-alternate-bounded-read-spec-input-v1',
+  'qwen38-task5-alternate-bounded-read-spec-input-v3',
+])
 
 function assertRecord(value, label) {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) throw new TypeError(`${label} must be an object`)
@@ -99,7 +105,7 @@ export function validateBoundedReadContract(value, options = {}) {
   if (value.schema_version !== 2) throw new TypeError('bounded-read contract schema_version must be 2')
   exactKeys(value.identity, IDENTITY_KEYS, 'identity')
   const identity = value.identity
-  if (![ALTERNATE_EXPERIMENT_ID, SPEC_EXPERIMENT_ID].includes(identity.experiment_id)) throw new TypeError('identity experiment ID is not preregistered')
+  if (!ALTERNATE_EXPERIMENT_IDS.has(identity.experiment_id) && !SPEC_EXPERIMENT_IDS.has(identity.experiment_id)) throw new TypeError('identity experiment ID is not preregistered')
   hex(identity.capsule_sha256, 40, 'identity.capsule_sha256')
   hex(identity.parent_sha256, 40, 'identity.parent_sha256')
   hex(identity.prompt_sha256, 64, 'identity.prompt_sha256')
@@ -133,7 +139,7 @@ export function validateBoundedReadContract(value, options = {}) {
     return { path: coordinate.path, start_line: coordinate.start_line, end_line: coordinate.end_line }
   })
   if (identity.contract_sha256 !== '0'.repeat(64) && boundedReadContractSha256(value) !== identity.contract_sha256) throw new TypeError('contract hash mismatch')
-  if (options.requireFinalIdentity && (identity.experiment_id !== ALTERNATE_EXPERIMENT_ID || identity.contract_sha256 === '0'.repeat(64) || identity.case_id === 'pending' || boundedReadCaseId(identity) !== identity.case_id)) throw new TypeError('final alternate case identity mismatch')
+  if (options.requireFinalIdentity && (!ALTERNATE_EXPERIMENT_IDS.has(identity.experiment_id) || identity.contract_sha256 === '0'.repeat(64) || identity.case_id === 'pending' || boundedReadCaseId(identity) !== identity.case_id)) throw new TypeError('final alternate case identity mismatch')
   return { schema_version: 2, identity: { ...identity }, subject: { ...value.subject, provenance: { ...value.subject.provenance } }, accepted_spec: { ...value.accepted_spec, provenance: { ...value.accepted_spec.provenance } }, source_paths: sourcePaths, target_paths: targetPaths, target_line_counts: Object.fromEntries(sourcePaths.map((path) => [path, value.target_line_counts[path]])), source_file_sha256: Object.fromEntries(sourcePaths.map((path) => [path, value.source_file_sha256[path]])), changed_region_coordinates: coordinates }
 }
 

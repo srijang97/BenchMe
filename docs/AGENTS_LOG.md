@@ -41,6 +41,17 @@ model-independent.
 
 ## Session register
 
+### codex agent 9 - 2026-08-23 (Task 5 bounded-read Phase2 v2/v3 continuation)
+
+- **Model / surface**: GPT-5 via Codex desktop.
+- **Scope**: Continue Phase2 after the approved long-path fix, preserving v1 evidence and stopping before alternate DSH when the fresh prerequisite spec gate failed.
+- **Inputs read**: current bounded-read controller/core/tests, prior v1/v2 freeze metadata and Task5/DSH/custom identity records, frozen 30-capsule source, Qwen/DSH runbooks, and Lambda runtime metadata.
+- **Artifacts produced**: ignored v2 retirement/v3 freeze and spec evidence under `miner/out/qwen-pipeline-rd/phase2/`, ignored Council packet `miner/out/qwen-pipeline-rd/phase2/council-decision-request-bounded-read-v2-v3-stop.md`, and focused v3 identity/chunking support in `miner/deepseek_harness.py` and `ops/dsh/benchme-bounded-read-core.mjs` with tests.
+- **Decisions made**: retire the partial v2 pre-provider scaffold after the 2,023-line bounded-coordinate RED; use the authorized fresh v3 identity; mechanically select `1c698d7a6e3159070884bb8ba1a14ef7476e8194`, `52599452379995ce14f369ed7debe6410cc78c67`, and `0ca1cf2649fc2f0d7fa795a65d9c84aef62ef462`; run exactly three jobs=2 prerequisite specs; preserve all three durable responses; fail closed because the multi-file spec leaked symbols; do not regenerate or launch alternate DSH; block Task6.
+- **Conclusions overturned**: none. The result is a prerequisite spec-usability failure, not a bounded-read model-quality conclusion.
+- **Open questions left**: Opus/Sol must rule on whether a further fresh identity is authorized after the v3 spec leak. The current tool surface had no thread-message dispatcher, so the packet was prepared but not sent.
+- **Verification / runtime**: v3 freeze had zero pre-freeze calls; v3 spec run had 3/3 raw/hash/attempt/schema-valid rows, exactly three HTTP-200 provider calls, one attempt and zero retries; focused v3 Python/Node identity tests passed. The Qwen container exited after 320.374753 seconds (approximately `$0.203794`); local/remote model services, network, and tunnel were stopped; VM remains running. No full suite, push, PR, merge, or Task6.
+
 ### codex agent 9 - 2026-08-23 (Task 5 bounded-read Phase 2 prerequisite stop)
 
 - **Model / surface**: GPT-5 via Codex desktop.

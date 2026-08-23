@@ -186,3 +186,62 @@ skipped`; the skips are only permission-dependent real Windows symlink
 creation tests, while the direct mocked reparse-attribute test passes.
 `python -m py_compile miner/experiment.py` and `git diff --check` passed.
 No live evidence or prior outcome was changed or retried.
+
+## 2026-08-23 — Task 5 bounded-read Phase 2 v2/v3 continuation stop
+
+Continuation began clean from `9cca8a1`. The requested v2 IDs were
+`qwen38-task5-alternate-bounded-read-spec-input-v2` and
+`qwen38-task5-alternate-bounded-read-3case-v2`. The v2 pre-live freeze
+mechanically selected the remaining small/large/multi strata but stopped
+before provider startup when the selected multi-file enclosing region was
+2,023 lines, above the fixed 200-line bounded coordinate cap. Only a partial
+v2 prompt scaffold was created; model calls were zero, and it was preserved
+and retired rather than resumed.
+
+Under the authorized pre-provider apparatus rule, the focused repair split
+oversized controller-derived regions into <=200-line coordinates and added
+fresh v3 IDs to the Python/Node bounded-read identity allowlists. Focused RED
+then GREEN identity tests passed. The fresh v3 IDs were
+`qwen38-task5-alternate-bounded-read-spec-input-v3` and
+`qwen38-task5-alternate-bounded-read-3case-v3`.
+
+The v3 freeze was `miner/out/qwen-pipeline-rd/phase2/freeze-v3.json`, SHA-256
+`a4bf0cd5999f525a4636523b0ba1f65ccbfb420881c3808835b5fd2b91d9b1ba`, with
+source SHA-256
+`2cae61af922b0c56aa17aac65d520e06c78f2c9f125b8e59d6389cf23989549e`, nine
+prior identities excluded, and zero model calls before freeze. Fresh cases:
+
+| slot | capsule | parent | files / source bytes |
+|---|---|---|---:|
+| small | `1c698d7a6e3159070884bb8ba1a14ef7476e8194` | `8311d1ac6d23e82e96045c933f4d67ef2b2b5693` | 1 / 26,450 |
+| large | `52599452379995ce14f369ed7debe6410cc78c67` | `c48850877745c3a9b2f5a717f0758d312a212975` | 1 / 105,293 |
+| multi | `0ca1cf2649fc2f0d7fa795a65d9c84aef62ef462` | `419398d1dd9f3c0babdcfde1d52c249266f59ef0` | 3 / 130,707 |
+
+The one v3 prerequisite run was `a8325562-8c82-47a0-a0df-4b06e223cbea`,
+jobs=2, exactly three HTTP-200 provider requests, one attempt each, and zero
+retries. Durable raw evidence and attempt rows were `3/3`; raw hashes matched;
+all rows were terminal completed, structurally valid, nonempty, and
+`unclear=false`. Request IDs in frozen order were
+`181a4767-6c45-4284-8246-d1fd5ab563fd`,
+`5bc6bb15-c88f-4b66-9402-8acbd7c974e4`, and
+`76ea4241-f7ec-4d25-b9f9-bac4be25496d`.
+
+Token/latency metrics were small `481/83/564` tokens and 10,876.2538 ms,
+large `1,247/81/1,328` and 10,776.8501 ms, and multi `38,904/155/39,059`
+and 7,253.7949 ms. The multi-file structured spec leaked the symbols
+`alias`, `default`, `init`, `name`, `param`, and `sig`; its handoff was
+therefore unusable. The callable spec gate was `2/3`, so the prerequisite gate
+failed. All three responses remain immutable; no replacement or alternate DSH
+request was made, and no DSH session/diff/terminal telemetry exists.
+
+The pinned Qwen container was
+`254f81e3877305ac780bce106754a1566f49d502ffedb91c01056f45380c8101`, using
+Qwen revision `1d4bf0f2ff6012fd82039f2fa52739d0dd7c60c0`, BF16/nonthinking,
+vLLM digest `sha256:a938eb2a050f0965018b4e6647e347572bb8566fa41c36144c0db1f080f624b9`,
+and DSH digest `sha256:f4a91f67e02ddac14fe7f9e0fd11d9e655470ebafcf1f404476e4cbe294134e3`.
+Model wall time was 320.374753 seconds, approximately `$0.203794` at
+`$2.29/GPU-hour`; provider call-cost fields were `$0.00`. The model was
+stopped, local Qwen/DSH containers and the v3 internal network were removed,
+the SSH tunnel was stopped, and the Lambda VM remains running. Council packet:
+ignored `miner/out/qwen-pipeline-rd/phase2/council-decision-request-bounded-read-v2-v3-stop.md`.
+Task 6 remains blocked.

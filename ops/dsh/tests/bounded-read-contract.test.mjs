@@ -101,6 +101,27 @@ test('bounded-read contract freezes exact schema, allowlists, and fixed caps', (
   assert.throws(() => validateBoundedReadContract({ ...contract, target_line_counts: { 'src/target.py': 0, 'src/helper.py': 1 } }), /positive/i)
 })
 
+test('fresh v3 alternate identity is accepted after preprovider retirement', () => {
+  const contract = {
+    schema_version: 2,
+    identity: {
+      experiment_id: 'qwen38-task5-alternate-bounded-read-3case-v3', case_id: 'pending',
+      capsule_sha256: 'a'.repeat(40), parent_sha256: 'b'.repeat(40), slot: 'synthetic-slot',
+      prompt_sha256: 'c'.repeat(64), spec_sha256: sha('spec'), contract_sha256: '0'.repeat(64),
+      controller_sha256: 'e'.repeat(64), profile_sha256: 'f'.repeat(64),
+    },
+    subject: { text: 'subject', sha256: sha('subject'), provenance: { source: 'capsule_metadata', capsule_sha256: 'a'.repeat(40), field: 'subject' } },
+    accepted_spec: { text: 'spec', sha256: sha('spec'), provenance: { handoff_id: 'handoff', handoff_path: 'miner/spec-handoffs/handoff.json', handoff_sha256: '1'.repeat(64), provider: 'qwen', task6_importable: false } },
+    source_paths: ['src/target.py'], target_paths: ['src/target.py'],
+    target_line_counts: { 'src/target.py': 1 }, source_file_sha256: { 'src/target.py': sha('x = 1\n') },
+    changed_region_coordinates: [{ path: 'src/target.py', start_line: 1, end_line: 1 }],
+  }
+  contract.identity.contract_sha256 = boundedReadContractSha256(contract)
+  contract.identity.case_id = boundedReadCaseId(contract.identity)
+
+  assert.doesNotThrow(() => validateBoundedReadContract(contract))
+})
+
 test('source_view caps each call and the cumulative returned source budget explicitly', async () => {
   const lines = Array.from({ length: 1000 }, (_, index) => `line ${index + 1}`)
   const { root, contract } = await fixture({ 'src/target.py': `${lines.join('\n')}\n` })

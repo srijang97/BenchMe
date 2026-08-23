@@ -41,6 +41,12 @@ BOUNDED_READ_EXPERIMENTS = (
     "qwen38-task5-alternate-bounded-read-spec-input-v1",
     "qwen38-task5-alternate-bounded-read-3case-v1",
 )
+BOUNDED_READ_V3_EXPERIMENTS = (
+    "qwen38-task5-alternate-bounded-read-spec-input-v3",
+    "qwen38-task5-alternate-bounded-read-3case-v3",
+)
+_BOUNDED_READ_ALL_EXPERIMENTS = {*BOUNDED_READ_EXPERIMENTS, *BOUNDED_READ_V3_EXPERIMENTS}
+_BOUNDED_READ_ALTERNATE_EXPERIMENTS = {BOUNDED_READ_EXPERIMENTS[1], BOUNDED_READ_V3_EXPERIMENTS[1]}
 _BOUNDED_READ_CONTRACT_KEYS = {
     "accepted_spec", "changed_region_coordinates", "identity", "schema_version",
     "source_file_sha256", "source_paths", "subject", "target_line_counts", "target_paths",
@@ -328,7 +334,7 @@ def validate_bounded_read_contract(contract: Mapping[str, Any], *, require_final
     identity = contract["identity"]
     if set(identity) != _BOUNDED_READ_IDENTITY_KEYS:
         raise ValueError("bounded-read identity schema mismatch")
-    if identity["experiment_id"] not in {"pending", *BOUNDED_READ_EXPERIMENTS}:
+    if identity["experiment_id"] not in {"pending", *_BOUNDED_READ_ALL_EXPERIMENTS}:
         raise ValueError("identity experiment ID is not preregistered")
     _git_sha(identity["capsule_sha256"], "identity.capsule_sha256")
     _git_sha(identity["parent_sha256"], "identity.parent_sha256")
@@ -379,7 +385,7 @@ def validate_bounded_read_contract(contract: Mapping[str, Any], *, require_final
     if identity["contract_sha256"] != "0" * 64 and bounded_read_contract_sha256(contract) != identity["contract_sha256"]:
         raise ValueError("contract hash mismatch")
     if require_final_identity:
-        if identity["experiment_id"] != BOUNDED_READ_EXPERIMENTS[1] or identity["contract_sha256"] == "0" * 64 or identity["case_id"] == "pending":
+        if identity["experiment_id"] not in _BOUNDED_READ_ALTERNATE_EXPERIMENTS or identity["contract_sha256"] == "0" * 64 or identity["case_id"] == "pending":
             raise ValueError("final alternate case identity is required")
         expected = ":".join([identity["experiment_id"], identity["slot"], identity["capsule_sha256"], identity["parent_sha256"], identity["prompt_sha256"], identity["spec_sha256"], identity["contract_sha256"], identity["controller_sha256"], identity["profile_sha256"]])
         if identity["case_id"] != expected:
@@ -450,7 +456,7 @@ def render_bounded_read_task(contract: Mapping[str, Any], source_files: Mapping[
 
 
 def build_bounded_read_plan(experiment_id: str, contract: Mapping[str, Any], source_files: Mapping[str, bytes | str]) -> BoundedReadRunPlan:
-    if experiment_id != BOUNDED_READ_EXPERIMENTS[1]:
+    if experiment_id not in _BOUNDED_READ_ALTERNATE_EXPERIMENTS:
         raise ValueError("bounded-read alternate plan requires the exact preregistered alternate experiment ID")
     normalized = validate_bounded_read_contract(contract)
     if normalized["identity"]["experiment_id"] not in {"pending", experiment_id}:
