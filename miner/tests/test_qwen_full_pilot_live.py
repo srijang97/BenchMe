@@ -214,6 +214,25 @@ def test_local_attestation_builder_accepts_stable_collector_filenames(tmp_path):
     assert payload["runtime"]["resolved_executable"] == "/usr/local/bin/vllm"
 
 
+def test_live_qwen_preflight_matches_served_snapshot_root(monkeypatch):
+    calls = {}
+
+    def fake_preflight(base_url, **kwargs):
+        calls["base_url"] = base_url
+        calls.update(kwargs)
+        return {"ok": True}
+
+    monkeypatch.setattr(live.qwen, "preflight_qwen_models", fake_preflight)
+
+    assert live.preflight_live_qwen_models("http://127.0.0.1:18000/v1") == {"ok": True}
+    assert calls == {
+        "base_url": "http://127.0.0.1:18000/v1",
+        "model_repository": live.qwen_runtime_attestation.MODEL_CONTAINER_PATH,
+        "model_revision": live.qwen_runtime_attestation.MODEL_REVISION,
+        "served_model_alias": live.qwen_runtime_attestation.SERVED_MODEL_ALIAS,
+    }
+
+
 def test_nonrunning_named_qwen_container_is_rechecked_and_removed_before_start(monkeypatch):
     calls = []
 

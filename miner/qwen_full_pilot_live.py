@@ -101,6 +101,15 @@ def build_attestation_from_evidence(evidence_root: str | Path) -> dict[str, Any]
     return qwen_runtime_attestation.validate_attestation_payload(payload)
 
 
+def preflight_live_qwen_models(base_url: str) -> dict[str, Any]:
+    return qwen.preflight_qwen_models(
+        base_url,
+        model_repository=qwen_runtime_attestation.MODEL_CONTAINER_PATH,
+        model_revision=qwen_runtime_attestation.MODEL_REVISION,
+        served_model_alias=qwen_runtime_attestation.SERVED_MODEL_ALIAS,
+    )
+
+
 def require_absent_root(path: str | Path) -> Path:
     root = Path(path)
     if root.exists() or root.is_symlink():
@@ -658,12 +667,7 @@ def run_live(
         tunnel = _start_tunnel(ssh_key, lambda_host)
         previous_base_url = os.environ.get("BENCHME_QWEN_BASE_URL")
         os.environ["BENCHME_QWEN_BASE_URL"] = QWEN_BASE_URL
-        preflight = qwen.preflight_qwen_models(
-            QWEN_BASE_URL,
-            model_repository=qwen_runtime_attestation.MODEL_REPOSITORY,
-            model_revision=qwen_runtime_attestation.MODEL_REVISION,
-            served_model_alias=qwen_runtime_attestation.SERVED_MODEL_ALIAS,
-        )
+        preflight = preflight_live_qwen_models(QWEN_BASE_URL)
         _write_json_exclusive(local_root / "qwen-model-preflight.json", preflight)
         generate.run_generation(
             pilot=True,
