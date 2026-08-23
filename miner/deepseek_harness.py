@@ -15,7 +15,7 @@ import os
 import stat
 import sys
 from types import MappingProxyType
-from typing import Any
+from typing import Any, Mapping
 
 from miner.experiment import validate_experiment_id
 from miner.inference import canonical_sha256
@@ -36,6 +36,17 @@ _EXPECTED = (
     ("lower_median", "332eac4beb9f620fe8b13dc1aa59ef59ac5c67ae", "4541142df5e0b007bdac976aaca7b2f6007d67e0"),
     ("longest", "061e62ca0900a6d7c09d280792f6532192c06921", "2fd2e7863294e32bafba87f71787a1fe7dabdbe6"),
 )
+BOUNDED_READ_EXPERIMENTS = (
+    "qwen38-task5-alternate-bounded-read-spec-input-v1",
+    "qwen38-task5-alternate-bounded-read-3case-v1",
+)
+_BOUNDED_READ_CONTRACT_KEYS = {
+    "schema_version", "source_paths", "target_paths", "target_line_counts",
+    "changed_region_excerpts",
+}
+_BOUNDED_READ_FORBIDDEN_COMPONENTS = {
+    ".env", ".git", ".hg", ".svn", "__pycache__", "credentials", "oracle", "test", "tests",
+}
 
 
 @dataclass(frozen=True)
@@ -58,6 +69,20 @@ class DshRunPlan:
     dsh_task_prompt: str
     dsh_task_prompt_sha256: str
     workspace_parent_sha: str
+    allowed_write_paths: tuple[str, ...]
+    wall_timeout_seconds: int
+    max_model_steps: int
+    max_response_tokens: int
+
+
+@dataclass(frozen=True)
+class BoundedReadRunPlan:
+    experiment_id: str
+    case_id: str
+    dsh_task_prompt: str
+    dsh_task_prompt_sha256: str
+    contract: Mapping[str, Any]
+    contract_sha256: str
     allowed_write_paths: tuple[str, ...]
     wall_timeout_seconds: int
     max_model_steps: int
@@ -96,6 +121,13 @@ class DshTelemetry:
     retries: int
     provider_request_ids: tuple[str | None, ...]
     queue_time_ms: tuple[float | None, ...]
+    assistant_chunks: int | None = None
+    tool_result_bytes: int | None = None
+    read_calls: int | None = None
+    read_lines: int | None = None
+    read_chars: int | None = None
+    edit_count: int | None = None
+    finish_count: int | None = None
 
 
 def _pairs(pairs: list[tuple[str, Any]]) -> OrderedDict[str, Any]:
@@ -177,6 +209,154 @@ def render_alternate_task(case: DshCase) -> str:
         "- Inspect the target and relevant surrounding source, make the smallest correct edit, inspect the final target file, then call finish_edit exactly once.\n"
         "- You have at most 16 model steps. Aim to complete and call finish_edit by step 10.\n\n"
         f"COMMIT SUBJECT: {case.subject}\n\nREQUIRED BEHAVIOUR:\n{case.behavior_spec}\n"
+    )
+
+
+def _bounded_read_path(value: object, field: str) -> str:
+    if not isinstance(value, str) or not value or value.startswith("/") or "\\" in value:
+        raise ValueError(f"{field} must be a relative POSIX path")
+    parts = value.split("/")
+    if any(
+        not part or part in {".", ".."} or part.lower() in _BOUNDED_READ_FORBIDDEN_COMPONENTS
+        or part.startswith(".") for part in parts
+    ):
+        raise ValueError(f"{field} contains a forbidden path component")
+    return value
+
+
+def build_bounded_read_contract(
+    *,
+    source_paths: tuple[str, ...] | list[str],
+    target_paths: tuple[str, ...] | list[str],
+    target_line_counts: Mapping[str, int],
+    changed_region_excerpts: tuple[Mapping[str, Any], ...] | list[Mapping[str, Any]],
+) -> dict[str, Any]:
+    source = [_bounded_read_path(path, "source_paths[]") for path in source_paths]
+    targets = [_bounded_read_path(path, "target_paths[]") for path in target_paths]
+    if not source or not targets or len(set(source)) != len(source) or len(set(targets)) != len(targets):
+        raise ValueError("source and target paths must be nonempty and unique")
+    if any(path not in source for path in targets):
+        raise ValueError("target_paths must be a subset of source_paths")
+    if set(target_line_counts) != set(source):
+        raise ValueError("target_line_counts must cover exactly source_paths")
+    counts: dict[str, int] = {}
+    for path in source:
+        value = target_line_counts[path]
+        if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+            raise ValueError(f"target_line_counts[{path}] must be positive")
+        counts[path] = value
+    excerpts: list[dict[str, Any]] = []
+    for index, raw in enumerate(changed_region_excerpts):
+        if set(raw) != {"path", "start_line", "end_line", "text"}:
+            raise ValueError(f"changed_region_excerpts[{index}] schema mismatch")
+        path = _bounded_read_path(raw["path"], f"changed_region_excerpts[{index}].path")
+        start, end = raw["start_line"], raw["end_line"]
+        if (
+            isinstance(start, bool) or not isinstance(start, int) or start < 1
+            or isinstance(end, bool) or not isinstance(end, int) or end < start
+            or end - start + 1 > 200
+        ):
+            raise ValueError(f"changed_region_excerpts[{index}] range is invalid")
+        if path not in source or not isinstance(raw["text"], str) or not raw["text"]:
+            raise ValueError(f"changed_region_excerpts[{index}] is not source-only")
+        excerpts.append({"path": path, "start_line": start, "end_line": end, "text": raw["text"]})
+    return {
+        "schema_version": 1,
+        "source_paths": source,
+        "target_paths": targets,
+        "target_line_counts": counts,
+        "changed_region_excerpts": excerpts,
+    }
+
+
+def render_bounded_read_task(
+    subject: str,
+    behavior_spec: str,
+    contract: Mapping[str, Any],
+) -> str:
+    if not isinstance(subject, str) or not subject.strip() or not isinstance(behavior_spec, str) or not behavior_spec.strip():
+        raise ValueError("subject and behavior_spec must be nonempty")
+    if set(contract) != _BOUNDED_READ_CONTRACT_KEYS:
+        raise ValueError("bounded-read contract schema mismatch")
+    normalized = build_bounded_read_contract(
+        source_paths=tuple(contract["source_paths"]),
+        target_paths=tuple(contract["target_paths"]),
+        target_line_counts=contract["target_line_counts"],
+        changed_region_excerpts=tuple(contract["changed_region_excerpts"]),
+    )
+    lines = [
+        "You are implementing one correct alternate solution in an existing source repository.",
+        "",
+        "INFORMATION BOUNDARY:",
+        "- The full buggy-parent source is mounted, but only this subject, the accepted new-panel specification, and source are available.",
+        "- Never seek a fix, hidden validation, or any material outside the source and this specification.",
+        "- The controller, not the model, enforces the source and edit allowlists.",
+        "",
+        "AVAILABLE TOOLS:",
+        "- source_search(query, optional path): search relevant literal symbols; results are capped and explicitly marked when truncated.",
+        "- source_view(path, start_line, end_line): inspect an explicit range only; each call is capped at 200 lines.",
+        "- source_edit(path, old_text, new_text): make one deterministic exact replacement in an allowlisted target file; it returns only a compact receipt.",
+        "- finish_edit(): submit the edit and end the session exactly once.",
+        "",
+        "WORK RULES:",
+        "- Search relevant symbols, inspect bounded ranges, make the smallest edit, and call finish_edit.",
+        "- Do not write prose, run tests, execute commands, use Git, use the network, hunt for an interpreter, or inspect a full file/unbounded editor view.",
+        "- Do not modify tests, an oracle, configuration, generated files, or any path outside the target allowlist.",
+        "- The session has at most 16 model steps. Finish promptly after the minimal edit.",
+        "",
+        "TARGET FILES AND PRE-EDIT LINE COUNTS:",
+    ]
+    lines.extend(f"- {path} ({normalized['target_line_counts'][path]} lines)" for path in normalized["target_paths"])
+    lines.extend([
+        "",
+        "CONTROLLER-DERIVED ENCLOSING CHANGED-REGION EXCERPTS ALREADY ALLOWED BY THE ALTERNATE DIRECT CONTEXT:",
+    ])
+    if normalized["changed_region_excerpts"]:
+        for excerpt in normalized["changed_region_excerpts"]:
+            lines.extend([
+                f"### {excerpt['path']} lines {excerpt['start_line']}-{excerpt['end_line']}",
+                excerpt["text"],
+            ])
+    else:
+        lines.append("(none)")
+    lines.extend([
+        "",
+        f"COMMIT SUBJECT: {subject.strip()}",
+        "",
+        "ACCEPTED NEW-PANEL SPECIFICATION:",
+        behavior_spec.strip(),
+    ])
+    return "\n".join(lines) + "\n"
+
+
+def build_bounded_read_plan(
+    experiment_id: str,
+    case_slot: str,
+    subject: str,
+    behavior_spec: str,
+    contract: Mapping[str, Any],
+) -> BoundedReadRunPlan:
+    validate_experiment_id(experiment_id)
+    normalized = build_bounded_read_contract(
+        source_paths=tuple(contract["source_paths"]),
+        target_paths=tuple(contract["target_paths"]),
+        target_line_counts=contract["target_line_counts"],
+        changed_region_excerpts=tuple(contract["changed_region_excerpts"]),
+    )
+    prompt = render_bounded_read_task(subject, behavior_spec, normalized)
+    prompt_sha = hashlib.sha256(prompt.encode("utf-8")).hexdigest()
+    contract_sha = canonical_sha256(normalized)
+    return BoundedReadRunPlan(
+        experiment_id=experiment_id,
+        case_id=f"{experiment_id}:{case_slot}:{prompt_sha}",
+        dsh_task_prompt=prompt,
+        dsh_task_prompt_sha256=prompt_sha,
+        contract=normalized,
+        contract_sha256=contract_sha,
+        allowed_write_paths=tuple(normalized["target_paths"]),
+        wall_timeout_seconds=900,
+        max_model_steps=16,
+        max_response_tokens=8192,
     )
 
 
@@ -368,7 +548,10 @@ def parse_dsh_session(raw: str) -> DshTelemetry:
         events.append(event)
     if not events or [event["seq"] for event in events] != list(range(len(events))):
         raise ValueError("session sequence must be contiguous")
-    allowed_types = {"session_start", "model_request", "tool_call", "turn_end", "session_end", "retry"}
+    allowed_types = {
+        "session_start", "model_request", "assistant_chunk", "tool_call", "tool_result",
+        "turn_end", "session_end", "retry",
+    }
     if any(event.get("type") not in allowed_types for event in events):
         raise ValueError("unknown session event schema")
     starts = [event for event in events if event.get("type") == "session_start"]
@@ -389,6 +572,21 @@ def parse_dsh_session(raw: str) -> DshTelemetry:
     output_values = [event.get("output_tokens") for event in turns if isinstance(event.get("output_tokens"), int)]
     prompt_values = [event.get("prompt_tokens") for event in requests if isinstance(event.get("prompt_tokens"), int)]
     total_values = [event.get("total_tokens") for event in turns if isinstance(event.get("total_tokens"), int)]
+    bounded = [
+        event.get("bounded_read")
+        for event in events
+        if isinstance(event.get("bounded_read"), dict)
+    ]
+    bounded_last = bounded[-1] if bounded else {}
+    result_bytes = [
+        event.get("tool_result_bytes")
+        for event in events
+        if isinstance(event.get("tool_result_bytes"), int) and not isinstance(event.get("tool_result_bytes"), bool)
+    ]
+    def bounded_metric(name: str) -> int | None:
+        value = bounded_last.get(name)
+        return value if isinstance(value, int) and not isinstance(value, bool) else None
+
     return DshTelemetry(
         session_id=session_id,
         model_requests=len(requests),
@@ -404,6 +602,13 @@ def parse_dsh_session(raw: str) -> DshTelemetry:
         retries=sum(1 for event in events if event.get("type") == "retry"),
         provider_request_ids=tuple(event.get("provider_request_id") if isinstance(event.get("provider_request_id"), str) else None for event in requests),
         queue_time_ms=tuple(event.get("queue_time_ms") if isinstance(event.get("queue_time_ms"), (int, float)) else None for event in requests),
+        assistant_chunks=(sum(1 for event in events if event.get("type") == "assistant_chunk") or None),
+        tool_result_bytes=(bounded_last.get("tool_result_bytes") if isinstance(bounded_last.get("tool_result_bytes"), int) else (sum(result_bytes) if result_bytes else None)),
+        read_calls=bounded_metric("read_calls"),
+        read_lines=bounded_metric("read_lines"),
+        read_chars=bounded_metric("read_chars"),
+        edit_count=bounded_metric("edit_count"),
+        finish_count=bounded_metric("finish_count"),
     )
 
 

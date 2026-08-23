@@ -17,3 +17,38 @@ Pre-outcome apparatus repairs were recorded with fresh IDs: the pinned DSH image
 After audit, `benchme-qwen38` was stopped, the Task 5 internal network and stale empty DSH network were removed, all DSH containers were absent, the local SSH tunnel was stopped, and the Lambda VM remained running. The bounded VM estimate was approximately 0.874 h × `$2.29/h` = `$2.00`; provider call cost fields were `$0.00`.
 
 Decision request artifact: ignored `miner/out/qwen-pipeline-rd/council-decision-request-task5.md`. The current runtime exposed no Codex thread-message tools, so dispatch to the existing Opus/Sol threads could not be performed here; status is recorded in `council-dispatch-status.json`. No Fable request was made. Task 6 recommendation: BLOCK pending Opus/Sol ruling and a fresh preregistered repair/panel decision.
+
+## 2026-08-23 — Task 5 council continuation, bounded-read Phase 1
+
+Opus and Sol independently approved one next experiment: a bounded-read
+alternate treatment. This Phase 1 implementation preserves the prior Task 5
+outcomes and IDs and does not select capsules, materialize live roots, rerun
+the old spec canary, call SSH/Lambda, or call a model. Fresh Phase 2 IDs are
+preregistered in `docs/miner/2026-08-23-qwen-task5-bounded-read-preregistration.json`:
+`qwen38-task5-alternate-bounded-read-spec-input-v1` and
+`qwen38-task5-alternate-bounded-read-3case-v1`. New specifications remain
+Task-6-ineligible.
+
+The new bounded-read controller keeps the full buggy-parent source mounted but
+exposes only `source_search`, `source_view`, `source_edit`, and `finish_edit`.
+It enforces 40 search matches per result/session, 200 view lines per call, an
+800-line/40,000-character cumulative returned-source budget with explicit
+truncation, strict allowlisted POSIX paths and realpath containment, exact
+single-anchor atomic edits, compact receipts, and bounded-read telemetry.
+`ops/dsh/benchme.cordis.bounded-read.patch.yml` disables shell, editor,
+filesystem, runtime, test, web, subagent, job, command, and retry surfaces.
+
+The pinned no-model `defineTool` preflight then found the runtime's strict
+schema rules for nullable values and object-valued output properties. One
+combined tests-first schema-only repair was applied before any valid outcome,
+under fresh apparatus identity
+`qwen38-task5-alternate-bounded-read-preflight-v2`; no logical panel ID was
+consumed.
+
+Focused tests were tests-first: the initial Node contract import failed as
+expected; the final bounded-read/controller union passed 13/13 and the Python
+bounded-read/planner/harness union passed 49/49 with 2 expected skips. No live
+model or Lambda evidence exists for this phase. Phase 2 gates remain frozen at
+3/3 structural, at least 2/3 blinded source-correct, zero length/blocked/
+forbidden/retry outcomes, p95 <=89.32 seconds, total output <=16,000 tokens,
+and 3/3 read-budget compliance. Task 6 remains blocked.

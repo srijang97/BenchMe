@@ -1,0 +1,97 @@
+# Qwen DSH bounded-read treatment — Phase 1
+
+This document freezes the local implementation for the council-approved
+bounded-read alternate treatment. Phase 1 is implementation and no-model
+preflight only. It does not select capsules, create live evidence roots, run
+SSH/Lambda, rerun the old specification canary, or make a model request.
+
+The exact fresh IDs are:
+
+- `qwen38-task5-alternate-bounded-read-spec-input-v1`
+- `qwen38-task5-alternate-bounded-read-3case-v1`
+
+They are prerequisites for a later fresh panel only. Their specifications can
+never be imported into Task 6. The existing Task 5 raw root and outcomes stay
+immutable and are not resumed, regenerated, or repaired.
+
+The no-model pinned `defineTool` preflight found a schema incompatibility before
+any valid outcome: the runtime requires `oneOf` for nullable values and an
+explicit `additionalProperties` boolean for object-valued output properties.
+That one combined schema-only repair is recorded under fresh apparatus
+identity `qwen38-task5-alternate-bounded-read-preflight-v2`; no logical panel
+ID or model outcome was consumed.
+
+## Model and DSH settings
+
+The later Phase 2 run must retain the existing Qwen/Qwen3.8-27B revision
+`1d4bf0f2ff6012fd82039f2fa52739d0dd7c60c0`, BF16, nonthinking mode, the
+nonthinking single-attempt v3 recipe, DSH `0.1.1-rc.2`, 16 model steps, 8,192
+response tokens, jobs 4, the existing timeout, and zero retries. The profile
+keeps the existing private `llm-pi-ai` route and does not create a public
+endpoint.
+
+Use `ops/dsh/benchme.cordis.bounded-read.patch.yml`. The prior baseline profile
+remains unchanged for historical Task 5 identity. The bounded profile disables
+model-facing bash/shell, `str_replace_editor`, full-file and unbounded editor
+views, generic filesystem/search, Python/test/runtime tools, web, subagents,
+jobs, commands, and retry surfaces. It inserts the existing step limiter plus
+the bounded-read controller plugin.
+
+## Model-facing contract
+
+The full buggy-parent source remains mounted. The information boundary is the
+subject, accepted new-panel specification, and source through the controller;
+the fix, tests, oracle, reference diff, execution feedback, Git, network, and
+interpreter hunting are unavailable.
+
+The controller contract is the JSON shape implemented by
+`ops/dsh/benchme-bounded-read-core.mjs`:
+
+```json
+{
+  "schema_version": 1,
+  "source_paths": ["pkg/target.py", "pkg/helper.py"],
+  "target_paths": ["pkg/target.py"],
+  "target_line_counts": {"pkg/target.py": 12, "pkg/helper.py": 4},
+  "changed_region_excerpts": [
+    {"path": "pkg/target.py", "start_line": 3, "end_line": 4, "text": "..."}
+  ]
+}
+```
+
+Only four tools are registered:
+
+- `source_search({query, path?})`: literal search, at most 40 matches per
+  result and 40 matches in the session;
+- `source_view({path, start_line, end_line})`: explicit range, at most 200
+  lines per call;
+- `source_edit({path, old_text, new_text})`: one exact anchor occurrence in an
+  allowlisted target, atomically replaced, compact receipt only;
+- `finish_edit({})`: one terminal conclusion after a nonempty edit.
+
+Returned source is capped cumulatively at 800 lines and 40,000 characters per
+session. Every per-call, search, end-of-file, or cumulative truncation is
+explicit. Relative POSIX paths are required; traversal, absolute/drive paths,
+forbidden components, symlinks, and realpath escapes are rejected. The
+controller records tool-result bytes, assistant/chunk count when present in
+the persisted session, read calls/lines/chars, edit count, and finish count.
+
+The prompt seeds the exact target paths and pre-edit line counts, followed by
+controller-derived enclosing changed-region excerpts already allowed by the
+alternate direct context. It instructs: search relevant symbols, inspect
+bounded ranges, make the smallest edit, and call `finish_edit`. No prose,
+tests, execution, Git, network, interpreter hunting, or unbounded file view is
+allowed.
+
+## Phase 2 gates (frozen now)
+
+For the later three-case panel, require 3/3 finish/nonempty/syntax/allowlist/
+apply, at least 2/3 blinded source-correct, zero length/blocked/forbidden/
+retry outcomes, p95 at most 89.32 seconds, total panel output at most 16,000
+tokens, and read-budget compliance in all three sessions. Failure stops DSH
+alternate development; it does not authorize tuning or selective retry.
+
+Before any later panel call, materialize the controller contract, mechanically
+select fresh capsules by the preregistered strata, prove the new IDs/roots and
+logical keys are absent, and preserve the existing Task 5 evidence. Run no
+model in Phase 1.

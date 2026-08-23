@@ -63,6 +63,7 @@ timeout --signal=KILL 900s docker run --rm \
   -v "$DSH_PROFILE:/evidence/profile:ro" \
   -e HOME=/evidence/home -e DSH_HOME=/evidence/dsh-home \
   -e BENCHME_LOCAL_VLLM_NOAUTH=benchme-local-vllm-noauth \
+  -e BENCHME_BOUNDED_READ_CONTRACT=/evidence/bounded-read.json \
   -e BENCHME_DSH_FAMILY="$BENCHME_DSH_FAMILY" \
   --entrypoint node "$DSH_IMAGE" --expose-internals "$DSH_JS_ENTRYPOINT" \
   --profile headless --patch /evidence/profile -- "$(<"$prompt_file")"
