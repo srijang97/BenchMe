@@ -1,10 +1,15 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { readFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, writeFile, readFile as readFileBytes } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
+const dshRoot = root
 
 test('standard full-pilot profile has the named envelope and tool surface', async () => {
   const profile = await readFile(join(root, 'benchme.cordis.full-pilot.patch.yml'), 'utf8')
@@ -25,4 +30,128 @@ test('standard launchers are separate and use jobs 1, 2, or 4', async () => {
   assert.match(batchScript, /aggregate\.json/)
   const plugin = await readFile(join(root, 'benchme-budget-plugin.mjs'), 'utf8')
   assert.match(plugin, /finish_semantic_edit/)
+})
+
+const fakeDocker = String.raw`#!/usr/bin/env bash
+set -eu
+case "$1" in
+  network) printf 'true\n'; exit 0 ;;
+  inspect) printf 'net\n'; exit 0 ;;
+  run)
+    workspace=''; evidence=''
+    for arg in "$@"; do
+      case "$arg" in
+        *:/workspace:rw) workspace="\${arg%:/workspace:rw}" ;;
+        *:/evidence:rw) evidence="\${arg%:/evidence:rw}" ;;
+      esac
+    done
+    mkdir -p "$evidence/dsh-home/sessions"
+    case "\${FAKE_MODE:-alternate}" in
+      alternate)
+        printf 'mutant\n' > "$workspace/src/a.py"
+        printf '%s\n' '{"type":"tool_call","tool":"finish_edit","arguments":{}}' > "$evidence/dsh-home/sessions/session.jsonl" ;;
+      semantic-valid)
+        printf 'mutant\n' > "$workspace/src/a.py"
+        printf '%s\n' '{"type":"tool_call","tool":"finish_semantic_edit","arguments":{"why_wrong":"w","distinguishing_input":"i","confidence":"high"}}' > "$evidence/dsh-home/sessions/session.jsonl" ;;
+      semantic-gold)
+        printf '%s\n' '{"type":"tool_call","tool":"finish_semantic_edit","arguments":{"why_wrong":"w","distinguishing_input":"i","confidence":"high"}}' > "$evidence/dsh-home/sessions/session.jsonl" ;;
+      semantic-buggy)
+        printf 'buggy\n' > "$workspace/src/a.py"
+        printf '%s\n' '{"type":"tool_call","tool":"finish_semantic_edit","arguments":{"why_wrong":"w","distinguishing_input":"i","confidence":"high"}}' > "$evidence/dsh-home/sessions/session.jsonl" ;;
+      semantic-missing)
+        printf 'mutant\n' > "$workspace/src/a.py"
+        printf '%s\n' '{"type":"tool_call","tool":"Bash","arguments":{}}' > "$evidence/dsh-home/sessions/session.jsonl" ;;
+      semantic-duplicate)
+        printf 'mutant\n' > "$workspace/src/a.py"
+        printf '%s\n%s\n' '{"type":"tool_call","tool":"finish_semantic_edit","arguments":{"why_wrong":"w","distinguishing_input":"i","confidence":"high"}}' '{"type":"tool_call","tool":"finish_semantic_edit","arguments":{"why_wrong":"w2","distinguishing_input":"i2","confidence":"low"}}' > "$evidence/dsh-home/sessions/session.jsonl" ;;
+      semantic-invalid)
+        printf 'mutant\n' > "$workspace/src/a.py"
+        printf '%s\n' '{"type":"tool_call","tool":"finish_semantic_edit","arguments":{"why_wrong":"w","distinguishing_input":"i","confidence":"invalid"}}' > "$evidence/dsh-home/sessions/session.jsonl" ;;
+      semantic-hidden)
+        printf 'mutant\n' > "$workspace/src/a.py"
+        printf 'secret\n' > "$workspace/.env"
+        printf '%s\n' '{"type":"tool_call","tool":"finish_semantic_edit","arguments":{"why_wrong":"w","distinguishing_input":"i","confidence":"high"}}' > "$evidence/dsh-home/sessions/session.jsonl" ;;
+      *) exit 3 ;;
+    esac
+    exit 0 ;;
+esac
+exit 2
+`.replaceAll('\\${', '${')
+
+async function writeExecutableFixture(rootDir) {
+  const bin = join(rootDir, 'bin'); await mkdir(bin)
+  await writeFile(join(bin, 'docker'), fakeDocker)
+  await writeFile(join(bin, 'timeout'), '#!/usr/bin/env bash\nset -eu\nshift 2\nexec "$@"\n')
+  await writeFile(join(bin, 'chown'), '#!/usr/bin/env bash\nexit 0\n')
+  return bin
+}
+
+async function writeCaseFixture(rootDir, { initial = 'gold\n', family = 'alternate', mode = 'alternate' } = {}) {
+  const workspace = join(rootDir, 'workspace'); await mkdir(join(workspace, 'src'), { recursive: true }); await writeFile(join(workspace, 'src/a.py'), initial)
+  const prompt = join(rootDir, 'prompt.txt'); await writeFile(prompt, 'prompt\n')
+  const allow = join(rootDir, 'allowlist.txt'); await writeFile(allow, 'src/a.py\n')
+  const patch = join(rootDir, 'reference.patch'); await writeFile(patch, 'reference patch\n')
+  return { workspace, prompt, allow, patch, mode, family }
+}
+
+function treeHash(files) {
+  return createHash('sha256').update(files.sort().map(([path, bytes]) => `${path}\0${bytes}`).join('')).digest('hex')
+}
+
+test('batch executable fixture invokes the real case launcher through Git Bash path translation', async () => {
+  const bash = 'C:/Program Files/Git/bin/bash.exe'
+  const fixtureRoot = await mkdtemp(join(tmpdir(), 'dsh-full-'))
+  const linux = (p) => `/c/${p.replaceAll('\\', '/').replace(/^C:\//i, '')}`
+  const bin = await writeExecutableFixture(fixtureRoot)
+  const fixture = await writeCaseFixture(fixtureRoot, { initial: 'old\n' })
+  const allowHash = createHash('sha256').update(await readFileBytes(fixture.allow)).digest('hex')
+  const manifest = join(fixtureRoot, 'manifest.jsonl'); await writeFile(manifest, JSON.stringify({case_id:'case-1',workspace:linux(fixture.workspace),prompt_file:linux(fixture.prompt),allowlist_file:linux(fixture.allow),allowlist_sha256:allowHash,network_name:'net',image:'image@sha256:f4a91f67e02ddac14fe7f9e0fd11d9e655470ebafcf1f404476e4cbe294134e3'})+'\n')
+  const out = join(fixtureRoot, 'out')
+  const result = spawnSync(bash, [join(dshRoot, 'run_batch_standard.sh'), '1', linux(manifest), linux(out)], { encoding:'utf8', env:{...process.env, PATH:`${linux(bin)}:${process.env.PATH}`, BENCHME_APPROVED_ROOTS:linux(fixtureRoot), RUN_CASE_COMMAND:linux(join(dshRoot, 'run_case_standard.sh')), DSH_IMAGE:'image@sha256:f4a91f67e02ddac14fe7f9e0fd11d9e655470ebafcf1f404476e4cbe294134e3'}})
+  assert.equal(result.status, 0, result.stderr)
+  const aggregate = JSON.parse(await readFile(join(out, 'aggregate.json'), 'utf8')); assert.equal(aggregate.cases[0].case_id, 'case-1')
+})
+
+test('semantic case finalization requires one claim and rejects canonical trees', async () => {
+  const bash = 'C:/Program Files/Git/bin/bash.exe'
+  const linux = (p) => `/c/${p.replaceAll('\\', '/').replace(/^C:\//i, '')}`
+  const script = join(dshRoot, 'run_case_standard.sh')
+  const image = 'image@sha256:f4a91f67e02ddac14fe7f9e0fd11d9e655470ebafcf1f404476e4cbe294134e3'
+  const scenarios = [
+    ['semantic-valid', 'gold\n', 0],
+    ['semantic-gold', 'gold\n', 2],
+    ['semantic-buggy', 'gold\n', 2],
+    ['semantic-missing', 'gold\n', 2],
+    ['semantic-duplicate', 'gold\n', 2],
+    ['semantic-invalid', 'gold\n', 2],
+    ['semantic-hidden', 'gold\n', 2],
+    ['semantic-valid', 'buggy\n', 2],
+  ]
+  for (const [mode, initial, expected] of scenarios) {
+    const fixtureRoot = await mkdtemp(join(tmpdir(), 'dsh-semantic-'))
+    const bin = await writeExecutableFixture(fixtureRoot)
+    const fixture = await writeCaseFixture(fixtureRoot, { initial, family: 'semantic', mode })
+    const gold = [['src/a.py', 'gold\n']]
+    const buggy = [['src/a.py', 'buggy\n']]
+    const patchHash = createHash('sha256').update(await readFileBytes(fixture.patch)).digest('hex')
+    const env = {
+      ...process.env,
+      PATH: `${linux(bin)}:${process.env.PATH}`,
+      DSH_FAMILY: 'semantic',
+      DSH_IMAGE: image,
+      DSH_ALLOWLIST_SHA256: createHash('sha256').update(await readFileBytes(fixture.allow)).digest('hex'),
+      DSH_BUGGY_TREE_SHA256: treeHash(buggy),
+      DSH_GOLD_TREE_SHA256: treeHash(gold),
+      DSH_REFERENCE_PATCH_FILE: linux(fixture.patch),
+      DSH_REFERENCE_PATCH_SHA256: patchHash,
+      FAKE_MODE: mode,
+    }
+    const evidence = join(fixtureRoot, 'evidence')
+    const result = spawnSync(bash, [linux(script), linux(fixture.workspace), linux(fixture.prompt), linux(evidence), image, 'net', linux(fixture.allow)], { encoding:'utf8', env })
+    assert.equal(result.status, expected, `${mode}: ${result.stderr}`)
+    assert.ok(await readFile(join(evidence, 'terminal.json'), 'utf8'))
+    const terminal = JSON.parse(await readFile(join(evidence, 'terminal.json'), 'utf8'))
+    if (expected === 0) assert.equal(terminal.claim.confidence, 'high')
+    else assert.equal(terminal.status, 'apparatus')
+  }
 })

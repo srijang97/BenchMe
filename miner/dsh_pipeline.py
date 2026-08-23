@@ -476,6 +476,30 @@ def validate_semantic_claim(claim: Mapping[str, object]) -> dict[str, str]:
     return result
 
 
+def parse_semantic_finish_claim(raw: str | Path) -> dict[str, str]:
+    """Extract exactly one validated finish_semantic_edit call from raw JSONL."""
+    text = Path(raw).read_text(encoding="utf-8") if isinstance(raw, Path) else raw
+    claims = []
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        try:
+            event = json.loads(line)
+        except json.JSONDecodeError as exc:
+            raise SemanticValidationError("malformed_session: invalid JSONL") from exc
+        if not isinstance(event, Mapping):
+            raise SemanticValidationError("malformed_session: event must be an object")
+        if event.get("type") != "tool_call" or event.get("tool") != "finish_semantic_edit":
+            continue
+        arguments = event.get("arguments", event.get("args"))
+        claims.append(validate_semantic_claim(arguments))
+    if not claims:
+        raise SemanticValidationError("missing_claim: finish_semantic_edit was not persisted")
+    if len(claims) != 1:
+        raise SemanticValidationError("duplicate_claim: finish_semantic_edit must occur exactly once")
+    return claims[0]
+
+
 def _edited_virtual_files(edited: Mapping[str, str] | Path, expected: set[str]) -> dict[str, str]:
     if isinstance(edited, Path):
         if not edited.is_dir():
@@ -684,11 +708,11 @@ def finalize_semantic(
     original_sources: Mapping[str, str],
     edited_virtual: Mapping[str, str] | Path,
     *,
-    claim: Mapping[str, object],
+    claim: Mapping[str, object] | str | Path,
     reference_sources: Mapping[str, str] | None = None,
 ) -> SemanticFinalization:
     """Splice virtual edits and reject every unsafe or uninformative result."""
-    normalized_claim = validate_semantic_claim(claim)
+    normalized_claim = parse_semantic_finish_claim(claim) if isinstance(claim, (str, Path)) else validate_semantic_claim(claim)
     if not isinstance(original_sources, Mapping) or set(original_sources) != set(request.region_maps):
         raise SemanticValidationError("forbidden_path: original source set mismatch")
     if any(not isinstance(path, str) or not isinstance(text, str) for path, text in original_sources.items()):
@@ -739,4 +763,5 @@ __all__ = [
     "render_full_source_semantic_prompt",
     "stage_full_source_semantic_workspace",
     "validate_semantic_claim",
+    "parse_semantic_finish_claim",
 ]
