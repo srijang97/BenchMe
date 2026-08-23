@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import uuid
@@ -303,6 +304,17 @@ def _raw_digest(value: str | bytes) -> bytes:
     raise TypeError("raw output must be text or UTF-8 bytes")
 
 
+def _filesystem_path(path: Path) -> str | Path:
+    """Use the Windows extended path form for long evidence filenames."""
+
+    if os.name != "nt":
+        return path
+    candidate = os.path.abspath(os.fspath(path))
+    if candidate.startswith("\\\\?\\") or len(candidate) < 248:
+        return candidate
+    return "\\\\?\\" + candidate
+
+
 def _validate_attempt(row: Mapping[str, object]) -> dict[str, object]:
     if not isinstance(row, Mapping):
         raise ValueError("attempt must be a mapping")
@@ -386,14 +398,15 @@ def store_raw(
     if target.is_symlink():
         raise ValueError("raw storage target must not be a symlink")
     try:
-        with open(target, "xb") as handle:
+        with open(_filesystem_path(target), "xb") as handle:
             handle.write(data)
             handle.flush()
     except FileExistsError:
         if target.is_symlink():
             raise ValueError("raw storage target must not be a symlink")
         try:
-            existing = target.read_bytes()
+            with open(_filesystem_path(target), "rb") as handle:
+                existing = handle.read()
         except (OSError, IsADirectoryError) as exc:
             raise RawCollisionError(f"raw output hash collision at {target}") from exc
         if existing != data:

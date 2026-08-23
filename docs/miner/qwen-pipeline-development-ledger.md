@@ -94,3 +94,70 @@ The no-model pinned-image plugin preflight registered exactly
 dump showed shell/filesystem/search and `code-runtime` disabled. No model
 request or live artifact was created. Phase 2 gates remain frozen and Task 6
 remains blocked.
+
+## 2026-08-23 — Task 5 bounded-read Phase 2 prerequisite stop
+
+Phase 2 live execution began from `4824b123aaa8cd6d0c83c7592733f7f47488098f`
+after the Council APPROVE. The mechanically frozen fresh order was:
+
+| slot | capsule | parent | files | source bytes |
+|---|---|---|---:|---:|
+| small single-file | `0061aabcfd6a521d9801282af88e5b2f146b2780` | `cb8d3002ab6febd3f2d579acf46006cbb4f6fcfe` | 1 | 16,363 |
+| large single-file | `2f4723f64b8e034fcc9c35eb756c8b4c724e3408` | `2e38ec444b4db0a3da5498fe6c39c4e58d7af142` | 1 | 108,701 |
+| multi-file | `0d33ece12cd7c03af997c2ecde6dd7718d1bd044` | `477e67c06c468d3f88f003ad2af76c5c93ab1b1a` | 3 | 142,710 |
+
+The frozen source SHA-256 was
+`2cae61af922b0c56aa17aac65d520e06c78f2c9f125b8e59d6389cf23989549e`; the
+pre-live freeze SHA-256 was
+`644aea636cd779c0a04f58138dd361ec49981108ed61ac7cc6028fbb337af3df`.
+Exact fresh IDs were `qwen38-task5-alternate-bounded-read-spec-input-v1` and
+`qwen38-task5-alternate-bounded-read-3case-v1`; the alternate ID was not
+consumed and its root was never created. No prior Task 5/DSH/custom-agentic
+identity was reused.
+
+Private Lambda readiness passed for
+`Qwen/Qwen3.8-27B@1d4bf0f2ff6012fd82039f2fa52739d0dd7c60c0`, BF16,
+nonthinking, vLLM `0.27.1`, image digest
+`sha256:a938eb2a050f0965018b4e6647e347572bb8566fa41c36144c0db1f080f624b9`,
+and DSH image
+`benchme-dsh:qwen-dsh-task3-fix1-20260823@sha256:f4a91f67e02ddac14fe7f9e0fd11d9e655470ebafcf1f404476e4cbe294134e3`.
+The Lambda model container was
+`75e946126fa651a0e055e98e1c216028f588e962b3a17cedbe0c79a531f642cc`.
+
+The one fresh spec-input stage did not reach its 3/3 durable gate. Empty
+apparatus runs `9f42ff9f-963f-4ea6-9cc1-ed389a908d4b` and
+`3eb12bf6-3105-45f4-bb4a-38fbf009bec0` stopped before provider requests. Run
+`51cb2249-fd09-43bc-a314-3f2348b83e12` used jobs=2 and the remote vLLM log
+independently records exactly two HTTP-200 chat-completion POSTs. One
+structured row for the small capsule was durable at the spec-row path under
+that run, with `terminal_status=completed`, `structural_status=valid`,
+`unclear=false`, `leaked=false`, 2,728 prompt tokens, 71 completion tokens,
+2,799 total tokens, and 10,839.8425 ms elapsed. Its raw target was not
+created and its run `calls.jsonl` remained empty when persistence failed; the
+second jobs=2 response was not durably persisted. The older root-level row is
+an immutable `apparatus_stop/connection_reset` record with no raw bytes. No
+spec was selectively regenerated, and no DSH alternate call was made.
+
+The apparatus defect was a Windows path-length failure: the raw target was
+262 characters, so `mkdir` succeeded but ordinary `open()` failed. The
+tests-first regression was RED, then the smallest Windows extended-path fix
+was applied to `miner/experiment.py`, with focused regression coverage in
+`miner/tests/test_experiment.py`. Final focused verification was `3 passed,
+42 deselected` for the raw-store tests, `6 passed, 39 deselected` for the
+experiment subset, and `py_compile` passed. Because valid provider responses
+had already been consumed, the fix was not applied retroactively and no
+response was retried.
+
+The prerequisite gate is **FAIL**: complete durable/schema/provenance-valid
+handoffs are `0/3`; substantive and all alternate gates are not adjudicated.
+This is an apparatus/structural failure, not a model-quality conclusion.
+The exact read-only Council packet is preserved at ignored
+`miner/out/qwen-pipeline-rd/phase2/council-decision-request-bounded-read-phase2.md`.
+The current tool surface had no Opus/Sol thread-message dispatcher, so it was
+prepared but not sent. Task 5 bounded-read alternate development stops here;
+Task 6 remains blocked pending a fresh Council authorization and identity.
+
+Lambda ran for 1,302.692519 seconds, approximately `$0.828657` at
+`$2.29/GPU-hour`; provider call-cost fields were `$0.00`. The model was
+stopped by the pinned stop script, the local forwarder and internal network
+were removed, the SSH tunnel was stopped, and the Lambda VM remains running.

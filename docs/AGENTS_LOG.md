@@ -41,6 +41,17 @@ model-independent.
 
 ## Session register
 
+### codex agent 9 - 2026-08-23 (Task 5 bounded-read Phase 2 prerequisite stop)
+
+- **Model / surface**: GPT-5 via Codex desktop.
+- **Scope**: Execute the freshly authorized bounded-read Phase 2 in the existing `codex/qwen-dsh-prototype` worktree, stopping at the first failed prerequisite gate without rerunning old outcomes or starting the DSH panel.
+- **Inputs read**: Task 5 brief/plan/design, bounded-read preregistration and Phase 1 runbook, current Qwen/DSH/generation/evidence controllers, prior DSH/custom-agentic evidence, frozen 30-capsule source, and Lambda/Qwen runbooks.
+- **Artifacts produced**: ignored Phase 2 freeze/spec evidence under `miner/out/qwen-pipeline-rd/phase2/`, ignored Council packet `miner/out/qwen-pipeline-rd/phase2/council-decision-request-bounded-read-phase2.md`, and the focused Windows long-path evidence-store fix in `miner/experiment.py` with regression coverage in `miner/tests/test_experiment.py`.
+- **Decisions made**: freeze exactly `0061aabcfd6a521d9801282af88e5b2f146b2780`, `2f4723f64b8e034fcc9c35eb756c8b4c724e3408`, and `0d33ece12cd7c03af997c2ecde6dd7718d1bd044` in small/large/multi order; run the exact fresh spec-input ID once with jobs=2; classify the prerequisite as failed because 0/3 complete durable handoffs were available; preserve the valid-but-raw-missing small row and the two HTTP-200 consumed responses; do not retry, regenerate, or launch the alternate panel; block Task 6.
+- **Conclusions overturned**: none. The fresh Phase 2 gate did not support a model-quality conclusion because the persistence apparatus failed before a complete handoff.
+- **Open questions left**: Opus/Sol must rule on whether a new versioned repair may restart from the frozen capsules. The current tool surface had no thread-message dispatcher, so the packet was prepared but not sent.
+- **Verification**: remote vLLM readiness and private DSH transport passed; remote log recorded exactly two HTTP-200 chat-completion POSTs; focused raw-store tests were `3 passed, 42 deselected`, focused experiment subset `6 passed, 39 deselected`, and `py_compile` passed. Lambda model wall time was 1,302.692519 seconds, approximately `$0.828657` at `$2.29/GPU-hour`; provider call-cost fields were `$0.00`. Qwen/DSH containers, the internal network, and SSH tunnel were stopped; the Lambda VM remains running. No full suite, Task 6, push, PR, or merge.
+
 ### codex agent 9 - 2026-08-23 (Task 5 Qwen specification/DSH/semantic gate)
 
 - **Model / surface**: GPT-5 via Codex desktop.

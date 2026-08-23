@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import os
 from pathlib import Path
 import sys
 import uuid
@@ -320,6 +321,19 @@ def test_store_raw_deduplicates_identical_bytes_and_verifies_collisions(tmp_path
     target.write_bytes(b"different bytes")
     with pytest.raises(ValueError, match="collision"):
         run.store_raw(text)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows path-length regression")
+def test_store_raw_supports_phase2_evidence_paths_over_260_characters(tmp_path):
+    raw_root = tmp_path / ("e" * 150)
+    target = raw_root / (hashlib.sha256(b"long-path").hexdigest() + ".txt")
+    assert len(str(target)) > 260
+
+    relative_path = experiment.store_raw(raw_root, "long-path")
+
+    with open(experiment._filesystem_path(target), "rb") as handle:
+        assert handle.read() == b"long-path"
+    assert relative_path.endswith(target.name)
 
 
 def test_two_runs_under_one_experiment_have_separate_calls_and_raw_directories(tmp_path):
