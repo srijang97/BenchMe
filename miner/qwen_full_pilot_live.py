@@ -260,6 +260,18 @@ def _require_remote_ok(result: subprocess.CompletedProcess[str], label: str) -> 
         raise RuntimeError(f"{label} failed rc={result.returncode}: {detail}")
 
 
+def _preserve_stale_active_manifest(key: str, host: str, remote_root: str | PurePosixPath) -> None:
+    source = "/opt/benchme/qwen-evidence/active-snapshot-manifest.json"
+    destination_dir = PurePosixPath(str(remote_root)) / "qwen-evidence"
+    destination = destination_dir / "active-snapshot-manifest-preexisting.json"
+    command = (
+        f"sudo -n install -d -m 0750 {shlex.quote(str(destination_dir))}; "
+        f"if sudo -n test -e {shlex.quote(source)}; then sudo -n mv {shlex.quote(source)} {shlex.quote(str(destination))}; fi"
+    )
+    result = _run_ssh(key, host, command, timeout=30)
+    _require_remote_ok(result, "stale active snapshot manifest preservation")
+
+
 def _remote_root_choice(key: str, host: str) -> PurePosixPath:
     exact = str(REMOTE_LIVE_ROOT)
     candidates = " ".join(str(index) for index in range(2, 100))
@@ -276,7 +288,13 @@ def _remote_root_choice(key: str, host: str) -> PurePosixPath:
     return PurePosixPath(selected)
 
 
-def _remote_network_and_qwen(key: str, host: str, operations: list[dict[str, Any]]) -> bool:
+def _remote_network_and_qwen(
+    key: str,
+    host: str,
+    operations: list[dict[str, Any]],
+    *,
+    remote_root: str | PurePosixPath = REMOTE_LIVE_ROOT,
+) -> bool:
     result = _run_ssh(key, host, f"sudo -n docker network inspect {shlex.quote(DSH_NETWORK)} --format '{{{{.Internal}}}}'")
     created = False
     network_preexisting = result.returncode == 0
@@ -295,6 +313,8 @@ def _remote_network_and_qwen(key: str, host: str, operations: list[dict[str, Any
     if qwen_running:
         operations.append({"action": "qwen_reused_running", "returncode": 0})
     else:
+        _preserve_stale_active_manifest(key, host, remote_root)
+        operations.append({"action": "preserve_stale_active_manifest", "returncode": 0})
         if inspect.returncode == 0:
             stop = _run_ssh(key, host, f"sudo -n docker stop --time 30 {shlex.quote(DSH_CONTAINER)}")
             remove = _run_ssh(key, host, f"sudo -n docker rm {shlex.quote(DSH_CONTAINER)}")
@@ -543,7 +563,7 @@ def run_live(
         _write_json_exclusive(local_root / "plan.json", {**plan.to_mapping(), "plan_sha256": plan.plan_sha256, "local_root": str(local_root), "remote_root": str(remote_root), "started_at": _utc_now()})
         preserved = qwen_full_pilot.replay_preserved_attestation()
         _write_json_exclusive(local_root / "preserved-attestation-replay.json", preserved)
-        network_created = _remote_network_and_qwen(ssh_key, lambda_host, operations)
+        network_created = _remote_network_and_qwen(ssh_key, lambda_host, operations, remote_root=remote_root)
         remote_attestation = qwen_runtime_attestation.run_remote_attestation(ssh_key=ssh_key, host=_ssh_target(lambda_host))
         _write_json_exclusive(local_root / "remote-runtime-attestation.json", remote_attestation)
         tunnel = _start_tunnel(ssh_key, lambda_host)

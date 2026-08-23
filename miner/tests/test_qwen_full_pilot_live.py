@@ -117,3 +117,20 @@ def test_qwen_membership_probe_uses_json_and_does_not_reconnect_attached_contain
     assert live._remote_network_and_qwen("key", "ubuntu@host", operations) is False
     assert not any("network connect" in command for command in calls)
     assert any("{{json .NetworkSettings.Networks}}" in command for command in calls)
+
+
+def test_stale_active_manifest_is_moved_into_the_scoped_attempt_root(monkeypatch):
+    calls = []
+
+    def fake_ssh(key, host, command, **kwargs):
+        calls.append(command)
+        return subprocess.CompletedProcess([], 0, "", "")
+
+    monkeypatch.setattr(live, "_run_ssh", fake_ssh)
+    live._preserve_stale_active_manifest("key", "ubuntu@host", "/opt/benchme/runs/qwen38-full30-standard-dsh-v1-r3")
+
+    assert calls
+    assert "active-snapshot-manifest.json" in calls[0]
+    assert "mv" in calls[0]
+    assert "/opt/benchme/runs/qwen38-full30-standard-dsh-v1-r3" in calls[0]
+    assert " rm " not in calls[0]
