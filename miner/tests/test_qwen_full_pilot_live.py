@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import subprocess
 from types import SimpleNamespace
 
 import pytest
@@ -74,3 +75,15 @@ def test_unusable_fresh_callable_rows_create_two_terminal_rows_without_cases():
     assert all(row["terminal_status"] == "spec_unusable" for row in rows)
     assert {row["family"] for row in rows} == {"alternate"}
     assert {row["sample_index"] for row in rows} == {1, 2}
+
+
+def test_remote_root_selector_uses_a_non_arithmetic_scoped_probe(monkeypatch):
+    calls = []
+
+    def fake_ssh(key, host, command, **kwargs):
+        calls.append(command)
+        return subprocess.CompletedProcess([], 0, "/opt/benchme/runs/qwen38-full30-standard-dsh-v1\n", "")
+
+    monkeypatch.setattr(live, "_run_ssh", fake_ssh)
+    assert str(live._remote_root_choice("key", "ubuntu@host")) == "/opt/benchme/runs/qwen38-full30-standard-dsh-v1"
+    assert calls and "$( (" not in calls[0] and "$((" not in calls[0]

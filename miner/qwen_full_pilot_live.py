@@ -247,11 +247,13 @@ def _require_remote_ok(result: subprocess.CompletedProcess[str], label: str) -> 
 
 def _remote_root_choice(key: str, host: str) -> PurePosixPath:
     exact = str(REMOTE_LIVE_ROOT)
+    candidates = " ".join(str(index) for index in range(2, 100))
     script = (
         f"if [ ! -e {shlex.quote(exact)} ]; then printf '%s\\n' {shlex.quote(exact)}; "
-        f"else n=2; while [ -e {shlex.quote(exact)}-$n ]; do n=$((n+1)); done; printf '%s\\n' {shlex.quote(exact)}-$n; fi"
+        f"else for n in {candidates}; do candidate={shlex.quote(exact)}-$n; "
+        f"if [ ! -e \"$candidate\" ]; then printf '%s\\n' \"$candidate\"; exit 0; fi; done; exit 12; fi"
     )
-    result = _run_ssh(key, host, script)
+    result = _run_ssh(key, host, script, timeout=30)
     _require_remote_ok(result, "remote root absence/version check")
     selected = result.stdout.strip()
     if not selected.startswith(str(REMOTE_RUNS_ROOT) + "/"):
