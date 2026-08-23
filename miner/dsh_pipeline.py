@@ -477,7 +477,7 @@ def validate_semantic_claim(claim: Mapping[str, object]) -> dict[str, str]:
 
 
 def parse_semantic_finish_claim(raw: str | Path) -> dict[str, str]:
-    """Extract exactly one validated finish_semantic_edit call from raw JSONL."""
+    """Extract exactly one validated canonical tool/call finish event from JSONL."""
     text = Path(raw).read_text(encoding="utf-8") if isinstance(raw, Path) else raw
     claims = []
     for line in text.splitlines():
@@ -489,10 +489,18 @@ def parse_semantic_finish_claim(raw: str | Path) -> dict[str, str]:
             raise SemanticValidationError("malformed_session: invalid JSONL") from exc
         if not isinstance(event, Mapping):
             raise SemanticValidationError("malformed_session: event must be an object")
-        if event.get("type") != "tool_call" or event.get("tool") != "finish_semantic_edit":
+        if event.get("type") != "tool/call":
             continue
-        arguments = event.get("arguments", event.get("args"))
-        claims.append(validate_semantic_claim(arguments))
+        data = event.get("data")
+        if not isinstance(data, Mapping) or data.get("name") != "finish_semantic_edit":
+            continue
+        arguments = data.get("arguments")
+        if not isinstance(arguments, str):
+            raise SemanticValidationError("malformed_claim: arguments must be a JSON string")
+        try:
+            claims.append(validate_semantic_claim(json.loads(arguments)))
+        except json.JSONDecodeError as exc:
+            raise SemanticValidationError("malformed_claim: arguments are not valid JSON") from exc
     if not claims:
         raise SemanticValidationError("missing_claim: finish_semantic_edit was not persisted")
     if len(claims) != 1:

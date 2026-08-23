@@ -49,28 +49,28 @@ case "$1" in
     case "\${FAKE_MODE:-alternate}" in
       alternate)
         printf 'mutant\n' > "$workspace/src/a.py"
-        printf '%s\n' '{"type":"tool_call","tool":"finish_edit","arguments":{}}' > "$evidence/dsh-home/sessions/session.jsonl" ;;
+        printf '%s\n' '{"type":"tool/call","data":{"name":"finish_edit","arguments":"{}"}}' > "$evidence/dsh-home/sessions/session.jsonl" ;;
       semantic-valid)
         printf 'mutant\n' > "$workspace/src/a.py"
-        printf '%s\n' '{"type":"tool_call","tool":"finish_semantic_edit","arguments":{"why_wrong":"w","distinguishing_input":"i","confidence":"high"}}' > "$evidence/dsh-home/sessions/session.jsonl" ;;
+        printf '%s\n' '{"type":"tool/call","data":{"name":"finish_semantic_edit","arguments":"{\"why_wrong\":\"w\",\"distinguishing_input\":\"i\",\"confidence\":\"high\"}"}}' > "$evidence/dsh-home/sessions/session.jsonl" ;;
       semantic-gold)
-        printf '%s\n' '{"type":"tool_call","tool":"finish_semantic_edit","arguments":{"why_wrong":"w","distinguishing_input":"i","confidence":"high"}}' > "$evidence/dsh-home/sessions/session.jsonl" ;;
+        printf '%s\n' '{"type":"tool/call","data":{"name":"finish_semantic_edit","arguments":"{\"why_wrong\":\"w\",\"distinguishing_input\":\"i\",\"confidence\":\"high\"}"}}' > "$evidence/dsh-home/sessions/session.jsonl" ;;
       semantic-buggy)
         printf 'buggy\n' > "$workspace/src/a.py"
-        printf '%s\n' '{"type":"tool_call","tool":"finish_semantic_edit","arguments":{"why_wrong":"w","distinguishing_input":"i","confidence":"high"}}' > "$evidence/dsh-home/sessions/session.jsonl" ;;
+        printf '%s\n' '{"type":"tool/call","data":{"name":"finish_semantic_edit","arguments":"{\"why_wrong\":\"w\",\"distinguishing_input\":\"i\",\"confidence\":\"high\"}"}}' > "$evidence/dsh-home/sessions/session.jsonl" ;;
       semantic-missing)
         printf 'mutant\n' > "$workspace/src/a.py"
-        printf '%s\n' '{"type":"tool_call","tool":"Bash","arguments":{}}' > "$evidence/dsh-home/sessions/session.jsonl" ;;
+        printf '%s\n' '{"type":"tool/call","data":{"name":"Bash","arguments":"{}"}}' > "$evidence/dsh-home/sessions/session.jsonl" ;;
       semantic-duplicate)
         printf 'mutant\n' > "$workspace/src/a.py"
-        printf '%s\n%s\n' '{"type":"tool_call","tool":"finish_semantic_edit","arguments":{"why_wrong":"w","distinguishing_input":"i","confidence":"high"}}' '{"type":"tool_call","tool":"finish_semantic_edit","arguments":{"why_wrong":"w2","distinguishing_input":"i2","confidence":"low"}}' > "$evidence/dsh-home/sessions/session.jsonl" ;;
+        printf '%s\n%s\n' '{"type":"tool/call","data":{"name":"finish_semantic_edit","arguments":"{\"why_wrong\":\"w\",\"distinguishing_input\":\"i\",\"confidence\":\"high\"}"}}' '{"type":"tool/call","data":{"name":"finish_semantic_edit","arguments":"{\"why_wrong\":\"w2\",\"distinguishing_input\":\"i2\",\"confidence\":\"low\"}"}}' > "$evidence/dsh-home/sessions/session.jsonl" ;;
       semantic-invalid)
         printf 'mutant\n' > "$workspace/src/a.py"
-        printf '%s\n' '{"type":"tool_call","tool":"finish_semantic_edit","arguments":{"why_wrong":"w","distinguishing_input":"i","confidence":"invalid"}}' > "$evidence/dsh-home/sessions/session.jsonl" ;;
+        printf '%s\n' '{"type":"tool/call","data":{"name":"finish_semantic_edit","arguments":"{\"why_wrong\":\"w\",\"distinguishing_input\":\"i\",\"confidence\":\"invalid\"}"}}' > "$evidence/dsh-home/sessions/session.jsonl" ;;
       semantic-hidden)
         printf 'mutant\n' > "$workspace/src/a.py"
         printf 'secret\n' > "$workspace/.env"
-        printf '%s\n' '{"type":"tool_call","tool":"finish_semantic_edit","arguments":{"why_wrong":"w","distinguishing_input":"i","confidence":"high"}}' > "$evidence/dsh-home/sessions/session.jsonl" ;;
+        printf '%s\n' '{"type":"tool/call","data":{"name":"finish_semantic_edit","arguments":"{\"why_wrong\":\"w\",\"distinguishing_input\":\"i\",\"confidence\":\"high\"}"}}' > "$evidence/dsh-home/sessions/session.jsonl" ;;
       *) exit 3 ;;
     esac
     exit 0 ;;
@@ -151,6 +151,7 @@ test('semantic case finalization requires one claim and rejects canonical trees'
     assert.equal(result.status, expected, `${mode}: ${result.stderr}`)
     assert.ok(await readFile(join(evidence, 'terminal.json'), 'utf8'))
     const terminal = JSON.parse(await readFile(join(evidence, 'terminal.json'), 'utf8'))
+    assert.equal(terminal.exit_code, expected)
     if (expected === 0) assert.equal(terminal.claim.confidence, 'high')
     else assert.equal(terminal.status, 'apparatus')
   }

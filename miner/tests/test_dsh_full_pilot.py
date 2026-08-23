@@ -1,5 +1,6 @@
 import hashlib
 import difflib
+import json
 from pathlib import Path
 
 import pytest
@@ -103,23 +104,26 @@ def test_semantic_finalization_rejects_no_change_reference_equivalent_and_forbid
 
 
 def test_semantic_finish_claim_requires_exactly_one_valid_finish_event():
-    raw = '{"type":"tool_call","tool":"finish_semantic_edit","arguments":{"why_wrong":"w","distinguishing_input":"i","confidence":"high"}}\n'
-    assert parse_semantic_finish_claim(raw) == {"why_wrong": "w", "distinguishing_input": "i", "confidence": "high"}
+    claim = {"why_wrong": "w", "distinguishing_input": "i", "confidence": "high"}
+    raw = json.dumps({"type": "tool/call", "data": {"name": "finish_semantic_edit", "arguments": json.dumps(claim)}}) + "\n"
+    rendered = json.dumps({"type": "assistant/message", "data": {"content": [{"type": "tool-call", "name": "finish_semantic_edit", "arguments": claim}]}}) + "\n"
+    legacy = json.dumps({"type": "tool_call", "tool": "finish_semantic_edit", "arguments": {"why_wrong": "legacy", "distinguishing_input": "legacy", "confidence": "low"}}) + "\n"
+    assert parse_semantic_finish_claim(raw + rendered + legacy) == claim
     with pytest.raises(SemanticValidationError, match="duplicate"):
         parse_semantic_finish_claim(raw + raw)
     with pytest.raises(SemanticValidationError, match="missing"):
-        parse_semantic_finish_claim('{"type":"tool_call","tool":"Bash","arguments":{}}\n')
+        parse_semantic_finish_claim(rendered)
 
 
 def test_semantic_finalization_accepts_one_persisted_claim_and_rejects_invalid_session_claims():
     request = SemanticRequest("a" * 40, "b" * 40, "s", "angle", "diff --git a/src/a.py b/src/a.py\n--- a/src/a.py\n+++ b/src/a.py\n@@ -1 +1 @@\n-old\n+gold\n", {"src/a.py": (Region(1, 1, "line", "line"),)}, {"src/a.py": "old\n"}, {"src/a.py": _sha("old\n")})
-    raw = '{"type":"tool_call","tool":"finish_semantic_edit","arguments":{"why_wrong":"w","distinguishing_input":"i","confidence":"high"}}\n'
+    raw = json.dumps({"type": "tool/call", "data": {"name": "finish_semantic_edit", "arguments": json.dumps({"why_wrong": "w", "distinguishing_input": "i", "confidence": "high"})}}) + "\n"
     result = finalize_semantic(request, {"src/a.py": "old\n"}, {"src/a.py": "mutant\n"}, claim=raw)
     assert result.claim == {"why_wrong": "w", "distinguishing_input": "i", "confidence": "high"}
     for invalid in (
-        '{"type":"tool_call","tool":"Bash","arguments":{}}\n',
+        json.dumps({"type": "tool/call", "data": {"name": "Bash", "arguments": "{}"}}) + "\n",
         raw + raw,
-        '{"type":"tool_call","tool":"finish_semantic_edit","arguments":{"why_wrong":"w","distinguishing_input":"i","confidence":"invalid"}}\n',
+        json.dumps({"type": "tool/call", "data": {"name": "finish_semantic_edit", "arguments": json.dumps({"why_wrong": "w", "distinguishing_input": "i", "confidence": "invalid"})}}) + "\n",
     ):
         with pytest.raises(SemanticValidationError):
             finalize_semantic(request, {"src/a.py": "old\n"}, {"src/a.py": "mutant\n"}, claim=invalid)

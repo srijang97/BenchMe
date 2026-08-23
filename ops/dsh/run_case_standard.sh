@@ -82,8 +82,12 @@ try:
             if not line.strip(): continue
             event=json.loads(line)
             if not isinstance(event, dict): raise ValueError('malformed session event')
-            if event.get('type') != 'tool_call' or event.get('tool') != 'finish_semantic_edit': continue
-            args=event.get('arguments', event.get('args'))
+            if event.get('type') != 'tool/call': continue
+            data=event.get('data')
+            if not isinstance(data, dict) or data.get('name') != 'finish_semantic_edit': continue
+            args_json=data.get('arguments')
+            if not isinstance(args_json, str): raise ValueError('invalid semantic claim arguments')
+            args=json.loads(args_json)
             if not isinstance(args, dict) or set(args) != {'why_wrong','distinguishing_input','confidence'}: raise ValueError('invalid semantic claim')
             for field in ('why_wrong','distinguishing_input'):
                 if not isinstance(args[field], str) or not args[field].strip() or args[field].strip().lower() in {'n/a','na','unknown','none','same'}: raise ValueError('invalid semantic claim')
@@ -96,12 +100,13 @@ try:
 except (OSError, ValueError, json.JSONDecodeError) as exc:
     validation_error=str(exc)
 complete=status==0 and bool(nonempty) and (family!='semantic' or bool(patch)) and validation_error is None
-record={'schema_version':1,'status':'complete' if complete else 'apparatus','terminal':complete,'exit_code':status,'family':family,'before_tree_sha256':before_hash,'after_tree_sha256':after_hash,'authoritative_patch_sha256':hashlib.sha256(patch).hexdigest(),'raw_session_files':files,'nonempty_raw_session_files':nonempty}
+effective_status=status if complete or status != 0 else 2
+record={'schema_version':1,'status':'complete' if complete else 'apparatus','terminal':complete,'exit_code':effective_status,'family':family,'before_tree_sha256':before_hash,'after_tree_sha256':after_hash,'authoritative_patch_sha256':hashlib.sha256(patch).hexdigest(),'raw_session_files':files,'nonempty_raw_session_files':nonempty}
 if family=='semantic':
     record['reference_patch_sha256']=sys.argv[6]
     if len(claims)==1: record['claim']=claims[0]
 if validation_error: record['validation_error']=validation_error
 (root/'terminal.json').write_text(json.dumps(record)+'\n')
-raise SystemExit(0 if complete else status or 2)
+raise SystemExit(effective_status)
 PY
 exit $status
