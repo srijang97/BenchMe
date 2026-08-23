@@ -327,6 +327,7 @@ def _collect_remote_runtime_evidence(key: str, host: str, remote_root: str | Pur
     command = (
         "set -eu; "
         f"sudo -n install -d -m 0750 {shlex.quote(str(destination))}; "
+        f"sudo -n chown ubuntu:ubuntu {shlex.quote(str(destination))}; "
         f"sudo -n docker container inspect --format '{{{{json .}}}}' {shlex.quote(DSH_CONTAINER)} > {shlex.quote(str(destination / 'container-inspect.json'))}; "
         f"sudo -n docker image inspect --format '{{{{json .}}}}' {shlex.quote(DSH_IMAGE)} > {shlex.quote(str(destination / 'image-inspect.json'))}; "
         f"curl --fail --silent --show-error --max-time 30 http://127.0.0.1:8000/version > {shlex.quote(str(destination / 'version.json'))}; "

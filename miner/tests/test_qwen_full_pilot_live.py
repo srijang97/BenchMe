@@ -184,3 +184,17 @@ def test_nonrunning_named_qwen_container_is_rechecked_and_removed_before_start(m
 
     assert any("docker stop" in command for command in calls)
     assert any("docker rm" in command for command in calls)
+
+
+def test_remote_runtime_evidence_directory_is_owned_before_shell_redirection(monkeypatch):
+    calls = []
+
+    def fake_ssh(key, host, command, **kwargs):
+        calls.append(command)
+        return subprocess.CompletedProcess([], 0, "", "")
+
+    monkeypatch.setattr(live, "_run_ssh", fake_ssh)
+    live._collect_remote_runtime_evidence("key", "ubuntu@host", "/opt/benchme/runs/qwen38-full30-standard-dsh-v1-r4")
+
+    command = calls[0]
+    assert command.index("chown ubuntu:ubuntu") < command.index("docker container inspect")
