@@ -11,6 +11,7 @@ from miner import deepseek_harness, generate, inference, qwen
 from miner.qwen_spec_context import (
     ALTERNATE_EXPERIMENT_ID,
     CONTEXT_LIMITS,
+    SPEC_INPUT_EXPERIMENT_ID,
     TOKENIZER_ARTIFACT_SHA256,
     TOKENIZER_IDENTITY,
     ContextOverflow,
@@ -24,6 +25,11 @@ from miner.qwen_spec_context import (
     spec_leaks_v2_from_sources,
     verify_source_diff_replay,
 )
+
+
+def test_active_v5_experiment_pair_replaces_historical_v4_pair():
+    assert SPEC_INPUT_EXPERIMENT_ID == "qwen38-task5-alternate-bounded-read-spec-input-v5"
+    assert ALTERNATE_EXPERIMENT_ID == "qwen38-task5-alternate-bounded-read-3case-v5"
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -216,7 +222,7 @@ def test_v4_dispatch_requires_verified_persisted_context_before_provider_constru
             family="spec",
             resume=False,
             recipe=str(Path(generate.ROOT) / "recipes/qwen3.8-27b-bf16-nonthinking-single-attempt-v3.json"),
-            experiment_id="qwen38-task5-alternate-bounded-read-spec-input-v4",
+            experiment_id=SPEC_INPUT_EXPERIMENT_ID,
             alternate_specs=None,
             capsules_path=None,
             jobs=2,

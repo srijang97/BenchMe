@@ -23,7 +23,7 @@ function v4Contract() {
     terminal: true, attempt_count: 1, retry_count: 0,
   }
   const identity = {
-    experiment_id: 'qwen38-task5-alternate-bounded-read-3case-v4', case_id: 'pending',
+    experiment_id: 'qwen38-task5-alternate-bounded-read-3case-v5', case_id: 'pending',
     capsule_sha256: 'a'.repeat(40), parent_sha256: 'b'.repeat(40), child_sha256: 'a'.repeat(40),
     slot: 'small_single', spec_prompt_sha256: '7'.repeat(64), dsh_task_prompt_sha256: '0'.repeat(64),
     spec_sha256: sha(SPEC), source_diff_sha256: '3'.repeat(64), context_sha256: '2'.repeat(64),

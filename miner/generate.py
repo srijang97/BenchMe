@@ -64,7 +64,9 @@ PILOT_CAPSULES_PATH = ROOT.parent / "docs" / "miner" / "2026-08-15-pilot-capsule
 PATCHES_DIR = ROOT / "out" / "patches"
 SPECS_DIR = ROOT / "out" / "specs"
 MANIFEST_PATH = PATCHES_DIR / "manifest.jsonl"
-V4_SPEC_INPUT_EXPERIMENT_ID = "qwen38-task5-alternate-bounded-read-spec-input-v4"
+V4_SPEC_INPUT_EXPERIMENT_ID = "qwen38-task5-alternate-bounded-read-spec-input-v5"
+V4_ALTERNATE_EXPERIMENT_ID = "qwen38-task5-alternate-bounded-read-3case-v5"
+V4_EXACT_QWEN_BASE_URL = "http://127.0.0.1:18000/v1"
 
 
 def prompt_sha256(prompt_text):
@@ -891,9 +893,32 @@ def _start_qwen_run(recipe_path, experiment_id, capsules_path=None, frozen_sourc
     if recipe.identity["provider"] != "qwen":
         raise ValueError("Qwen live runs require a recipe whose provider is qwen")
     endpoint_env = recipe.server["base_url_env"]
-    base_url = os.environ.get(endpoint_env)
-    if not base_url:
+    raw_base_url = os.environ.get(endpoint_env)
+    if not raw_base_url:
         raise ValueError(f"Qwen live runs require ${endpoint_env}")
+    if experiment_id in {
+        qwen_spec_context.SPEC_INPUT_EXPERIMENT_ID,
+        qwen_spec_context.ALTERNATE_EXPERIMENT_ID,
+    }:
+        base_url = qwen.normalize_qwen_api_base(raw_base_url)
+        if base_url != V4_EXACT_QWEN_BASE_URL:
+            raise ValueError(
+                "active v5 Qwen runs require the exact local API base "
+                f"{V4_EXACT_QWEN_BASE_URL}"
+            )
+        models_preflight = qwen.preflight_qwen_models(
+            base_url,
+            model_repository=recipe.identity["model_repository"],
+            model_revision=recipe.identity["model_revision"],
+            served_model_alias=recipe.identity["served_model_alias"],
+        )
+        if models_preflight["base_url"] != base_url:
+            raise ValueError("Qwen /v1/models preflight base URL mismatch")
+        if models_preflight["endpoint"] != qwen.qwen_chat_completions_endpoint(base_url):
+            raise ValueError("Qwen /v1/models preflight endpoint mismatch")
+    else:
+        base_url = raw_base_url
+        models_preflight = None
     client = qwen.QwenClient(recipe, base_url=base_url)
     metadata = {
         "git": _git_run_metadata(),
@@ -902,6 +927,7 @@ def _start_qwen_run(recipe_path, experiment_id, capsules_path=None, frozen_sourc
         "server": {
             "api": recipe.server["api"],
             "base_url": base_url,
+            "base_url_raw": raw_base_url,
             "endpoint": getattr(client, "endpoint", None),
             "engine": dict(recipe.engine),
         },
@@ -920,6 +946,8 @@ def _start_qwen_run(recipe_path, experiment_id, capsules_path=None, frozen_sourc
             "provenance": frozen_source.provenance,
         }
     metadata["requested_jobs"] = jobs
+    if models_preflight is not None:
+        metadata["server"]["models_preflight"] = models_preflight
     store = experiment.start_run(experiment_id, metadata)
     source_metadata = _source_file_metadata(capsules_path)
     return _QwenRun(

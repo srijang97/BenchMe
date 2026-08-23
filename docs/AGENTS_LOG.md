@@ -41,6 +41,17 @@ model-independent.
 
 ## Session register
 
+### codex agent 9 - 2026-08-23 (Task 5 v5 endpoint apparatus stop)
+
+- **Model / surface**: GPT-5 via Codex desktop.
+- **Scope**: Repair the v4 Qwen base URL boundary, rebind the same no-valid-outcome capsules to v5, and perform the single authorized v5 pre-provider continuation.
+- **Inputs read**: v4 apparatus-stop evidence/preregistration, frozen v4 context/freeze records, Qwen client/generation/context/DSH controllers, tokenizer sidecar, Lambda runbooks, pinned HF snapshot/image, focused Python/Node tests, and the frozen three-case source metadata.
+- **Artifacts produced**: v5 active-ID/preregistration updates, central Qwen `/v1` URL/model-preflight helper and focused tests, v5 sidecar/freeze evidence under `miner/out/qwen-pipeline-rd/qwen38-task5-v5-tokenizer-sidecar-preflight-v1/` and `...-v2/`, and the v5 live `/v1/models` stop packet.
+- **Decisions made**: preserve v4 as a three-attempt HTTP-404 apparatus failure with zero model output/tokens; reuse the same frozen capsules only because no valid v4 outcome existed; require exact `http://127.0.0.1:18000/v1`, derive `/v1/chat/completions` through the central helper, and require model-card revision attestation before provider construction; stop permanently when actual vLLM `/v1/models` omitted the revision field.
+- **Conclusions overturned**: none. The v5 gate has no model-output or quality denominator; the stop is a pre-provider endpoint identity apparatus failure.
+- **Open questions left**: Council must decide whether the serving apparatus can expose an exact revision in `/v1/models` or provide an approved attested companion identity. No v6 endpoint loop, DSH alternate, semantic treatment, or Task 6 is authorized by this continuation.
+- **Verification / runtime**: RED then GREEN focused URL/model-preflight `9 passed`, context/freeze/dispatch `32 passed`, active-v5 ordering `2 passed`, Node review `3 passed` plus batch subset `22 passed`, pycompile and Node syntax passed. Pinned Qwen image `sha256:a938eb2a050f0965018b4e6647e347572bb8566fa41c36144c0db1f080f624b9` started once; `/v1/models` response SHA `3fe000c7d27efd1a1f9582ab31190989589cae977eed31a2e15a2c9f2f0afbc0`; provider/chat/spec/DSH calls `0`; container, tunnel, and exited container were stopped/removed; VM remains running. No full suite, push, PR, merge, or Task 6.
+
 ### codex agent 9 - 2026-08-23 (Task 5 v4 offline tokenizer sidecar and spec apparatus stop)
 
 - **Model / surface**: GPT-5 via Codex desktop.

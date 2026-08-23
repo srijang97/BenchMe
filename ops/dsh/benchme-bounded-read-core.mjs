@@ -18,12 +18,12 @@ const PATH_FORBIDDEN_EXACT = new Set(['.env', '.git', '.hg', '.svn', '__pycache_
 const ALTERNATE_EXPERIMENT_IDS = new Set([
   'qwen38-task5-alternate-bounded-read-3case-v1',
   'qwen38-task5-alternate-bounded-read-3case-v3',
-  'qwen38-task5-alternate-bounded-read-3case-v4',
+  'qwen38-task5-alternate-bounded-read-3case-v5',
 ])
 const SPEC_EXPERIMENT_IDS = new Set([
   'qwen38-task5-alternate-bounded-read-spec-input-v1',
   'qwen38-task5-alternate-bounded-read-spec-input-v3',
-  'qwen38-task5-alternate-bounded-read-spec-input-v4',
+  'qwen38-task5-alternate-bounded-read-spec-input-v5',
 ])
 
 function assertRecord(value, label) {
@@ -141,7 +141,7 @@ export function validateBoundedReadContract(value, options = {}) {
     hex(identity.child_sha256, 40, 'identity.child_sha256')
     if (identity.child_sha256 !== identity.capsule_sha256) throw new TypeError('v4 child/capsule identity mismatch')
     for (const key of ['context_sha256', 'freeze_sha256', 'provenance_sha256', 'source_diff_sha256']) hex(identity[key], 64, `identity.${key}`)
-    if (!identity.experiment_id.endsWith('-v4')) throw new TypeError('v4 schema requires the exact active v4 experiment')
+    if (!identity.experiment_id.endsWith('-v5')) throw new TypeError('v4 schema requires the exact active v5 experiment')
   }
   if (isV4) {
     hex(identity.spec_prompt_sha256, 64, 'identity.spec_prompt_sha256')

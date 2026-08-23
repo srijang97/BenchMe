@@ -201,8 +201,8 @@ def test_v4_freeze_record_binds_prompt_context_lint_tokenizer_and_caps():
             tokenizer_identity=TOKENIZER_IDENTITY,
         )
     record = build_v4_freeze_record(rows, contexts, controller_sha256="a" * 64, profile_sha256="b" * 64)
-    assert record["spec_input_experiment_id"].endswith("-v4")
-    assert record["alternate_experiment_id"].endswith("-v4")
+    assert record["spec_input_experiment_id"].endswith("-v5")
+    assert record["alternate_experiment_id"].endswith("-v5")
     assert record["tokenizer_sha256"] == TOKENIZER_SHA256
     assert record["caps"] == CONTEXT_LIMITS
     assert len(record["freeze_sha256"]) == 64
@@ -210,8 +210,8 @@ def test_v4_freeze_record_binds_prompt_context_lint_tokenizer_and_caps():
 
 def test_v4_experiment_ids_are_exact_and_ordered():
     assert BOUNDED_READ_V4_EXPERIMENTS == (
-        "qwen38-task5-alternate-bounded-read-spec-input-v4",
-        "qwen38-task5-alternate-bounded-read-3case-v4",
+        "qwen38-task5-alternate-bounded-read-spec-input-v5",
+        "qwen38-task5-alternate-bounded-read-3case-v5",
     )
 
 
@@ -224,7 +224,7 @@ def test_generation_selects_v2_only_for_v4_without_relabeling_v3():
      return 1
 """
     v4 = generate._spec_leak_fields(
-        "qwen38-task5-alternate-bounded-read-spec-input-v4",
+        "qwen38-task5-alternate-bounded-read-spec-input-v5",
         "The aliases are normal prose.",
         reference,
         False,

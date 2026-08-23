@@ -26,8 +26,8 @@ except ImportError:  # pragma: no cover - supports ``python miner/generate.py``
 
 CONTEXT_VERSION = "bounded-spec-context-v4"
 LINT_V2_VERSION = prompts.SPEC_LEAK_LINT_V2_VERSION
-SPEC_INPUT_EXPERIMENT_ID = "qwen38-task5-alternate-bounded-read-spec-input-v4"
-ALTERNATE_EXPERIMENT_ID = "qwen38-task5-alternate-bounded-read-3case-v4"
+SPEC_INPUT_EXPERIMENT_ID = "qwen38-task5-alternate-bounded-read-spec-input-v5"
+ALTERNATE_EXPERIMENT_ID = "qwen38-task5-alternate-bounded-read-3case-v5"
 PINNED_RECIPE_PATH = Path(__file__).resolve().parent / "recipes/qwen3.8-27b-bf16-nonthinking-single-attempt-v3.json"
 PINNED_RECIPE_CANONICAL_SHA256 = "75d7faf34d814551a5005ed89ee742e82d9650f453901b26af5049ab4786d94c"
 PINNED_RECIPE_RAW_SHA256 = "5362a3ec31a6e0a1aec1dc5b85a5f52927b1f2403bf17ba64b52538401a1b57e"
@@ -55,6 +55,8 @@ PRIOR_VALID_EXPERIMENTS = frozenset(
         "qwen38-task5-alternate-bounded-read-3case-v2",
         "qwen38-task5-alternate-bounded-read-spec-input-v3",
         "qwen38-task5-alternate-bounded-read-3case-v3",
+        "qwen38-task5-alternate-bounded-read-spec-input-v4",
+        "qwen38-task5-alternate-bounded-read-3case-v4",
     }
 )
 TOKENIZER_IDENTITY = MappingProxyType(
@@ -559,6 +561,7 @@ def freeze_fresh_capsules(
 
 _V4_APPARATUS_FILES = {
     "prompt_builder": "miner/prompts.py",
+    "qwen_client": "miner/qwen.py",
     "bounded_spec_context": "miner/qwen_spec_context.py",
     "generation_controller": "miner/generate.py",
     "bounded_read_controller": "miner/deepseek_harness.py",

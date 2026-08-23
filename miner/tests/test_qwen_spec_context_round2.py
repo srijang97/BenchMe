@@ -251,7 +251,7 @@ def _minimal_freeze() -> dict:
     record = {
         "schema_version": 2,
         "context_version": CONTEXT_VERSION,
-        "spec_input_experiment_id": "qwen38-task5-alternate-bounded-read-spec-input-v4",
+        "spec_input_experiment_id": "qwen38-task5-alternate-bounded-read-spec-input-v5",
         "alternate_experiment_id": ALTERNATE_EXPERIMENT_ID,
         "controller_sha256": apparatus["generation_controller"],
         "profile_sha256": apparatus["profile"],
@@ -330,7 +330,7 @@ def test_freeze_loader_requires_both_active_v4_experiment_ids(field, tmp_path):
     _rehash_freeze(record)
     path = tmp_path / f"missing-{field}.json"
     path.write_text(json.dumps(record), encoding="utf-8")
-    requested = ALTERNATE_EXPERIMENT_ID if field == "spec_input_experiment_id" else "qwen38-task5-alternate-bounded-read-spec-input-v4"
+    requested = ALTERNATE_EXPERIMENT_ID if field == "spec_input_experiment_id" else "qwen38-task5-alternate-bounded-read-spec-input-v5"
     with pytest.raises(ValueError, match="experiment|active|freeze"):
         load_verified_v4_freeze(path, experiment_id=requested)
 

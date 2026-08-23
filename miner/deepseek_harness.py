@@ -47,8 +47,8 @@ BOUNDED_READ_V3_EXPERIMENTS = (
     "qwen38-task5-alternate-bounded-read-3case-v3",
 )
 BOUNDED_READ_V4_EXPERIMENTS = (
-    "qwen38-task5-alternate-bounded-read-spec-input-v4",
-    "qwen38-task5-alternate-bounded-read-3case-v4",
+    "qwen38-task5-alternate-bounded-read-spec-input-v5",
+    "qwen38-task5-alternate-bounded-read-3case-v5",
 )
 _BOUNDED_READ_ALL_EXPERIMENTS = {
     *BOUNDED_READ_EXPERIMENTS,

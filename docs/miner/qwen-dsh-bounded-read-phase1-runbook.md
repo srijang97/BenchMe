@@ -1,21 +1,20 @@
-# Qwen DSH bounded-read treatment — Phase 1/v4
+# Qwen DSH bounded-read treatment — Phase 1/v5
 
-This document freezes the local implementation for the council-approved
-bounded-read alternate treatment. Phase 1 is implementation and no-model
-preflight only. It does not select capsules, create live evidence roots, run
-SSH/Lambda, rerun the old specification canary, or make a model request.
+This document freezes the local implementation and v5 endpoint boundary for
+the council-approved bounded-read alternate treatment. The v4 HTTP-404 record
+is historical and immutable; v5 is the single authorized continuation.
 
-The active fresh IDs for this v4 continuation are:
+The active fresh IDs for this v5 continuation are:
 
-- `qwen38-task5-alternate-bounded-read-spec-input-v4`
-- `qwen38-task5-alternate-bounded-read-3case-v4`
+- `qwen38-task5-alternate-bounded-read-spec-input-v5`
+- `qwen38-task5-alternate-bounded-read-3case-v5`
 
 They are prerequisites for a later fresh panel only. Their specifications can
 never be imported into Task 6. The existing Task 5 raw root and outcomes stay
 immutable and are not resumed, regenerated, or repaired.
 
-The v1, v2, and v3 bounded-read identities and records are historical only.
-They are excluded from v4 selection and are not accepted as v4 handoffs.
+The v1, v2, v3, and v4 bounded-read identities and records are historical only.
+They are excluded from v5 selection and are not accepted as v5 handoffs.
 
 The no-model pinned `defineTool` preflight found a schema incompatibility before
 any valid outcome: the runtime requires `oneOf` for nullable values and an
@@ -230,3 +229,29 @@ unexcluded multi-file source. The resulting three cases, prompt/context/lint/
 controller/profile/tokenizer hashes, and caps must be persisted before any
 future provider startup. No v4 capsule, root, or model call exists in this
 Phase 1 revision.
+
+## Phase 2 continuation — v5 endpoint apparatus stop
+
+The v4 ID was consumed only by three HTTP-404 attempts with no model output or
+tokens and remains historical. The same three frozen capsules were rebound to
+the fresh v5 IDs after the attested offline tokenizer sidecar and exact
+schema-2 freeze. The v5 freeze record is
+`miner/out/qwen-pipeline-rd/qwen38-task5-v5-tokenizer-sidecar-preflight-v2/freeze-record.json`
+with SHA `1e18143664aeb133801b30b335ba01186df98567735228683d7ae494ab7694e0`.
+
+The v5 controller requires `BENCHME_QWEN_BASE_URL` to normalize exactly to
+`http://127.0.0.1:18000/v1`, derives the chat endpoint through the central
+Qwen URL helper, and performs `GET /v1/models` before constructing a provider.
+The private pinned server was started once and the model card returned the
+exact served alias `benchme-qwen3.8-27b-bf16` and repository root
+`Qwen/Qwen3.8-27B`, but vLLM's actual card had no revision field. Because the
+required exact revision could not be attested by that pre-provider response,
+the v5 run stopped before provider construction and before any chat request.
+The raw response packet is
+`miner/out/qwen-pipeline-rd/qwen38-task5-v5-tokenizer-sidecar-preflight-v2/live-model-preflight-stop.json`
+with response SHA
+`3fe000c7d27efd1a1f9582ab31190989589cae977eed31a2e15a2c9f2f0afbc0`.
+No v5 spec or DSH alternate denominator exists. This is the terminal v5
+apparatus stop required by the continuation rule; no further version loop or
+quality treatment is authorized. The Qwen container, tunnel, and container
+record were stopped/removed; the Lambda VM remains running.

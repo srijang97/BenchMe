@@ -267,6 +267,99 @@ def test_base_url_derives_chat_completions_endpoint(base_url, expected_endpoint)
     assert client.endpoint == expected_endpoint
 
 
+@pytest.mark.parametrize(
+    "base_url",
+    [
+        "http://127.0.0.1:18000",
+        "http://127.0.0.1:18000/",
+        "http://127.0.0.1:18000/",
+        "http://127.0.0.1:18000/chat/completions",
+        "http://127.0.0.1:18000/v1/chat/completions",
+        "http://127.0.0.1:18000/v2",
+    ],
+)
+def test_qwen_api_base_requires_exact_v1_root(base_url):
+    with pytest.raises(ValueError, match="/v1|API base|chat/completions"):
+        qwen.normalize_qwen_api_base(base_url)
+
+
+def test_qwen_api_base_and_routes_are_canonical():
+    base = qwen.normalize_qwen_api_base("http://127.0.0.1:18000/v1/")
+
+    assert base == "http://127.0.0.1:18000/v1"
+    assert qwen.qwen_chat_completions_endpoint(base) == (
+        "http://127.0.0.1:18000/v1/chat/completions"
+    )
+    assert qwen.qwen_models_endpoint(base) == "http://127.0.0.1:18000/v1/models"
+
+
+class _ModelsResponse:
+    status = 200
+
+    def __init__(self, payload):
+        self._payload = json.dumps(payload).encode("utf-8")
+
+    def read(self):
+        return self._payload
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_args):
+        return False
+
+
+def test_qwen_models_preflight_verifies_alias_repository_and_revision():
+    calls = []
+
+    def opener(request, timeout=None):
+        calls.append((request.full_url, request.get_method(), timeout))
+        return _ModelsResponse(
+            {
+                "data": [
+                    {
+                        "id": "benchme-qwen3.8-27b-bf16",
+                        "root": "Qwen/Qwen3.8-27B",
+                        "revision": "1d4bf0f2ff6012fd82039f2fa52739d0dd7c60c0",
+                    }
+                ]
+            }
+        )
+
+    result = qwen.preflight_qwen_models(
+        "http://127.0.0.1:18000/v1/",
+        model_repository="Qwen/Qwen3.8-27B",
+        model_revision="1d4bf0f2ff6012fd82039f2fa52739d0dd7c60c0",
+        served_model_alias="benchme-qwen3.8-27b-bf16",
+        opener=opener,
+    )
+
+    assert calls == [("http://127.0.0.1:18000/v1/models", "GET", 10.0)]
+    assert result["base_url"] == "http://127.0.0.1:18000/v1"
+    assert result["endpoint"] == "http://127.0.0.1:18000/v1/chat/completions"
+    assert result["models_endpoint"] == "http://127.0.0.1:18000/v1/models"
+    assert result["model_revision"] == "1d4bf0f2ff6012fd82039f2fa52739d0dd7c60c0"
+
+
+@pytest.mark.parametrize("field", ["id", "root", "revision"])
+def test_qwen_models_preflight_rejects_identity_mismatch(field):
+    values = {
+        "id": "benchme-qwen3.8-27b-bf16",
+        "root": "Qwen/Qwen3.8-27B",
+        "revision": "1d4bf0f2ff6012fd82039f2fa52739d0dd7c60c0",
+    }
+    values[field] = "wrong"
+
+    with pytest.raises(ValueError, match="model|identity|revision|alias|repository"):
+        qwen.preflight_qwen_models(
+            "http://127.0.0.1:18000/v1",
+            model_repository="Qwen/Qwen3.8-27B",
+            model_revision="1d4bf0f2ff6012fd82039f2fa52739d0dd7c60c0",
+            served_model_alias="benchme-qwen3.8-27b-bf16",
+            opener=lambda _request, timeout=None: _ModelsResponse({"data": [values]}),
+        )
+
+
 def test_base_url_wire_request_uses_derived_chat_completions_endpoint():
     payload = '{"spec":"ok","unclear":false}'
     opener = FakeOpener([_response([
@@ -291,7 +384,7 @@ def test_base_url_wire_request_uses_derived_chat_completions_endpoint():
 
 
 def test_base_url_rejects_a_complete_chat_completions_endpoint():
-    with pytest.raises(ValueError, match="base_url must not include /chat/completions"):
+    with pytest.raises(ValueError, match="/v1|chat/completions"):
         qwen.QwenClient(
             recipe=_recipe(),
             base_url="https://qwen.test/v1/chat/completions",

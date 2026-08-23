@@ -424,3 +424,45 @@ resumed or retried, DSH never started, and no alternate/semantic treatment
 claim is made. The Qwen container and tunnel were stopped and removed; the
 Lambda VM remains running. A fresh versioned identity would require explicit
 preregistration before any further provider call.
+
+## 2026-08-23 — Task 5 v5 endpoint apparatus stop before provider construction
+
+Starting from `02d30c1`, the active pair was rebound to the exact fresh IDs
+`qwen38-task5-alternate-bounded-read-spec-input-v5` and
+`qwen38-task5-alternate-bounded-read-3case-v5`. The v4 pair remains an
+immutable HTTP-404 apparatus failure with zero model output/tokens and was
+excluded from v5 selection. The same frozen capsules were used in the frozen
+order small/large/multi:
+`2e454031dd0d777d2565188555cc9140989f3343`,
+`00b4b4fe9548cdf9195f5909d922b1de8f59850f`, and
+`050972eb42e0d42fa5a7cf0da8cd480506e2af3e`.
+
+The attested offline sidecar was rerun against the exact cached snapshot and
+pinned image; the v5 schema-2 freeze is
+`miner/out/qwen-pipeline-rd/qwen38-task5-v5-tokenizer-sidecar-preflight-v2/freeze-record.json`
+with SHA `1e18143664aeb133801b30b335ba01186df98567735228683d7ae494ab7694e0`.
+The direct sidecar canary returned `1,478` IDs, response SHA
+`fb5dae54f6149e6828905c4f3f95200ffae36ca35af5753a537b06ff2452d3e7`, and
+`model_load_attempted=false`.
+
+Tests-first endpoint controls were RED before implementation and GREEN after:
+focused URL/model-preflight tests `9 passed`, context/freeze/dispatch tests
+`32 passed`, active-v5 provider-order tests `2 passed`, and the focused Node
+bounded-read/batch contract union passed `22/24` before the exact active-v5
+schema assertion was corrected, then the review contract passed `3/3` and
+the batch subset passed `22/22`. Pycompile and Node syntax checks passed.
+
+The pinned private server started once with image digest
+`sha256:a938eb2a050f0965018b4e6647e347572bb8566fa41c36144c0db1f080f624b9`.
+`GET http://127.0.0.1:18000/v1/models` returned the exact alias and repository
+root but no revision field. The strict pre-provider gate therefore stopped
+the v5 attempt: provider constructions `0`, chat requests `0`, spec calls
+`0`, DSH sessions `0`, output tokens `0`, model-quality denominator `0`.
+Raw response SHA is
+`3fe000c7d27efd1a1f9582ab31190989589cae977eed31a2e15a2c9f2f0afbc0` and the
+stop packet is under the v5 sidecar evidence root. Server evidence
+`/opt/benchme/qwen-evidence/server-20260823T130812Z.txt` has SHA
+`783e6a75ad6d66fff1ea62c659082a2fa071dd77cf132434847f8fe9ef673986`.
+The container and tunnel were stopped, the exited container was removed, and
+the VM remains running. Per the continuation rule this is terminal: no v6
+endpoint loop, no DSH alternate, no Task 6, and no quality claim.

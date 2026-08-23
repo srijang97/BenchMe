@@ -16,6 +16,7 @@ import time
 import uuid
 from typing import Any, Callable, Iterable, Mapping, Optional
 import urllib.error
+import urllib.parse
 import urllib.request
 
 try:
@@ -43,6 +44,81 @@ except ImportError:  # pragma: no cover - supports miner/ script-style imports
 RETRIABLE_HTTP_STATUS = frozenset({408, 425, 429, 500, 502, 503, 504})
 RETRY_DELAYS_SECONDS = (0.5, 1.0)
 MAX_TOTAL_ATTEMPTS = 3
+
+
+def normalize_qwen_api_base(base_url: str) -> str:
+    """Return the canonical OpenAI-compatible Qwen API root."""
+    if not isinstance(base_url, str) or not base_url:
+        raise ValueError("Qwen API base URL is required")
+    parsed = urllib.parse.urlsplit(base_url)
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        raise ValueError("Qwen API base URL must be an HTTP(S) URL")
+    if parsed.username is not None or parsed.password is not None:
+        raise ValueError("Qwen API base URL must not contain credentials")
+    if parsed.query or parsed.fragment:
+        raise ValueError("Qwen API base URL must not contain query or fragment")
+    if parsed.path.rstrip("/") != "/v1":
+        raise ValueError("Qwen API base URL must have the exact /v1 root")
+    return urllib.parse.urlunsplit((parsed.scheme, parsed.netloc, "/v1", "", ""))
+
+
+def qwen_chat_completions_endpoint(base_url: str) -> str:
+    """Derive the chat-completions endpoint from the canonical API root."""
+    return f"{normalize_qwen_api_base(base_url)}/chat/completions"
+
+
+def qwen_models_endpoint(base_url: str) -> str:
+    """Derive the read-only model identity endpoint from the canonical root."""
+    return f"{normalize_qwen_api_base(base_url)}/models"
+
+
+def preflight_qwen_models(
+    base_url: str,
+    *,
+    model_repository: str,
+    model_revision: str,
+    served_model_alias: str,
+    opener: Optional[Callable[..., Any]] = None,
+    timeout: float = 10.0,
+) -> dict[str, Any]:
+    """GET and verify the exact served Qwen model identity before a provider."""
+    normalized = normalize_qwen_api_base(base_url)
+    models_endpoint = qwen_models_endpoint(normalized)
+    request = urllib.request.Request(models_endpoint, method="GET")
+    transport = opener or urllib.request.urlopen
+    try:
+        with transport(request, timeout=timeout) as response:
+            raw = response.read()
+            status = getattr(response, "status", 200)
+    except (OSError, urllib.error.URLError, urllib.error.HTTPError) as exc:
+        raise ValueError(f"Qwen /v1/models preflight failed: {exc}") from exc
+    if status != 200:
+        raise ValueError(f"Qwen /v1/models preflight returned HTTP {status}")
+    try:
+        payload = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ValueError("Qwen /v1/models preflight returned invalid JSON") from exc
+    cards = payload.get("data") if isinstance(payload, Mapping) else None
+    if not isinstance(cards, list) or len(cards) != 1 or not isinstance(cards[0], Mapping):
+        raise ValueError("Qwen /v1/models preflight must return exactly one model card")
+    card = cards[0]
+    if card.get("id") != served_model_alias:
+        raise ValueError("Qwen /v1/models served model alias mismatch")
+    if card.get("root") != model_repository:
+        raise ValueError("Qwen /v1/models model repository mismatch")
+    revision = card.get("revision", card.get("model_revision"))
+    if revision != model_revision:
+        raise ValueError("Qwen /v1/models model revision mismatch")
+    return {
+        "base_url": normalized,
+        "endpoint": qwen_chat_completions_endpoint(normalized),
+        "models_endpoint": models_endpoint,
+        "model_repository": model_repository,
+        "model_revision": model_revision,
+        "served_model_alias": served_model_alias,
+        "response_sha256": hashlib.sha256(raw).hexdigest(),
+        "response_bytes": len(raw),
+    }
 
 
 class SSEError(ValueError):
@@ -392,10 +468,7 @@ class QwenClient:
         if endpoint is None:
             if not isinstance(base_url, str) or not base_url:
                 raise ValueError("endpoint or base_url is required")
-            normalized_base_url = base_url.rstrip("/")
-            if normalized_base_url.endswith("/chat/completions"):
-                raise ValueError("base_url must not include /chat/completions")
-            endpoint = f"{normalized_base_url}/chat/completions"
+            endpoint = qwen_chat_completions_endpoint(base_url)
         if not isinstance(endpoint, str) or not endpoint:
             raise ValueError("endpoint is required")
         self.recipe = recipe
