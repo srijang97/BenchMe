@@ -1,14 +1,22 @@
 #!/usr/bin/env bash
 set -euo pipefail
-workspace=${1:?workspace}; prompt_file=${2:?prompt}; output_dir=${3:?output}; image=${4:?image}; network=${5:?network}
+workspace=${1:?workspace}; prompt_file=${2:?prompt}; output_dir=${3:?output}; image=${4:?image}; network=${5:?network}; allowlist_file=${6:?allowlist}
 : "${DSH_IMAGE:=$image}"; : "${DSH_PROFILE:=$(cd "$(dirname "$0")" && pwd)/benchme.cordis.full-pilot.patch.yml}"
 : "${DSH_FAMILY:=alternate}"
 readonly EXPECTED_DSH_IMAGE_DIGEST="sha256:f4a91f67e02ddac14fe7f9e0fd11d9e655470ebafcf1f404476e4cbe294134e3"
 : "${VLLM_CONTAINER:=benchme-qwen38}"
 test -d "$workspace"; test -f "$prompt_file"; mkdir -p "$output_dir"
+test -f "$allowlist_file"; test "$(sha256sum "$allowlist_file" | awk '{print $1}')" = "${DSH_ALLOWLIST_SHA256:?DSH_ALLOWLIST_SHA256 required}"
+mapfile -t allowed_paths < "$allowlist_file"
+test "${#allowed_paths[@]}" -gt 0
+for path in "${allowed_paths[@]}"; do case "$path" in /*|*\\*|*..*|.*|*/.*) echo "invalid allowlist path: $path" >&2; exit 2 ;; esac; done
 test ! -e "$output_dir/before-manifest.tsv"; test ! -e "$output_dir/terminal.json"
 case "$DSH_IMAGE" in *@$EXPECTED_DSH_IMAGE_DIGEST) ;; *) echo "DSH_IMAGE must be the preregistered digest $EXPECTED_DSH_IMAGE_DIGEST" >&2; exit 2 ;; esac
 case "$DSH_FAMILY" in alternate|semantic) ;; *) exit 2 ;; esac
+if test "$DSH_FAMILY" = semantic; then
+  test -f "${DSH_REFERENCE_PATCH_FILE:?DSH_REFERENCE_PATCH_FILE required for semantic runs}"
+  test "$(sha256sum "$DSH_REFERENCE_PATCH_FILE" | awk '{print $1}')" = "${DSH_REFERENCE_PATCH_SHA256:?DSH_REFERENCE_PATCH_SHA256 required}"
+fi
 network_kind=$(printf '%s' "$network" | tr '[:upper:]' '[:lower:]')
 case "$network_kind" in host|bridge|none) echo "refusing non-private Docker network: $network" >&2; exit 2 ;; esac
 network_internal=$(docker network inspect --format '{{.Internal}}' "$network" 2>/dev/null) || { echo "required existing Docker network not found: $network" >&2; exit 2; }
@@ -17,6 +25,7 @@ vllm_networks=$(docker inspect --format '{{range $name, $_ := .NetworkSettings.N
 printf '%s\n' "$vllm_networks" | grep -Fx -- "$network" >/dev/null || { echo "vLLM container is not attached to internal network: $network" >&2; exit 2; }
 manifest() { (cd "$1" && find . -type f -not -path './.*' -print0 | sort -z | xargs -0 sha256sum); }
 manifest "$workspace" > "$output_dir/before-manifest.tsv"
+cp -a -- "$workspace" "$output_dir/before-source"
 mkdir -p "$output_dir/dsh-home" "$output_dir/home" "$output_dir/raw-sessions"
 chown -R -- 1000:1000 "$workspace" "$output_dir/dsh-home" "$output_dir/home"
 set +e
@@ -31,14 +40,16 @@ status=$?
 set -e
 if test -d "$output_dir/dsh-home/sessions"; then cp -a -- "$output_dir/dsh-home/sessions"/. "$output_dir/raw-sessions"/; fi
 manifest "$workspace" > "$output_dir/after-manifest.tsv"
-allowed=${DSH_ALLOWED_WRITE_PATHS:-}
-while IFS= read -r line; do
-  path=${line#*  ./}; path=${path#./}
-  before=$(grep -F "  ./$path" "$output_dir/before-manifest.tsv" || true)
-  if test -n "$before" && test "$before" != "$line"; then
-    case ",$allowed," in *,"$path",*) ;; *) echo "forbidden workspace write: $path" >&2; status=2 ;; esac
-  fi
-done < "$output_dir/after-manifest.tsv"
+cp -a -- "$workspace" "$output_dir/after-source"
+diff -ruN "$output_dir/before-source" "$workspace" > "$output_dir/authoritative.patch" || true
+python - "$output_dir/before-manifest.tsv" "$output_dir/after-manifest.tsv" "$allowlist_file" <<'PY' || status=2
+import sys
+before={line.split('  ./',1)[-1].strip(): line for line in open(sys.argv[1], encoding='utf8')}
+after={line.split('  ./',1)[-1].strip(): line for line in open(sys.argv[2], encoding='utf8')}
+allowed={line.strip() for line in open(sys.argv[3], encoding='utf8') if line.strip()}
+for path in set(before)|set(after):
+    if before.get(path) != after.get(path) and path not in allowed: raise SystemExit(f'forbidden workspace change: {path}')
+PY
 test -s "$output_dir/raw-sessions"/* 2>/dev/null || status=2
 python - "$output_dir" "$status" "$DSH_FAMILY" <<'PY'
 import json, pathlib, sys

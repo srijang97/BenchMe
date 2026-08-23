@@ -155,8 +155,9 @@ class FullSourceSemanticRequest:
     buggy_parent_source: Mapping[str, bytes]
     gold_applied_source: Mapping[str, bytes]
     allowed_write_paths: tuple[str, ...]
-    buggy_parent_source_sha256: str | None = None
-    gold_applied_source_sha256: str | None = None
+    buggy_parent_source_sha256: str
+    gold_applied_source_sha256: str
+    reference_source_diff_sha256: str
 
     def __post_init__(self) -> None:
         _git_sha(self.capsule_sha, "capsule_sha")
@@ -182,8 +183,24 @@ class FullSourceSemanticRequest:
             payload = b"".join(path.encode() + b"\0" + tree[path] for path in sorted(tree))
             return hashlib.sha256(payload).hexdigest()
         for value, tree, field in ((self.buggy_parent_source_sha256, buggy, "buggy_parent_source_sha256"), (self.gold_applied_source_sha256, gold, "gold_applied_source_sha256")):
-            if value is not None and value != tree_hash(tree):
+            if not _SHA256.fullmatch(value) or value != tree_hash(tree):
                 raise ValueError(f"{field} does not match source tree")
+        if not _SHA256.fullmatch(self.reference_source_diff_sha256) or hashlib.sha256(self.reference_source_diff.encode()).hexdigest() != self.reference_source_diff_sha256:
+            raise ValueError("reference_source_diff_sha256 does not match reference_source_diff")
+        diff_paths = set(re.findall(r"^diff --git a/([^ ]+) b/([^ ]+)$", self.reference_source_diff, re.MULTILINE))
+        if not diff_paths or {left for left, _ in diff_paths} != set(touched) or {right for _, right in diff_paths} != set(touched):
+            raise ValueError("reference diff paths do not equal gold-touched paths")
+        expected_parts = []
+        for path in touched:
+            try:
+                old = buggy[path].decode("utf-8").splitlines(keepends=True)
+                new = gold[path].decode("utf-8").splitlines(keepends=True)
+            except UnicodeDecodeError as exc:
+                raise ValueError("source trees must be UTF-8 for canonical reference diff") from exc
+            expected_parts.append(f"diff --git a/{path} b/{path}\n")
+            expected_parts.extend(difflib.unified_diff(old, new, fromfile=f"a/{path}", tofile=f"b/{path}", n=3))
+        if self.reference_source_diff != "".join(expected_parts):
+            raise ValueError("reference_source_diff does not equal computed source transition")
         object.__setattr__(self, "buggy_parent_source", MappingProxyType(dict(sorted(buggy.items()))))
         object.__setattr__(self, "gold_applied_source", MappingProxyType(dict(sorted(gold.items()))))
         object.__setattr__(self, "allowed_write_paths", touched)

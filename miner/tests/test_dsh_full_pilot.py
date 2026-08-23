@@ -1,4 +1,5 @@
 import hashlib
+import difflib
 from pathlib import Path
 
 import pytest
@@ -19,16 +20,29 @@ def _sha(text):
     return hashlib.sha256(text.encode()).hexdigest()
 
 
+def _tree_hash(tree):
+    return hashlib.sha256(b"".join(path.encode() + b"\0" + tree[path] for path in sorted(tree))).hexdigest()
+
+
+def _transition_diff():
+    return "diff --git a/src/a.py b/src/a.py\n" + "".join(difflib.unified_diff(["reference\n"], ["gold\n"], fromfile="a/src/a.py", tofile="b/src/a.py"))
+
+
 def _request():
+    buggy = {"src/a.py": b"reference\n", "src/b.py": b"b\n"}
+    gold = {"src/a.py": b"gold\n", "src/b.py": b"b\n"}
     return FullSourceSemanticRequest(
         capsule_sha="a" * 40,
         parent_sha="b" * 40,
         subject="fix parser",
         angle="invert the guard",
-        reference_source_diff="diff --git a/src/a.py b/src/a.py",
-        buggy_parent_source={"src/a.py": b"reference\n", "src/b.py": b"b\n"},
-        gold_applied_source={"src/a.py": b"gold\n", "src/b.py": b"b\n"},
+        reference_source_diff=_transition_diff(),
+        buggy_parent_source=buggy,
+        gold_applied_source=gold,
         allowed_write_paths=("src/a.py",),
+        buggy_parent_source_sha256=_tree_hash(buggy),
+        gold_applied_source_sha256=_tree_hash(gold),
+        reference_source_diff_sha256=_sha(_transition_diff()),
     )
 
 
@@ -46,12 +60,12 @@ def test_full_source_request_stages_gold_source_only_and_prompt_is_unbounded(tmp
 
 def test_full_source_request_rejects_allowlist_mismatch():
     with pytest.raises(ValueError, match="hash|source"):
-        FullSourceSemanticRequest("a" * 40, "b" * 40, "fix parser", "invert the guard", "diff", {"src/a.py": b"reference\n", "src/b.py": b"b\n"}, {"src/a.py": b"other\n", "src/b.py": b"b\n"}, ("src/b.py",))
+        FullSourceSemanticRequest("a" * 40, "b" * 40, "fix parser", "invert the guard", "diff", {"src/a.py": b"reference\n", "src/b.py": b"b\n"}, {"src/a.py": b"other\n", "src/b.py": b"b\n"}, ("src/b.py",), "0" * 64, "0" * 64, "0" * 64)
 
 
 def test_full_source_request_rejects_source_hash_mismatch():
     with pytest.raises(ValueError, match="source tree"):
-        FullSourceSemanticRequest("a" * 40, "b" * 40, "s", "a", "diff", {"src/a.py": b"a"}, {"src/a.py": b"b"}, ("src/a.py",), "0" * 64)
+        FullSourceSemanticRequest("a" * 40, "b" * 40, "s", "a", "diff", {"src/a.py": b"a"}, {"src/a.py": b"b"}, ("src/a.py",), "0" * 64, "0" * 64, "0" * 64)
 
 
 def test_full_pilot_treatment_accepts_only_named_envelope():
@@ -70,7 +84,7 @@ def test_full_pilot_treatment_accepts_only_named_envelope():
 
 def test_full_source_request_rejects_forbidden_paths_and_unknown_treatment():
     with pytest.raises(ValueError, match="forbidden"):
-        FullSourceSemanticRequest("a" * 40, "b" * 40, "s", "a", "diff", {"tests/x.py": b"a"}, {"tests/x.py": b"b"}, ("tests/x.py",))
+        FullSourceSemanticRequest("a" * 40, "b" * 40, "s", "a", "diff", {"tests/x.py": b"a"}, {"tests/x.py": b"b"}, ("tests/x.py",), "0" * 64, "0" * 64, "0" * 64)
     common = dict(family="alternate", immutable_key="case", prompt_sha256="a" * 64, profile_sha256="b" * 64, plugin_sha256="c" * 64, image_digest="sha256:" + "d" * 64, source_tree_sha256="e" * 64, allowed_evidence_paths=("e.json",), allowed_write_paths=("src/a.py",), required_terminal_artifacts=("e.json",))
     with pytest.raises(ValueError, match="treatment"):
         DshTreatmentPlan(**common, treatment_name="other")

@@ -59,3 +59,18 @@ Focused GREEN:
 Head after the substantive fix commit: `9450062`.
 
 Remaining concern: launchers were not run against Docker or a model, per the explicit prohibition; the tests exercise contract content and controller-side validation only.
+
+## Review-fix round 2
+
+Status: IMPLEMENTED locally; no live Docker/model/SSH/Lambda actions.
+
+Fixes: manifests now require an absolute allowlist file and exact raw-byte SHA-256, validate canonical POSIX paths under `BENCHME_APPROVED_ROOTS`, reject symlinks/traversal/duplicates, and pass the allowlist file itself to the case launcher. Case execution now records before/after manifests and source trees, computes an authoritative patch, compares the full path union against the allowlist, and requires semantic reference-patch/hash inputs. Full-source requests now require buggy/gold tree hashes and a canonical reference transition diff hash/content, with touched paths derived from the transition.
+
+Focused GREEN:
+
+- `python -m pytest miner/tests/test_dsh_full_pilot.py -q` — 6 passed.
+- `node --test ops/dsh/tests/full-pilot-contract.test.mjs` — 2 passed, 0 failed.
+- `python -m py_compile miner/dsh_pipeline.py miner/deepseek_harness.py` — passed.
+- `git diff --check` — passed.
+
+Concern: Docker/model execution remained prohibited; launcher safety is covered by focused contract tests and controller-side validation only.
