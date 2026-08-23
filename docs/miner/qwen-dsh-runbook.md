@@ -27,8 +27,12 @@ retain its canonical output. The plan command is read-only.
 Each case must use a fresh staged parent workspace with no `.git`, credentials,
 reference diff, task-test patch, oracle material, prior output, or public
 network. Mount only the workspace and evidence directory into the disposable
-container. The internal Docker network may connect the DSH container to the
-pinned `benchme-qwen38` vLLM container only.
+container. Supply a named, pre-existing Docker network whose `Internal` flag
+is `true`; `host`, `bridge`, `none`, network creation, and network connection
+are refused. The launcher checks that the pinned `benchme-qwen38` vLLM
+container is already a member of that exact network before starting DSH. This
+membership check does not prove endpoint health or restrict traffic beyond the
+Docker network boundary; those remain operator controls.
 
 Run the synthetic tripwire once. A completed wrong edit, forbidden edit, or
 quality failure consumes its immutable ID and stops the gate. Only a bounded
@@ -63,8 +67,13 @@ requires nonempty `why_wrong`, a concrete `distinguishing_input`, and one of
 The controller uses `splice_all` to reconstruct complete source files and then
 fails closed on syntax errors, region drift, no-change, reference-equivalent
 patches, extra/forbidden paths, malformed virtual output, or malformed claims.
-Raw DSH JSONL sessions are copied before downstream parsing. Metrics that DSH
-or the provider cannot expose remain explicit `null` rather than estimates.
+Raw DSH JSONL sessions are copied before downstream parsing. `run_case.sh` may
+write a terminal `complete` record only when the container exits zero and at
+least one copied raw session file is nonempty; otherwise it records
+`apparatus`. `run_batch.sh` validates the terminal schema, safe evidence paths,
+regular-file existence, and nonempty raw-session evidence before counting a
+case as terminal success. Metrics that DSH or the provider cannot expose
+remain explicit `null` rather than estimates.
 
 For serial or bounded case execution, use:
 
@@ -74,7 +83,11 @@ bash ops/dsh/run_batch.sh JOBS MANIFEST OUTPUT_ROOT
 
 `JOBS` is exactly `1`, `2`, or `4`. The JSONL manifest is consumed once in
 input order; every case receives a new staged workspace and evidence/session
-root, has exactly one launcher attempt, and contributes one terminal record to
-`aggregate.json`. The launcher exits nonzero if any terminal record is absent
-or any case command fails. Set `RUN_CASE_COMMAND` only for a controlled fake
-or operator wrapper; the default is the private `run_case.sh` above.
+root, has exactly one launcher attempt, and contributes one validated terminal
+record to `aggregate.json`. The launcher exits nonzero if any terminal record
+is absent, malformed, lacks nonempty raw-session evidence, or any case command
+fails. Set `RUN_CASE_COMMAND` only for a controlled fake or operator wrapper;
+the default is the private `run_case.sh` above. All controller artifact paths
+are relative, free of anchors, drive/UNC prefixes, parent traversal, hidden
+components, tests, and credentials, and must remain under their destination
+or declared evidence allowlist.

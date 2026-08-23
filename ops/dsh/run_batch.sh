@@ -78,18 +78,60 @@ run_one() {
     exit_code=$?
     set -e
   fi
-  terminal=false
-  if test -f "$evidence_root/terminal.json"; then terminal=true; else echo "case $case_id missing terminal record" >&2; fi
-  CASE_RESULT="$case_root/result.json" CASE_ID="$case_id" EXIT_CODE="$exit_code" TERMINAL="$terminal" WORKSPACE_ROOT="$staged_workspace" EVIDENCE_ROOT="$evidence_root" node --input-type=module <<'NODE'
-import { writeFileSync } from 'node:fs'
-writeFileSync(process.env.CASE_RESULT, JSON.stringify({
+  CASE_RESULT="$case_root/result.json" CASE_ID="$case_id" EXIT_CODE="$exit_code" WORKSPACE_ROOT="$staged_workspace" EVIDENCE_ROOT="$evidence_root" node --input-type=module <<'NODE'
+import { readFileSync, statSync, writeFileSync } from 'node:fs'
+import { isAbsolute, join, relative, resolve, sep } from 'node:path'
+
+const evidence = process.env.EVIDENCE_ROOT
+const result = {
   case_id: process.env.CASE_ID,
   attempts: 1,
   exit_code: Number(process.env.EXIT_CODE),
-  terminal_record: process.env.TERMINAL === 'true',
+  terminal_record: false,
+  terminal_status: null,
+  raw_session_files: [],
   workspace_root: process.env.WORKSPACE_ROOT,
-  evidence_root: process.env.EVIDENCE_ROOT,
-}) + '\n')
+  evidence_root: evidence,
+  validation_error: null,
+}
+const safeEvidencePath = (value) => {
+  if (typeof value !== 'string' || !value || value.includes('\\') || value.startsWith('/') || /^[A-Za-z]:/.test(value)) return null
+  const parts = value.split('/')
+  if (parts.includes('..') || parts.some((part) => part.startsWith('.'))) return null
+  const full = resolve(evidence, ...parts)
+  const root = resolve(evidence)
+  const rel = relative(root, full)
+  return rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel) ? null : full
+}
+let terminal = null
+try {
+  terminal = JSON.parse(readFileSync(join(evidence, 'terminal.json'), 'utf8'))
+} catch (error) {
+  result.validation_error = error?.code === 'ENOENT' ? 'missing terminal record' : 'malformed terminal JSON'
+}
+if (result.validation_error === null) {
+  result.terminal_status = terminal.status ?? null
+  const listed = Array.isArray(terminal.raw_session_files) ? terminal.raw_session_files : []
+  result.raw_session_files = listed
+  const files = listed.map(safeEvidencePath)
+  if (terminal.schema_version !== 1 || terminal.status !== 'complete' || terminal.terminal !== true || terminal.exit_code !== 0) {
+    result.validation_error = 'malformed or non-complete terminal record'
+  } else if (listed.length === 0) {
+    result.validation_error = 'missing or empty raw session evidence'
+  } else if (files.some((file) => file === null)) {
+    result.validation_error = 'unsafe raw session path'
+  } else if (!listed.every((item) => item.startsWith('raw-sessions/'))) {
+    result.validation_error = 'raw session path outside raw-sessions'
+  } else if (!files.every((file) => { try { return statSync(file).isFile() } catch { return false } })) {
+    result.validation_error = 'missing raw session evidence'
+  } else if (!files.some((file) => { try { return statSync(file).size > 0 } catch { return false } })) {
+    result.validation_error = 'missing or empty raw session evidence'
+  } else {
+    result.terminal_record = true
+  }
+}
+if (!result.terminal_record) process.stderr.write(`case ${result.case_id} ${result.validation_error}\n`)
+writeFileSync(process.env.CASE_RESULT, JSON.stringify(result) + '\n')
 NODE
 }
 

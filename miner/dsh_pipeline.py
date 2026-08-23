@@ -27,6 +27,7 @@ from miner.splice import SpliceError, splice_all
 
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
 _GIT_SHA = re.compile(r"^[0-9a-f]{40}$")
+_HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(?: .*)?$")
 CONFIDENCE_LEVELS = ("high", "medium", "low")
 _FORBIDDEN_COMPONENTS = {".git", ".hg", ".svn", "tests", "test", "__pycache__"}
 _SECRET_WORDS = ("credential", "secret", "token", "password", "passwd", ".env")
@@ -50,6 +51,10 @@ def _git_sha(value: object, field: str) -> str:
 
 def _relative(value: object, field: str) -> str:
     if not isinstance(value, str) or not value or "\\" in value or "\x00" in value:
+        raise ValueError(f"{field} must be a repository-relative POSIX path")
+    if value.startswith(("/", "\\")) or value.startswith(("//", "\\\\")):
+        raise ValueError(f"{field} must be a repository-relative POSIX path")
+    if re.match(r"^[A-Za-z]:", value):
         raise ValueError(f"{field} must be a repository-relative POSIX path")
     path = PurePosixPath(value)
     if path.is_absolute() or ".." in path.parts or value == ".":
@@ -85,6 +90,21 @@ def _check_write_paths(paths: tuple[str, ...], field: str) -> tuple[str, ...]:
         raise ValueError(f"{field} must be nonempty")
     if any(_is_hidden(path) or _is_test_path(path) or _is_credential_path(path) for path in clean):
         raise ValueError(f"{field} contains a forbidden path")
+    return clean
+
+
+def _check_terminal_artifacts(
+    artifacts: tuple[str, ...], allowed_evidence_paths: tuple[str, ...]
+) -> tuple[str, ...]:
+    if not isinstance(artifacts, tuple):
+        artifacts = tuple(artifacts)
+    clean = tuple(sorted({_relative(path, "required_terminal_artifacts") for path in artifacts}))
+    if not clean:
+        raise ValueError("required_terminal_artifacts must be nonempty")
+    if any(_is_hidden(path) or _is_test_path(path) or _is_credential_path(path) for path in clean):
+        raise ValueError("required_terminal_artifacts contains a forbidden path")
+    if not set(clean).issubset(set(allowed_evidence_paths)):
+        raise ValueError("required_terminal_artifacts must be a subset of allowed_evidence_paths")
     return clean
 
 
@@ -232,10 +252,11 @@ class DshTreatmentPlan:
             raise ValueError("image_digest must be a sha256 digest")
         object.__setattr__(self, "allowed_evidence_paths", _check_write_paths(self.allowed_evidence_paths, "allowed_evidence_paths"))
         object.__setattr__(self, "allowed_write_paths", _check_write_paths(self.allowed_write_paths, "allowed_write_paths"))
-        artifacts = tuple(sorted(set(self.required_terminal_artifacts)))
-        if not artifacts or any(not isinstance(item, str) or not item for item in artifacts):
-            raise ValueError("required_terminal_artifacts must be nonempty")
-        object.__setattr__(self, "required_terminal_artifacts", artifacts)
+        object.__setattr__(
+            self,
+            "required_terminal_artifacts",
+            _check_terminal_artifacts(self.required_terminal_artifacts, self.allowed_evidence_paths),
+        )
         if self.max_model_steps != 16 or self.max_response_tokens != 8192 or self.wall_timeout_seconds != 900:
             raise ValueError("DSH limits are frozen at 16 steps, 8192 tokens, and 900 seconds")
 
@@ -302,9 +323,19 @@ def render_semantic_prompt(request: SemanticRequest) -> str:
 
 
 def _ensure_empty(destination: Path) -> None:
+    if destination.is_symlink():
+        raise ValueError("destination must not be a symlink")
     if destination.exists() and any(destination.iterdir()):
         raise ValueError("destination must be empty")
     destination.mkdir(parents=True, exist_ok=True)
+
+
+def _safe_destination_target(destination: Path, relative: str) -> Path:
+    root = destination.resolve()
+    target = (destination / Path(relative)).resolve()
+    if target != root and not target.is_relative_to(root):
+        raise ValueError("staged target escaped destination")
+    return target
 
 
 def stage_alternate_workspace(request: AlternateRequest, destination: Path | str) -> WorkspaceSnapshot:
@@ -314,7 +345,7 @@ def stage_alternate_workspace(request: AlternateRequest, destination: Path | str
     for relative, content in request.source_paths.items():
         if _is_hidden(relative) or _is_test_path(relative) or _is_credential_path(relative):
             continue
-        target = destination_path / Path(relative)
+        target = _safe_destination_target(destination_path, relative)
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(content)
     return snapshot_workspace(destination_path)
@@ -327,7 +358,7 @@ def stage_semantic_workspace(request: SemanticRequest, destination: Path | str) 
     for relative, text in request.virtual_files.items():
         if _is_hidden(relative) or _is_test_path(relative) or _is_credential_path(relative):
             raise SemanticValidationError("forbidden_path: virtual file is not source-only")
-        target = destination_path / Path(relative)
+        target = _safe_destination_target(destination_path, relative)
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(text, encoding="utf-8", newline="")
     return VirtualRegionMap(
@@ -420,6 +451,101 @@ def _patch(old_sources: Mapping[str, str], new_sources: Mapping[str, str]) -> tu
     return changed, "".join(parts)
 
 
+def _reference_path(raw_path: str, marker: str) -> str:
+    path = raw_path.split("\t", 1)[0]
+    if path == "/dev/null":
+        raise SemanticValidationError("reference_invalid: null paths are not source patches")
+    if path.startswith(marker + "/"):
+        path = path[len(marker) + 1:]
+    return _relative(path, "reference patch path")
+
+
+def _apply_reference_hunks(
+    source: str, hunks: list[tuple[int, int, int, int, list[str]]], path: str
+) -> str:
+    source_lines = source.splitlines()
+    result = list(source_lines)
+    offset = 0
+    for old_start, old_count, new_start, new_count, body in hunks:
+        if old_start < 1 or new_start < 1:
+            raise SemanticValidationError(f"reference_invalid: invalid hunk coordinates for {path}")
+        old_lines = [line[1:] for line in body if line.startswith((" ", "-"))]
+        new_lines = [line[1:] for line in body if line.startswith((" ", "+"))]
+        if len(old_lines) != old_count or len(new_lines) != new_count:
+            raise SemanticValidationError(f"reference_invalid: hunk counts do not match for {path}")
+        position = old_start - 1 + offset
+        if result[position:position + len(old_lines)] != old_lines:
+            raise SemanticValidationError(f"reference_invalid: hunk context mismatch for {path}")
+        result[position:position + len(old_lines)] = new_lines
+        offset += len(new_lines) - len(old_lines)
+    trailing_newline = source.endswith(("\n", "\r"))
+    return "\n".join(result) + ("\n" if trailing_newline else "")
+
+
+def _apply_reference_diff(reference_diff: str, original_sources: Mapping[str, str]) -> dict[str, str]:
+    """Apply a strict unified/Git diff to authoritative source text.
+
+    Git metadata and context formatting are ignored, but every file header,
+    hunk coordinate, context line, and old/new line count must be valid. This
+    deliberately refuses binary, rename, null-file, malformed, or fuzzy
+    patches instead of treating an unapplied reference as equivalence evidence.
+    """
+    if not isinstance(reference_diff, str) or not reference_diff.strip():
+        raise SemanticValidationError("reference_invalid: reference diff is empty")
+    lines = reference_diff.splitlines()
+    applied = dict(original_sources)
+    seen_paths: set[str] = set()
+    index = 0
+    while index < len(lines):
+        line = lines[index]
+        if not line.strip():
+            index += 1
+            continue
+        if line.startswith(("GIT binary patch", "Binary files ", "old mode ", "new mode ", "similarity ", "rename ")):
+            raise SemanticValidationError("reference_invalid: unsupported non-source Git patch")
+        if line.startswith("diff --git ") or line.startswith("index "):
+            index += 1
+            continue
+        if not line.startswith("--- "):
+            raise SemanticValidationError(f"reference_invalid: expected file header at line {index + 1}")
+        old_path = _reference_path(line[4:], "a")
+        index += 1
+        if index >= len(lines) or not lines[index].startswith("+++ "):
+            raise SemanticValidationError("reference_invalid: missing new file header")
+        new_path = _reference_path(lines[index][4:], "b")
+        if old_path != new_path or old_path not in original_sources or old_path in seen_paths:
+            raise SemanticValidationError("reference_invalid: path mismatch or duplicate file")
+        seen_paths.add(old_path)
+        index += 1
+        hunks: list[tuple[int, int, int, int, list[str]]] = []
+        while index < len(lines) and not lines[index].startswith(("diff --git ", "--- ")):
+            if not lines[index].strip():
+                index += 1
+                continue
+            match = _HUNK.fullmatch(lines[index])
+            if not match:
+                raise SemanticValidationError(f"reference_invalid: malformed hunk for {old_path}")
+            old_start = int(match.group(1))
+            old_count = int(match.group(2) or "1")
+            new_start = int(match.group(3))
+            new_count = int(match.group(4) or "1")
+            index += 1
+            body: list[str] = []
+            while index < len(lines) and not lines[index].startswith(("@@ ", "diff --git ", "--- ")):
+                hunk_line = lines[index]
+                if hunk_line.startswith("\\ No newline") or not hunk_line.startswith((" ", "+", "-")):
+                    raise SemanticValidationError(f"reference_invalid: malformed hunk body for {old_path}")
+                body.append(hunk_line)
+                index += 1
+            hunks.append((old_start, old_count, new_start, new_count, body))
+        if not hunks:
+            raise SemanticValidationError(f"reference_invalid: file has no hunks for {old_path}")
+        applied[old_path] = _apply_reference_hunks(original_sources[old_path], hunks, old_path)
+    if not seen_paths:
+        raise SemanticValidationError("reference_invalid: no source files in reference diff")
+    return applied
+
+
 def finalize_semantic(
     request: SemanticRequest,
     original_sources: Mapping[str, str],
@@ -449,11 +575,11 @@ def finalize_semantic(
     changed_paths, patch = _patch(original_sources, spliced)
     if not patch:
         raise SemanticValidationError("no_change: semantic edit is empty")
+    reference_sources_from_diff = _apply_reference_diff(request.reference_source_diff, original_sources)
+    if dict(spliced) == reference_sources_from_diff:
+        raise SemanticValidationError("reference_equivalent: generated edit equals applied reference")
     if reference_sources is not None and dict(spliced) == dict(reference_sources):
         raise SemanticValidationError("reference_equivalent: generated edit equals reference")
-    reference_diff = request.reference_source_diff.strip()
-    if reference_diff and patch.strip() == reference_diff:
-        raise SemanticValidationError("reference_equivalent: generated diff equals reference")
     return SemanticFinalization(
         files=MappingProxyType(dict(spliced)),
         changed_paths=changed_paths,

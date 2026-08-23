@@ -22,10 +22,29 @@ test -f "$prompt_file"
 test -d "$output_dir"
 test "$(find "$output_dir" -mindepth 1 -maxdepth 1 -print -quit)" = ""
 test -f "$DSH_PROFILE"
+
+network_kind=$(printf '%s' "$network_name" | tr '[:upper:]' '[:lower:]')
+case "$network_kind" in
+  host|bridge|none) echo "refusing non-private Docker network: $network_name" >&2; exit 2 ;;
+esac
+network_internal=$(docker network inspect --format '{{.Internal}}' "$network_name" 2>/dev/null) || {
+  echo "required existing Docker network not found: $network_name" >&2
+  exit 2
+}
+if test "$network_internal" != "true"; then
+  echo "Docker network is not internal: $network_name" >&2
+  exit 2
+fi
+vllm_networks=$(docker inspect --format '{{range $name, $_ := .NetworkSettings.Networks}}{{$name}}{{"\n"}}{{end}}' "$VLLM_CONTAINER" 2>/dev/null) || {
+  echo "vLLM container membership could not be inspected: $VLLM_CONTAINER" >&2
+  exit 2
+}
+if ! printf '%s\n' "$vllm_networks" | grep -Fx -- "$network_name" >/dev/null; then
+  echo "vLLM container is not attached to internal network: $network_name" >&2
+  exit 2
+fi
 mkdir -p "$output_dir/dsh-home" "$output_dir/home"
 chown -R -- 1000:1000 "$workspace" "$output_dir/dsh-home" "$output_dir/home"
-docker network inspect "$network_name" >/dev/null 2>&1 || docker network create --internal "$network_name" >/dev/null
-docker network connect "$network_name" "$VLLM_CONTAINER" >/dev/null 2>&1 || true
 
 export DSH_TELEMETRY_DISABLED=1
 export BENCHME_DSH_FAMILY="$DSH_FAMILY"
@@ -56,6 +75,36 @@ mkdir -p "$raw_dir"
 if test -d "$output_dir/dsh-home/sessions"; then
   cp -a -- "$output_dir/dsh-home/sessions"/. "$raw_dir"/
 fi
-printf '{"exit_code":%s,"family":"%s","raw_session_dir":"raw-sessions"}\n' \
-  "$status" "$DSH_FAMILY" > "$output_dir/terminal.json"
+OUTPUT_DIR="$output_dir" EXIT_CODE="$status" DSH_RUN_FAMILY="$DSH_FAMILY" node --input-type=module <<'NODE'
+import { readdir, stat, writeFile } from 'node:fs/promises'
+import { join, relative } from 'node:path'
+
+const output = process.env.OUTPUT_DIR
+const rawRoot = join(output, 'raw-sessions')
+const files = []
+async function collect(directory) {
+  let entries = []
+  try { entries = await readdir(directory, { withFileTypes: true }) } catch { return }
+  for (const entry of entries) {
+    const full = join(directory, entry.name)
+    if (entry.isDirectory()) await collect(full)
+    else if (entry.isFile()) files.push(relative(output, full).replaceAll('\\', '/'))
+  }
+}
+await collect(rawRoot)
+const nonempty = []
+for (const file of files) {
+  if ((await stat(join(output, file))).size > 0) nonempty.push(file)
+}
+const complete = Number(process.env.EXIT_CODE) === 0 && nonempty.length > 0
+await writeFile(join(output, 'terminal.json'), JSON.stringify({
+  schema_version: 1,
+  status: complete ? 'complete' : 'apparatus',
+  terminal: complete,
+  exit_code: Number(process.env.EXIT_CODE),
+  family: process.env.DSH_RUN_FAMILY,
+  raw_session_files: files.sort(),
+  nonempty_raw_session_files: nonempty.sort(),
+}) + '\n')
+NODE
 exit "$status"

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import asdict, fields
+import difflib
 import hashlib
 import json
 from pathlib import Path
@@ -26,6 +27,16 @@ CAPSULE = "b" * 40
 PARENT = "c" * 40
 
 
+def _git_reference_diff(old, new, path="pkg/module.py"):
+    body = "".join(difflib.unified_diff(
+        old.splitlines(keepends=True),
+        new.splitlines(keepends=True),
+        fromfile=f"a/{path}",
+        tofile=f"b/{path}",
+    ))
+    return f"diff --git a/{path} b/{path}\nindex 1111111..2222222 100644\n{body}"
+
+
 def _alternate_request(source_paths=None):
     source_paths = source_paths or {
         ".git/config": b"[core]\n",
@@ -47,9 +58,11 @@ def _alternate_request(source_paths=None):
     )
 
 
-def _semantic_request(source, regions, reference_source_diff="reference"):
+def _semantic_request(source, regions, reference_source_diff=None):
     path = "pkg/module.py"
     rendered = render_region(source, regions)
+    if reference_source_diff is None:
+        reference_source_diff = _git_reference_diff(source, source.replace("left = x", "left = x + 2"))
     return SemanticRequest(
         capsule_sha=CAPSULE,
         parent_sha=PARENT,
@@ -83,7 +96,7 @@ def test_typed_requests_exclude_hidden_context_fields_and_plan_is_complete():
         plugin_sha256=SHA256,
         image_digest="sha256:" + SHA256,
         source_tree_sha256=SHA256,
-        allowed_evidence_paths=("raw/session.jsonl", "terminal.json"),
+        allowed_evidence_paths=("raw/session.jsonl", "terminal.json", "audit.json"),
         allowed_write_paths=("pkg/module.py",),
         required_terminal_artifacts=("raw/session.jsonl", "terminal.json", "audit.json"),
     )
@@ -94,6 +107,61 @@ def test_typed_requests_exclude_hidden_context_fields_and_plan_is_complete():
     assert canonical["wall_timeout_seconds"] == 900
     assert set(plan.required_terminal_artifacts) == {"raw/session.jsonl", "terminal.json", "audit.json"}
     assert plan.plan_sha256() == plan.plan_sha256()
+
+
+@pytest.mark.parametrize(
+    "unsafe_path",
+    [
+        "C:/escape.py",
+        r"C:\\escape.py",
+        "//server/share/escape.py",
+        r"\\server\\share\\escape.py",
+        "/root/escape.py",
+        r"\root\escape.py",
+        "../escape.py",
+        "pkg/../../escape.py",
+    ],
+)
+def test_typed_requests_reject_host_specific_and_parent_escape_paths(unsafe_path):
+    with pytest.raises(ValueError):
+        _alternate_request({"pkg/module.py": b"value = 1\n", unsafe_path: b"value = 2\n"})
+
+
+def test_staging_rejects_a_destination_symlink_instead_of_writing_outside(tmp_path):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    destination = tmp_path / "destination-link"
+    try:
+        destination.symlink_to(outside, target_is_directory=True)
+    except OSError as exc:
+        pytest.skip(f"symlinks unavailable: {exc}")
+    with pytest.raises(ValueError, match="destination"):
+        stage_alternate_workspace(_alternate_request({"pkg/module.py": b"value = 1\n"}), destination)
+
+
+def test_treatment_plan_requires_safe_terminal_artifacts_within_evidence_allowlist():
+    common = dict(
+        family="semantic",
+        immutable_key="exp:case:semantic:artifact",
+        prompt_sha256=SHA256,
+        profile_sha256=SHA256,
+        plugin_sha256=SHA256,
+        image_digest="sha256:" + SHA256,
+        source_tree_sha256=SHA256,
+        allowed_write_paths=("pkg/module.py",),
+    )
+    with pytest.raises(ValueError, match="required_terminal_artifacts"):
+        DshTreatmentPlan(
+            **common,
+            allowed_evidence_paths=("terminal.json",),
+            required_terminal_artifacts=("raw/session.jsonl",),
+        )
+    with pytest.raises(ValueError, match="repository-relative"):
+        DshTreatmentPlan(
+            **common,
+            allowed_evidence_paths=("terminal.json", "C:/escape.json"),
+            required_terminal_artifacts=("terminal.json",),
+        )
 
 
 def test_alternate_staging_is_source_only_and_returns_preimage_snapshot(tmp_path):
@@ -150,6 +218,45 @@ def test_finalize_semantic_maps_disjoint_regions_and_records_claim(tmp_path):
     assert result.claim["confidence"] == "medium"
 
 
+def test_finalize_semantic_rejects_reference_equivalent_git_diff_without_reference_sources(tmp_path):
+    path = "pkg/module.py"
+    source = "def value(x):\n    left = x\n    return left\n"
+    reference = "def value(x):\n    left = x + 1\n    return left\n"
+    regions = [Region(1, 3, "function", "value")]
+    request = _semantic_request(source, regions, _git_reference_diff(source, reference, path))
+    edited = {path: render_region(reference, regions)}
+    with pytest.raises(SemanticValidationError, match="reference_equivalent"):
+        finalize_semantic(
+            request,
+            {path: source},
+            edited,
+            claim={
+                "why_wrong": "changes the boundary",
+                "distinguishing_input": "value(3)",
+                "confidence": "medium",
+            },
+        )
+
+
+def test_finalize_semantic_rejects_malformed_reference_diff_closed(tmp_path):
+    path = "pkg/module.py"
+    source = "def value(x):\n    left = x\n    return left\n"
+    regions = [Region(1, 3, "function", "value")]
+    request = _semantic_request(source, regions, "diff --git a/pkg/module.py b/pkg/module.py\n@@ malformed")
+    edited = {path: render_region("def value(x):\n    left = x + 1\n    return left\n", regions)}
+    with pytest.raises(SemanticValidationError, match="reference_invalid"):
+        finalize_semantic(
+            request,
+            {path: source},
+            edited,
+            claim={
+                "why_wrong": "changes the boundary",
+                "distinguishing_input": "value(3)",
+                "confidence": "medium",
+            },
+        )
+
+
 def test_drift_guard_rejects_changes_outside_the_frozen_regions():
     source = "header = 1\ndef value(x):\n    return x\nfooter = 2\n"
     changed_outside = "header = 9\ndef value(x):\n    return x\nfooter = 2\n"
@@ -203,6 +310,11 @@ def test_finalize_semantic_fails_closed_for_invalid_results(
 def test_semantic_claim_requires_nonempty_distinguishing_input_and_frozen_confidence():
     with pytest.raises(SemanticValidationError):
         validate_semantic_claim({"why_wrong": "wrong", "distinguishing_input": "", "confidence": "high"})
+    for placeholder in ("n/a", "na", "unknown", "none", "same"):
+        with pytest.raises(SemanticValidationError):
+            validate_semantic_claim({"why_wrong": placeholder, "distinguishing_input": "value(0)", "confidence": "high"})
+        with pytest.raises(SemanticValidationError):
+            validate_semantic_claim({"why_wrong": "wrong", "distinguishing_input": placeholder, "confidence": "high"})
     with pytest.raises(SemanticValidationError):
         validate_semantic_claim({"why_wrong": "wrong", "distinguishing_input": "x", "confidence": "certain"})
     assert validate_semantic_claim(

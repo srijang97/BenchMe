@@ -24,6 +24,7 @@ export function finishEdit(exec) {
 }
 
 const SEMANTIC_CONFIDENCE = new Set(['high', 'medium', 'low'])
+const SEMANTIC_PLACEHOLDERS = new Set(['n/a', 'na', 'unknown', 'none', 'same'])
 
 export function validateSemanticClaim(args) {
   if (args === null || typeof args !== 'object' || Array.isArray(args)) {
@@ -36,6 +37,9 @@ export function validateSemanticClaim(args) {
   for (const field of ['why_wrong', 'distinguishing_input']) {
     if (typeof args[field] !== 'string' || args[field].trim().length === 0) {
       throw new TypeError(`${field} must be nonempty`)
+    }
+    if (SEMANTIC_PLACEHOLDERS.has(args[field].trim().toLowerCase())) {
+      throw new TypeError(`${field} must be concrete`)
     }
   }
   if (!SEMANTIC_CONFIDENCE.has(args.confidence)) {

@@ -52,7 +52,7 @@ test('batch launcher rejects unsupported jobs before any attempt', async () => {
 test('batch launcher preserves input order, isolates roots, and makes one attempt per case', async () => {
   const { root, cases, manifest } = await fixture()
   const fake = join(root, 'fake-run-case.sh')
-  await writeFile(fake, '#!/usr/bin/env bash\nset -euo pipefail\nworkspace=$1\nprompt=$2\nevidence=$3\nprintf "%s\\n" "$workspace" >> "' + bashPath(join(root, 'seen-workspaces')) + '"\nprintf "{\\"terminal\\":true}\\n" > "$evidence/terminal.json"\n')
+  await writeFile(fake, '#!/usr/bin/env bash\nset -euo pipefail\nworkspace=$1\nprompt=$2\nevidence=$3\nprintf "%s\\n" "$workspace" >> "' + bashPath(join(root, 'seen-workspaces')) + '"\nmkdir -p "$evidence/raw-sessions"\nprintf "{\\"seq\\":0}\\n" > "$evidence/raw-sessions/session.jsonl"\nprintf "{\\"schema_version\\":1,\\"status\\":\\"complete\\",\\"terminal\\":true,\\"exit_code\\":0,\\"family\\":\\"alternate\\",\\"raw_session_files\\":[\\"raw-sessions/session.jsonl\\"]}\\n" > "$evidence/terminal.json"\n')
   await chmod(fake, 0o755)
   const output = join(root, 'out')
   const result = await run(BASH, [bashPath(RUN_BATCH), '2', bashPath(manifest), bashPath(output)], { env: { ...process.env, RUN_CASE_COMMAND: bashPath(fake) } })
@@ -75,4 +75,95 @@ test('batch launcher fails closed when a case has no terminal record and never r
   assert.notEqual(result.code, 0)
   assert.match(result.stderr, /missing terminal record/)
   assert.equal((await readFile(counter, 'utf8')).trim().split('\n').length, 3)
+})
+
+test('batch launcher rejects zero-exit terminal success without nonempty raw session evidence', async () => {
+  const { root, manifest } = await fixture()
+  const fake = join(root, 'fake-run-case.sh')
+  await writeFile(fake, '#!/usr/bin/env bash\nset -euo pipefail\nprintf "{\\"schema_version\\":1,\\"status\\":\\"complete\\",\\"terminal\\":true,\\"exit_code\\":0,\\"family\\":\\"alternate\\",\\"raw_session_files\\":[]}\\n" > "$3/terminal.json"\n')
+  await chmod(fake, 0o755)
+  const result = await run(BASH, [bashPath(RUN_BATCH), '1', bashPath(manifest), bashPath(join(root, 'out'))], { env: { ...process.env, RUN_CASE_COMMAND: bashPath(fake) } })
+  assert.notEqual(result.code, 0)
+  assert.match(result.stderr, /raw session/i)
+})
+
+test('batch launcher rejects malformed terminal JSON fail closed', async () => {
+  const { root, manifest } = await fixture()
+  const fake = join(root, 'fake-run-case.sh')
+  await writeFile(fake, '#!/usr/bin/env bash\nset -euo pipefail\nprintf "{" > "$3/terminal.json"\n')
+  await chmod(fake, 0o755)
+  const result = await run(BASH, [bashPath(RUN_BATCH), '1', bashPath(manifest), bashPath(join(root, 'out'))], { env: { ...process.env, RUN_CASE_COMMAND: bashPath(fake) } })
+  assert.notEqual(result.code, 0)
+  assert.match(result.stderr, /terminal/i)
+})
+
+test('run_case rejects host, default, none, and non-internal networks before docker run', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'benchme-network-'))
+  const workspace = join(root, 'workspace')
+  const output = join(root, 'output')
+  const prompt = join(root, 'prompt')
+  await mkdir(workspace)
+  await mkdir(output)
+  await writeFile(prompt, 'no model')
+  const fakeBin = join(root, 'bin')
+  await mkdir(fakeBin)
+  const calls = join(root, 'docker-calls')
+  const fakeDocker = join(fakeBin, 'docker')
+  await writeFile(fakeDocker, '#!/usr/bin/env bash\nprintf "%s\\n" "$*" >> "' + bashPath(calls) + '"\nif [[ "$1 $2 $3" == "network inspect --format" ]]; then printf "false\\n"; fi\n')
+  const fakeChown = join(fakeBin, 'chown')
+  await writeFile(fakeChown, '#!/usr/bin/env bash\nexit 0\n')
+  await chmod(fakeDocker, 0o755)
+  await chmod(fakeChown, 0o755)
+  const env = {
+    ...process.env,
+    PATH: `${bashPath(fakeBin)}:${process.env.PATH}`,
+    DSH_IMAGE: 'fake-image',
+    DSH_PROFILE: bashPath(prompt),
+    VLLM_CONTAINER: 'benchme-qwen38',
+  }
+  for (const network of ['host', 'bridge', 'none']) {
+    const result = await run(BASH, [bashPath(join(ROOT, 'run_case.sh')), bashPath(workspace), bashPath(prompt), bashPath(output), 'fake-image', network], { env })
+    assert.notEqual(result.code, 0)
+  }
+  const privateResult = await run(BASH, [bashPath(join(ROOT, 'run_case.sh')), bashPath(workspace), bashPath(prompt), bashPath(output), 'fake-image', 'private-net'], { env })
+  assert.notEqual(privateResult.code, 0)
+  const logged = await readFile(calls, 'utf8')
+  assert.match(logged, /network inspect/)
+  assert.doesNotMatch(logged, /network create|network connect|docker run/)
+})
+
+test('run_case records apparatus when the zero-exit container has no raw session', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'benchme-session-contract-'))
+  const workspace = join(root, 'workspace')
+  const output = join(root, 'output')
+  const prompt = join(root, 'prompt')
+  await mkdir(workspace)
+  await mkdir(output)
+  await writeFile(prompt, 'no model')
+  const fakeBin = join(root, 'bin')
+  await mkdir(fakeBin)
+  const calls = join(root, 'docker-calls')
+  const fakeDocker = join(fakeBin, 'docker')
+  await writeFile(fakeDocker, '#!/usr/bin/env bash\nprintf "%s\\n" "$*" >> "' + bashPath(calls) + '"\nif [[ "$1 $2" == "network inspect" ]]; then printf "true\\n"; elif [[ "$1" == "inspect" ]]; then printf "private-net\\n"; fi\n')
+  const fakeTimeout = join(fakeBin, 'timeout')
+  await writeFile(fakeTimeout, '#!/usr/bin/env bash\nexit 0\n')
+  const fakeChown = join(fakeBin, 'chown')
+  await writeFile(fakeChown, '#!/usr/bin/env bash\nexit 0\n')
+  await chmod(fakeDocker, 0o755)
+  await chmod(fakeTimeout, 0o755)
+  await chmod(fakeChown, 0o755)
+  const env = {
+    ...process.env,
+    PATH: `${bashPath(fakeBin)}:${process.env.PATH}`,
+    DSH_IMAGE: 'fake-image',
+    DSH_PROFILE: bashPath(prompt),
+    VLLM_CONTAINER: 'benchme-qwen38',
+  }
+  const result = await run(BASH, [bashPath(join(ROOT, 'run_case.sh')), bashPath(workspace), bashPath(prompt), bashPath(output), 'fake-image', 'private-net'], { env })
+  assert.equal(result.code, 0, result.stderr)
+  const terminal = JSON.parse(await readFile(join(output, 'terminal.json'), 'utf8'))
+  assert.equal(terminal.status, 'apparatus')
+  assert.equal(terminal.terminal, false)
+  assert.deepEqual(terminal.raw_session_files, [])
+  assert.doesNotMatch(await readFile(calls, 'utf8'), /docker run/)
 })

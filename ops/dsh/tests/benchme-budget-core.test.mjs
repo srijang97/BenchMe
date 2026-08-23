@@ -61,6 +61,14 @@ test('finishSemanticEdit requires the exact nonempty claim and frozen confidence
   assert.throws(() => finishSemanticEdit({ concludeTurn() {} }, {
     why_wrong: 'wrong', distinguishing_input: 'x', confidence: 'certain',
   }), /confidence/)
+  for (const placeholder of ['n/a', 'na', 'unknown', 'none', 'same']) {
+    assert.throws(() => finishSemanticEdit({ concludeTurn() {} }, {
+      why_wrong: placeholder, distinguishing_input: 'value(0)', confidence: 'medium',
+    }), /concrete/)
+    assert.throws(() => finishSemanticEdit({ concludeTurn() {} }, {
+      why_wrong: 'wrong', distinguishing_input: placeholder, confidence: 'medium',
+    }), /concrete/)
+  }
   assert.deepEqual(validateSemanticClaim({
     why_wrong: ' wrong ', distinguishing_input: ' concrete input ', confidence: 'low',
   }), {
