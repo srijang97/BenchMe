@@ -299,6 +299,9 @@ def validate_v4_spec_handoff(
     expected_spec_prompt_sha256: str | None = None,
     expected_dsh_task_prompt_sha256: str | None = None,
     expected_provenance_sha256: str | None = None,
+    expected_capsule_sha256: str | None = None,
+    expected_parent_sha256: str | None = None,
+    expected_child_sha256: str | None = None,
 ) -> dict[str, Any]:
     """Validate the durable v4 Qwen handoff required by the alternate gate.
 
@@ -361,6 +364,13 @@ def validate_v4_spec_handoff(
         raise ValueError("v4 handoff DSH task prompt hash mismatch")
     if expected_provenance_sha256 is not None and handoff["provenance_sha256"] != expected_provenance_sha256:
         raise ValueError("v4 handoff provenance hash mismatch")
+    for field, expected in (
+        ("capsule_sha256", expected_capsule_sha256),
+        ("parent_sha256", expected_parent_sha256),
+        ("child_sha256", expected_child_sha256),
+    ):
+        if expected is not None and handoff[field] != expected:
+            raise ValueError(f"v4 handoff {field} identity mismatch")
     if handoff["terminal"] is not True or handoff["attempt_count"] != 1 or handoff["retry_count"] != 0:
         raise ValueError("v4 handoff is not a durable single-attempt terminal record")
     return dict(handoff)
@@ -420,7 +430,12 @@ def build_bounded_read_contract(
     spec_hash = hashlib.sha256(accepted_spec.encode("utf-8")).hexdigest()
     v4 = None
     if v4_spec_handoff is not None:
-        validated_v4 = validate_v4_spec_handoff(v4_spec_handoff)
+        validated_v4 = validate_v4_spec_handoff(
+            v4_spec_handoff,
+            expected_capsule_sha256=capsule,
+            expected_parent_sha256=parent,
+            expected_child_sha256=capsule,
+        )
         if validated_v4["spec_sha256"] != spec_hash:
             raise ValueError("v4 handoff/specification hash mismatch")
         v4 = {
@@ -530,8 +545,16 @@ def validate_bounded_read_contract(contract: Mapping[str, Any], *, require_final
             expected_spec_prompt_sha256=context["spec_prompt_sha256"],
             expected_dsh_task_prompt_sha256=context["dsh_task_prompt_sha256"],
             expected_provenance_sha256=context["provenance_sha256"],
+            expected_capsule_sha256=identity["capsule_sha256"],
+            expected_parent_sha256=identity["parent_sha256"],
+            expected_child_sha256=identity["child_sha256"],
         )
-        if context["context_version"] != "bounded-spec-context-v4" or context["lint_version"] != "spec-leak-lint-v2":
+        if (
+            context["context_version"] != "bounded-spec-context-v4"
+            or context["lint_version"] != "spec-leak-lint-v2"
+            or context["lint_sha256"] != prompts.SPEC_LEAK_LINT_V2_SHA256
+            or context["lint_sha256"] != validated_handoff["leak_lint_sha256"]
+        ):
             raise ValueError("v4 spec context version mismatch")
         _bounded_hash(context["context_sha256"], "v4_spec_context.context_sha256")
         _bounded_hash(context["spec_prompt_sha256"], "v4_spec_context.spec_prompt_sha256")

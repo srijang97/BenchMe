@@ -880,6 +880,14 @@ def _start_qwen_run(recipe_path, experiment_id, capsules_path=None, frozen_sourc
     if not experiment_id:
         raise ValueError("Qwen live runs require an explicit experiment ID")
     recipe = inference.load_recipe(recipe_path)
+    if experiment_id in {
+        qwen_spec_context.SPEC_INPUT_EXPERIMENT_ID,
+        qwen_spec_context.ALTERNATE_EXPERIMENT_ID,
+    }:
+        try:
+            qwen_spec_context.validate_pinned_v4_recipe(recipe, recipe_path)
+        except qwen_spec_context.TokenizerMismatch as exc:
+            raise ValueError(str(exc)) from exc
     if recipe.identity["provider"] != "qwen":
         raise ValueError("Qwen live runs require a recipe whose provider is qwen")
     endpoint_env = recipe.server["base_url_env"]

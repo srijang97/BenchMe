@@ -135,7 +135,7 @@ def test_context_overflow_is_preprovider_and_does_not_return_partial_paths():
 
 def test_context_limits_are_exact_and_tokenizer_identity_is_pinned():
     assert CONTEXT_LIMITS == {"regions_per_path": 4, "regions_total": 8, "source_lines": 600, "source_bytes": 24000, "prompt_tokens": 8192}
-    assert tokenizer_identity_sha256(TOKENIZER_IDENTITY) == "7452d434d3e17ffb653c385435c8378f20122174c5fbb001f87d5f15678ff62d"
+    assert tokenizer_identity_sha256(TOKENIZER_IDENTITY) == "759bd3366ecac4a2e0dcd307ac758476a709f045af4f80201fe9e020823bfc24"
     bad = dict(TOKENIZER_IDENTITY)
     bad["revision"] = "wrong"
     with pytest.raises(TokenizerMismatch):

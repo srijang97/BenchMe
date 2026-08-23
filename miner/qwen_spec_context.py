@@ -28,6 +28,9 @@ CONTEXT_VERSION = "bounded-spec-context-v4"
 LINT_V2_VERSION = prompts.SPEC_LEAK_LINT_V2_VERSION
 SPEC_INPUT_EXPERIMENT_ID = "qwen38-task5-alternate-bounded-read-spec-input-v4"
 ALTERNATE_EXPERIMENT_ID = "qwen38-task5-alternate-bounded-read-3case-v4"
+PINNED_RECIPE_PATH = Path(__file__).resolve().parent / "recipes/qwen3.8-27b-bf16-nonthinking-single-attempt-v3.json"
+PINNED_RECIPE_CANONICAL_SHA256 = "75d7faf34d814551a5005ed89ee742e82d9650f453901b26af5049ab4786d94c"
+PINNED_RECIPE_RAW_SHA256 = "5362a3ec31a6e0a1aec1dc5b85a5f52927b1f2403bf17ba64b52538401a1b57e"
 PRIOR_VALID_CAPSULES = frozenset(
     {
         "09d2036f872e5ab2a8df229c6315311d2ec454b9",
@@ -63,13 +66,13 @@ TOKENIZER_IDENTITY = MappingProxyType(
         "engine_version": "0.27.1",
         "engine_commit": "6e448d0ea9bf3d88d898b65449ca6dc2aec170ac",
         "tokenize_endpoint": "/tokenize",
-        "recipe_canonical_sha256_nonthinking": "5be63326db5a072b6c6d317e0978b24d38229318252e5367b1e031ee4adeba80",
+        "recipe_canonical_sha256_nonthinking": PINNED_RECIPE_CANONICAL_SHA256,
         "recipe_canonical_sha256_thinking": "c1e31e432af1567452051a644845bf50c0bb44bf8343612995134968b902afff",
         "add_special_tokens": False,
         "chat_template_applied": True,
     }
 )
-TOKENIZER_SHA256 = "7452d434d3e17ffb653c385435c8378f20122174c5fbb001f87d5f15678ff62d"
+TOKENIZER_SHA256 = "759bd3366ecac4a2e0dcd307ac758476a709f045af4f80201fe9e020823bfc24"
 # This is the hash of the locally cached tokenizer artifact attested by the
 # preregistration.  It is deliberately separate from TOKENIZER_SHA256, which
 # identifies the structured tokenizer apparatus record.
@@ -148,6 +151,7 @@ class BoundedSpecContext:
     context_sha256: str | None = None
     token_ids_sha256: str | None = None
     token_ids_count: int | None = None
+    token_ids: tuple[int, ...] | None = None
     exact_messages_sha256: str | None = None
     chat_template_sha256: str | None = None
     provenance_sha256: str | None = None
@@ -191,6 +195,30 @@ def tokenizer_identity_sha256(identity: Mapping[str, Any]) -> str:
     if digest != TOKENIZER_SHA256:
         raise TokenizerMismatch("tokenizer identity digest does not match the committed tokenizer artifact")
     return digest
+
+
+def validate_pinned_v4_recipe(recipe: Any | None = None, recipe_path: Path | str | None = None) -> Any:
+    """Attest the exact active v3 recipe before tokenizer/provider use."""
+
+    path = Path(recipe_path) if recipe_path is not None else PINNED_RECIPE_PATH
+    try:
+        raw = path.read_bytes()
+        try:
+            from . import inference
+        except ImportError:  # pragma: no cover - script import compatibility
+            import inference  # type: ignore
+        loaded = inference.load_recipe(path)
+    except (ImportError, OSError, ValueError) as exc:
+        raise TokenizerMismatch("pinned v4 recipe is unavailable") from exc
+    if hashlib.sha256(raw).hexdigest() != PINNED_RECIPE_RAW_SHA256:
+        raise TokenizerMismatch("pinned v4 recipe raw hash mismatch")
+    if loaded.recipe_hash != PINNED_RECIPE_CANONICAL_SHA256:
+        raise TokenizerMismatch("pinned v4 recipe canonical hash mismatch")
+    if recipe is not None and getattr(recipe, "recipe_hash", None) != PINNED_RECIPE_CANONICAL_SHA256:
+        raise TokenizerMismatch("active v4 recipe canonical hash mismatch")
+    if recipe is not None and getattr(recipe, "recipe_hash", None) != loaded.recipe_hash:
+        raise TokenizerMismatch("active v4 recipe object/path mismatch")
+    return loaded
 
 
 def _count_tokens(tokenizer: Any, prompt: str) -> int:
@@ -611,6 +639,8 @@ def build_v4_freeze_record(
             raise SpecContextError(f"capsule {sha} context capsule identity mismatch")
         if context.parent_sha256 is not None and context.parent_sha256 != row["parent"]:
             raise SpecContextError(f"capsule {sha} context parent identity mismatch")
+        if bound_contexts and context.token_ids is None:
+            raise SpecContextError(f"capsule {sha} context has no frozen token IDs")
         raw_paths = row.get("source_paths", row.get("source_files", ()))
         declared_paths = tuple(
             item.get("path") if isinstance(item, Mapping) else item
@@ -638,6 +668,7 @@ def build_v4_freeze_record(
                 "tokenizer_sha256": context.tokenizer_sha256,
                 "token_ids_sha256": context.token_ids_sha256,
                 "token_ids_count": context.token_ids_count,
+                "token_ids": list(context.token_ids or ()),
                 "exact_messages_sha256": context.exact_messages_sha256,
                 "chat_template_sha256": context.chat_template_sha256,
                 "provenance_sha256": context.provenance_sha256,
@@ -994,14 +1025,7 @@ def build_git_bound_source_bundle(
 
 
 def _recipe_for_pinned_tokenizer():
-    try:
-        from . import inference
-        return inference.load_recipe(
-            Path(__file__).resolve().parent
-            / "recipes/qwen3.8-27b-bf16-nonthinking-single-attempt-v3.json"
-        )
-    except (ImportError, OSError, ValueError) as exc:
-        raise TokenizerMismatch("pinned Qwen recipe is unavailable") from exc
+    return validate_pinned_v4_recipe()
 
 
 def count_pinned_qwen_tokens(
@@ -1028,14 +1052,13 @@ def count_pinned_qwen_tokens(
         raise TokenizerMismatch("loaded tokenizer identity mismatch")
     if getattr(tokenizer, "benchme_tokenizer_artifact_sha256", None) != TOKENIZER_ARTIFACT_SHA256:
         raise TokenizerMismatch("loaded tokenizer artifact mismatch")
+    recipe = validate_pinned_v4_recipe(recipe)
     template = getattr(tokenizer, "chat_template", None)
     if not isinstance(template, str) or not template:
         raise TokenizerMismatch("tokenizer chat template is unavailable")
     template_sha = hashlib.sha256(template.encode("utf-8")).hexdigest()
     if tokenizer_attestation.get("chat_template_sha256") != template_sha:
         raise TokenizerMismatch("tokenizer chat template hash mismatch")
-    if recipe is None:
-        recipe = _recipe_for_pinned_tokenizer()
     identity = getattr(recipe, "identity", {})
     sampling = getattr(recipe, "sampling", {})
     if (
@@ -1180,6 +1203,7 @@ def build_bounded_spec_context_from_bundle(
         context_sha256=context_hash,
         token_ids_sha256=tokenized.token_ids_sha256,
         token_ids_count=tokenized.token_count,
+        token_ids=tokenized.token_ids,
         exact_messages_sha256=tokenized.messages_sha256,
         chat_template_sha256=tokenized.chat_template_sha256,
         provenance_sha256=hashlib.sha256(
@@ -1370,6 +1394,7 @@ def load_verified_v4_freeze(
     allowed_ids = {SPEC_INPUT_EXPERIMENT_ID, ALTERNATE_EXPERIMENT_ID}
     if experiment_id not in allowed_ids:
         raise SpecContextError("v4 freeze requires an exact preregistered experiment ID")
+    validate_pinned_v4_recipe()
     if (
         record.get("context_version") != CONTEXT_VERSION
         or record.get("tokenizer_identity") != dict(TOKENIZER_IDENTITY)
@@ -1402,10 +1427,11 @@ def load_verified_v4_freeze(
     capsule_ids = [case.get("capsule_sha") for case in cases if isinstance(case, dict)]
     if len(capsule_ids) != 3 or len(set(capsule_ids)) != 3 or any(item in PRIOR_VALID_CAPSULES for item in capsule_ids):
         raise SpecContextError("persisted v4 freeze has reused or prior capsule identities")
-    if experiment_id == SPEC_INPUT_EXPERIMENT_ID and record.get("spec_input_experiment_id") != experiment_id:
-        raise SpecContextError("persisted v4 spec freeze identity mismatch")
-    if experiment_id == ALTERNATE_EXPERIMENT_ID and record.get("alternate_experiment_id") != experiment_id:
-        raise SpecContextError("persisted v4 alternate freeze identity mismatch")
+    if (
+        record.get("spec_input_experiment_id") != SPEC_INPUT_EXPERIMENT_ID
+        or record.get("alternate_experiment_id") != ALTERNATE_EXPERIMENT_ID
+    ):
+        raise SpecContextError("persisted v4 freeze must bind both active experiment IDs")
     for index, case in enumerate(cases):
         if not isinstance(case, dict):
             raise SpecContextError("persisted v4 case is malformed")
@@ -1438,7 +1464,7 @@ def load_verified_v4_freeze(
             region_counts[region[0]] = region_counts.get(region[0], 0) + 1
         if any(count > CONTEXT_LIMITS["regions_per_path"] for count in region_counts.values()):
             raise SpecContextError("persisted v4 per-path region cap mismatch")
-        if isinstance(case.get("prompt_tokens"), bool) or not isinstance(case.get("prompt_tokens"), int) or case["prompt_tokens"] > CONTEXT_LIMITS["prompt_tokens"]:
+        if isinstance(case.get("prompt_tokens"), bool) or not isinstance(case.get("prompt_tokens"), int) or case["prompt_tokens"] < 0 or case["prompt_tokens"] > CONTEXT_LIMITS["prompt_tokens"]:
             raise SpecContextError("persisted v4 prompt token cap mismatch")
         for field in ("subject_sha256", "source_diff_sha256", "exact_messages_sha256", "chat_template_sha256", "provenance_sha256"):
             if not isinstance(case.get(field), str) or not re.fullmatch(r"[0-9a-f]{64}", case[field]):
@@ -1464,9 +1490,18 @@ def load_verified_v4_freeze(
                     raise SpecContextError(f"persisted v4 {map_name} digest mismatch: {path_name}")
         if isinstance(case.get("token_ids_count"), bool) or not isinstance(case.get("token_ids_count"), int) or case["token_ids_count"] < 0:
             raise SpecContextError("persisted v4 token ID count is invalid")
+        if case["prompt_tokens"] != case["token_ids_count"]:
+            raise SpecContextError("persisted v4 prompt/token count mismatch")
+        token_ids = case.get("token_ids")
+        if not isinstance(token_ids, list) or any(isinstance(item, bool) or not isinstance(item, int) or item < 0 for item in token_ids):
+            raise SpecContextError("persisted v4 token IDs are missing or invalid")
+        if len(token_ids) != case["token_ids_count"]:
+            raise SpecContextError("persisted v4 token ID count does not match token IDs")
         for field in ("token_ids_sha256", "exact_messages_sha256", "chat_template_sha256"):
             if not isinstance(case.get(field), str) or not re.fullmatch(r"[0-9a-f]{64}", case[field]):
                 raise SpecContextError(f"persisted v4 {field} is invalid")
+        if hashlib.sha256(_canonical_json_bytes(token_ids)).hexdigest() != case["token_ids_sha256"]:
+            raise SpecContextError("persisted v4 token ID hash mismatch")
         if case.get("tokenizer_sha256") != TOKENIZER_SHA256:
             raise SpecContextError("persisted v4 case tokenizer identity mismatch")
         if case.get("lint_version") != LINT_V2_VERSION or case.get("lint_sha256") != prompts.SPEC_LEAK_LINT_V2_SHA256:

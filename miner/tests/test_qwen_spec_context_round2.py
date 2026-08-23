@@ -2,10 +2,13 @@ from __future__ import annotations
 
 import hashlib
 import json
+from dataclasses import replace
+from pathlib import Path
 
 import pytest
 
 from miner import deepseek_harness, prompts
+from miner import generate, inference
 from miner.deepseek_harness import bounded_read_snapshot_sha256, parse_dsh_session
 from miner.qwen_spec_context import (
     ALTERNATE_EXPERIMENT_ID,
@@ -15,6 +18,9 @@ from miner.qwen_spec_context import (
     TOKENIZER_ARTIFACT_SHA256,
     TOKENIZER_IDENTITY,
     TOKENIZER_SHA256,
+    PINNED_RECIPE_CANONICAL_SHA256,
+    PINNED_RECIPE_PATH,
+    PINNED_RECIPE_RAW_SHA256,
     GitBoundSourceBundle,
     PRIOR_VALID_CAPSULES,
     PRIOR_VALID_EXPERIMENTS,
@@ -186,6 +192,21 @@ def test_v4_cross_binding_rejects_each_identity_tamper(field):
         deepseek_harness.validate_bounded_read_contract(tampered)
 
 
+@pytest.mark.parametrize("field", ["capsule_sha256", "parent_sha256", "child_sha256"])
+def test_v4_cross_binding_rejects_handoff_source_identity_tamper(field):
+    contract = _v4_contract()
+    contract["v4_spec_context"]["handoff"][field] = "c" * 40
+    with pytest.raises(ValueError, match="identity|capsule|parent|child|v4"):
+        deepseek_harness.validate_bounded_read_contract(contract)
+
+
+def test_v4_cross_binding_rejects_non_active_context_lint_hash():
+    contract = _v4_contract()
+    contract["v4_spec_context"]["lint_sha256"] = "f" * 64
+    with pytest.raises(ValueError, match="lint|identity|hash|v4"):
+        deepseek_harness.validate_bounded_read_contract(contract)
+
+
 def _minimal_freeze() -> dict:
     apparatus, image_digest = current_v4_apparatus_hashes()
     cases = []
@@ -200,6 +221,7 @@ def _minimal_freeze() -> dict:
                 "child_sha": f"{index:040x}",
                 "slot": slot,
                 "source_paths": [f"pkg/{index}.py"],
+                "represented_paths": [f"pkg/{index}.py"],
                 "subject_sha256": "a" * 64,
                 "parent_file_sha256": {f"pkg/{index}.py": "b" * 64},
                 "child_file_sha256": {f"pkg/{index}.py": "c" * 64},
@@ -208,10 +230,12 @@ def _minimal_freeze() -> dict:
                 "context_text": context,
                 "spec_prompt": prompt,
                 "spec_prompt_sha256": _sha(prompt),
+                "dsh_task_prompt_sha256": "0" * 64,
                 "context_sha256": _sha(context),
                 "tokenizer_sha256": TOKENIZER_SHA256,
-                "token_ids_sha256": "d" * 64,
+                "token_ids_sha256": _sha(json.dumps([11, 22, 33], separators=(",", ":"))),
                 "token_ids_count": 3,
+                "token_ids": [11, 22, 33],
                 "exact_messages_sha256": "e" * 64,
                 "chat_template_sha256": "f" * 64,
                 "provenance_sha256": "0" * 64,
@@ -220,6 +244,7 @@ def _minimal_freeze() -> dict:
                 "prompt_tokens": 3,
                 "source_lines": 1,
                 "source_bytes": len(context),
+                "selected_regions": [[f"pkg/{index}.py", 1, 1, "hunk", "<test>"]],
                 "truncated": False,
             }
         )
@@ -285,3 +310,114 @@ def test_terminal_snapshot_binds_both_prompt_hashes():
     assert telemetry.bounded_read_snapshot == snapshot
     with pytest.raises(ValueError, match="prompt"):
         parse_dsh_session(raw, require_bounded_read=True, expected_contract_sha256="c" * 64, expected_spec_prompt_sha256="f" * 64, expected_dsh_task_prompt_sha256="8" * 64)
+
+
+def _rehash_freeze(record):
+    record["freeze_sha256"] = _sha(
+        json.dumps(
+            {key: value for key, value in record.items() if key != "freeze_sha256"},
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+    )
+    return record
+
+
+@pytest.mark.parametrize("field", ["spec_input_experiment_id", "alternate_experiment_id"])
+def test_freeze_loader_requires_both_active_v4_experiment_ids(field, tmp_path):
+    record = _minimal_freeze()
+    record[field] = "qwen38-task5-alternate-bounded-read-3case-v3"
+    _rehash_freeze(record)
+    path = tmp_path / f"missing-{field}.json"
+    path.write_text(json.dumps(record), encoding="utf-8")
+    requested = ALTERNATE_EXPERIMENT_ID if field == "spec_input_experiment_id" else "qwen38-task5-alternate-bounded-read-spec-input-v4"
+    with pytest.raises(ValueError, match="experiment|active|freeze"):
+        load_verified_v4_freeze(path, experiment_id=requested)
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("prompt_tokens", -1),
+        ("prompt_tokens", True),
+        ("token_ids_count", -1),
+        ("token_ids_count", False),
+        ("prompt_tokens", 2),
+        ("token_ids_count", 2),
+        ("token_ids", None),
+        ("token_ids", [11, True, 33]),
+        ("token_ids", [11, 22]),
+        ("token_ids_sha256", "0" * 64),
+    ],
+)
+def test_freeze_loader_rejects_invalid_prompt_and_token_id_bindings(field, value, tmp_path):
+    record = _minimal_freeze()
+    record["cases"][0][field] = value
+    _rehash_freeze(record)
+    path = tmp_path / f"invalid-{field}-{str(value).replace(' ', '_')}.json"
+    path.write_text(json.dumps(record), encoding="utf-8")
+    with pytest.raises(ValueError, match="token|prompt|count|freeze"):
+        load_verified_v4_freeze(path, experiment_id=ALTERNATE_EXPERIMENT_ID)
+
+
+def test_v4_recipe_canonical_mismatch_fails_before_chat_template():
+    recipe = inference.load_recipe(
+        Path(generate.ROOT) / "recipes/qwen3.8-27b-bf16-nonthinking-single-attempt-v3.json"
+    )
+    wrong_recipe = replace(
+        recipe,
+        recipe_hash="5be63326db5a072b6c6d317e0978b24d38229318252e5367b1e031ee4adeba80",
+    )
+
+    class CountingTokenizer:
+        benchme_tokenizer_identity = dict(TOKENIZER_IDENTITY)
+        benchme_tokenizer_artifact_sha256 = TOKENIZER_ARTIFACT_SHA256
+        chat_template = "<template>"
+
+        def __init__(self):
+            self.calls = 0
+
+        def apply_chat_template(self, *args, **kwargs):
+            self.calls += 1
+            return [11, 22, 33]
+
+    tokenizer = CountingTokenizer()
+    attestation = {
+        "identity": dict(TOKENIZER_IDENTITY),
+        "artifact_sha256": TOKENIZER_ARTIFACT_SHA256,
+        "revision": TOKENIZER_IDENTITY["model_revision"],
+        "chat_template_sha256": _sha(tokenizer.chat_template),
+    }
+    with pytest.raises(ValueError, match="recipe"):
+        from miner.qwen_spec_context import count_pinned_qwen_tokens, TokenizerMismatch
+        count_pinned_qwen_tokens(
+            tokenizer,
+            wrong_recipe,
+            "Describe the behavior.",
+            tokenizer_attestation=attestation,
+        )
+    assert tokenizer.calls == 0
+
+
+def test_v4_provider_rejects_wrong_recipe_before_client_construction(monkeypatch):
+    monkeypatch.setenv("BENCHME_QWEN_BASE_URL", "http://internal.invalid")
+    client_calls = []
+
+    def forbidden_client(*args, **kwargs):
+        client_calls.append((args, kwargs))
+        raise AssertionError("Qwen client must not be constructed")
+
+    monkeypatch.setattr(generate.qwen, "QwenClient", forbidden_client)
+    wrong_path = Path(generate.ROOT) / "recipes/qwen3.8-27b-bf16-nonthinking-v2.json"
+    with pytest.raises(ValueError, match="recipe"):
+        generate._start_qwen_run(
+            str(wrong_path),
+            ALTERNATE_EXPERIMENT_ID,
+            jobs=1,
+        )
+    assert client_calls == []
+
+
+def test_active_v4_recipe_identity_and_raw_hash_are_preregistered():
+    assert TOKENIZER_IDENTITY["recipe_canonical_sha256_nonthinking"] == PINNED_RECIPE_CANONICAL_SHA256
+    assert hashlib.sha256(PINNED_RECIPE_PATH.read_bytes()).hexdigest() == PINNED_RECIPE_RAW_SHA256

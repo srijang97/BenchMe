@@ -56,3 +56,16 @@ test('active v4 cross-binding rejects independent hash tampering', () => {
     assert.throws(() => validateBoundedReadContract(contract), /identity|hash|context|v4/i, field)
   }
 })
+
+test('active v4 cross-binding rejects handoff source identity and lint tampering', () => {
+  for (const field of ['capsule_sha256', 'parent_sha256', 'child_sha256']) {
+    const contract = v4Contract()
+    contract.v4_spec_context.handoff[field] = field === 'parent_sha256' ? 'c'.repeat(40) : 'd'.repeat(40)
+    contract.identity.contract_sha256 = boundedReadContractSha256(contract)
+    assert.throws(() => validateBoundedReadContract(contract), /identity|hash|context|v4/i, field)
+  }
+  const lint = v4Contract()
+  lint.v4_spec_context.lint_sha256 = 'f'.repeat(64)
+  lint.identity.contract_sha256 = boundedReadContractSha256(lint)
+  assert.throws(() => validateBoundedReadContract(lint), /lint|identity|hash/i)
+})
