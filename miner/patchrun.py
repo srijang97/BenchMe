@@ -205,6 +205,11 @@ import quarters
 import record
 import runner
 import validate
+from miner.pytest_identity import (
+    StableStatusMap,
+    UnstableTestIdentity,
+    stable_status_map,
+)
 
 PILOT = (Path(__file__).resolve().parents[1] / 'docs' / 'miner'
          / '2026-08-15-pilot-capsules.json')
@@ -224,6 +229,32 @@ _CANDIDATE_PROVENANCE_FIELDS = (
 
 record_lock = threading.Lock()
 gold_lock = threading.Lock()
+
+
+def compare_gold_stability(first, second):
+    """Return the first GOLD baseline or fail closed before patch verdicts.
+
+    Raw node IDs are deliberately not compared: they remain selectors and
+    evidence, while the stable collection identity and its status/multiplicity
+    determine whether the two GOLD observations are comparable.
+    """
+    try:
+        first_map = (first if isinstance(first, StableStatusMap)
+                     else stable_status_map(first))
+        second_map = (second if isinstance(second, StableStatusMap)
+                      else stable_status_map(second))
+        if len(first_map) != len(second_map):
+            raise UnstableTestIdentity(
+                "stable identity cardinality changed between GOLD runs")
+        if first_map.statuses != second_map.statuses:
+            raise UnstableTestIdentity(
+                "stable identity status changed between GOLD runs")
+        if first_map.multiplicity != second_map.multiplicity:
+            raise UnstableTestIdentity(
+                "stable identity multiplicity changed between GOLD runs")
+        return first_map
+    except UnstableTestIdentity:
+        return "apparatus:unstable_test_identity"
 
 
 def record_append(path, rec):

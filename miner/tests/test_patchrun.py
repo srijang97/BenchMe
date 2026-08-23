@@ -14,6 +14,8 @@ import outcomes
 import patchrun
 import pytest
 
+from miner.pytest_identity import stable_status_map
+
 ORACLE = "tests/test_capsule.py::test_oracle"
 OTHER = "tests/test_capsule.py::test_other"
 
@@ -166,6 +168,46 @@ def test_survived_is_never_the_default_for_an_unrecognised_status():
     assert v1.verdict == "killed"
     v2 = patchrun.decide(_m(phase2_oracle={ORACLE: "mystery"}))
     assert v2.verdict == "unstable"
+
+
+def test_gold_identity_probe_returns_the_stable_baseline_when_maps_match():
+    first = stable_status_map([
+        {"nodeid": ORACLE, "stable_id": "capsule::oracle", "status": "passed"},
+        {"nodeid": OTHER, "stable_id": "capsule::other", "status": "passed"},
+    ])
+    second = stable_status_map([
+        {"nodeid": ORACLE + "[rerun]", "stable_id": "capsule::oracle", "status": "passed"},
+        {"nodeid": OTHER + "[rerun]", "stable_id": "capsule::other", "status": "passed"},
+    ])
+
+    assert patchrun.compare_gold_stability(first, second) == first
+
+
+def test_gold_identity_probe_returns_apparatus_on_cardinality_change():
+    first = stable_status_map([
+        {"nodeid": ORACLE, "stable_id": "capsule::oracle", "status": "passed"},
+        {"nodeid": OTHER, "stable_id": "capsule::other", "status": "passed"},
+    ])
+    second = stable_status_map([
+        {"nodeid": ORACLE, "stable_id": "capsule::oracle", "status": "passed"},
+    ])
+
+    assert patchrun.compare_gold_stability(first, second) == (
+        "apparatus:unstable_test_identity"
+    )
+
+
+def test_gold_identity_probe_returns_apparatus_on_status_change():
+    first = stable_status_map([
+        {"nodeid": ORACLE, "stable_id": "capsule::oracle", "status": "passed"},
+    ])
+    second = stable_status_map([
+        {"nodeid": ORACLE, "stable_id": "capsule::oracle", "status": "failed"},
+    ])
+
+    assert patchrun.compare_gold_stability(first, second) == (
+        "apparatus:unstable_test_identity"
+    )
 
 
 # --------------------------------------------------------------------------

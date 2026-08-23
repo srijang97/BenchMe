@@ -14,7 +14,9 @@ import tempfile
 import os
 import stat
 import sys
+from types import MappingProxyType
 from typing import Any
+from collections.abc import Mapping
 
 from miner.experiment import validate_experiment_id
 from miner.inference import canonical_sha256
@@ -61,6 +63,12 @@ class DshRunPlan:
     wall_timeout_seconds: int
     max_model_steps: int
     max_response_tokens: int
+
+
+@dataclass(frozen=True)
+class WorkspaceSnapshot:
+    manifest: Mapping[str, str]
+    file_bytes: Mapping[str, bytes]
 
 
 @dataclass(frozen=True)
@@ -209,11 +217,14 @@ def _manifest(workspace: Path) -> dict[str, str]:
     return result
 
 
-def stage_parent_workspace(repo: Path | str, parent_sha: str, destination: Path | str) -> dict[str, str]:
+def stage_parent_workspace(
+    repo: Path | str, parent_sha: str, destination: Path | str
+) -> WorkspaceSnapshot:
     repo_path, destination_path = Path(repo), Path(destination)
     if destination_path.exists() and any(destination_path.iterdir()):
         raise ValueError("destination must be empty")
     destination_path.mkdir(parents=True, exist_ok=True)
+    file_bytes: dict[str, bytes] = {}
     listing = subprocess.run(
         ["git", "-C", str(repo_path), "ls-tree", "-r", "-z", parent_sha],
         check=True, capture_output=True,
@@ -237,43 +248,81 @@ def stage_parent_workspace(repo: Path | str, parent_sha: str, destination: Path 
             target.symlink_to(content.decode("utf-8"))
         elif mode == b"100644" or mode == b"100755":
             target.write_bytes(content)
+            file_bytes[relative] = content
         else:
             raise ValueError(f"unsupported tracked mode {mode!r}")
-    return _manifest(destination_path)
+    return WorkspaceSnapshot(
+        manifest=MappingProxyType(dict(_manifest(destination_path))),
+        file_bytes=MappingProxyType(dict(file_bytes)),
+    )
 
 
 def audit_workspace_diff(
-    before_manifest: dict[str, str], workspace: Path | str, allowed_write_paths: tuple[str, ...]
+    before: WorkspaceSnapshot | Mapping[str, str],
+    workspace: Path | str,
+    allowed_write_paths: tuple[str, ...],
 ) -> WorkspaceAudit:
     root = Path(workspace)
     after = _manifest(root)
+    if isinstance(before, WorkspaceSnapshot):
+        before_manifest = before.manifest
+        before_bytes = before.file_bytes
+    else:
+        # Keep old callers fail-closed while they migrate to the byte-preserving
+        # snapshot. Hash-only input cannot produce a truthful preimage diff.
+        before_manifest = before
+        before_bytes = {}
     changed = tuple(sorted(set(before_manifest) | set(after)))
     changed = tuple(path for path in changed if before_manifest.get(path) != after.get(path))
     allowed = set(allowed_write_paths)
-    forbidden = tuple(path for path in changed if path not in allowed)
-    target = next(iter(allowed), None)
-    diff = ""
+    forbidden_paths = []
+    for path in changed:
+        current = root / Path(path)
+        before_kind = before_manifest.get(path, "")
+        if path not in allowed or before_kind.startswith("symlink:") or current.is_symlink():
+            forbidden_paths.append(path)
+
+    diff_parts: list[str] = []
     syntax_valid = True
-    if target is not None and target in changed and not (root / target).is_symlink() and (root / target).is_file():
-        before_bytes = b""
-        after_bytes = (root / target).read_bytes()
-        if before_manifest.get(target):
-            # The manifest deliberately stores hashes only; diff remains an audit field
-            # and is populated from the available post-edit file when no source text is supplied.
-            before_bytes = after_bytes if before_manifest[target] == after.get(target) else b""
-        diff = "".join(difflib.unified_diff(
-            before_bytes.decode("utf-8", errors="replace").splitlines(keepends=True),
-            after_bytes.decode("utf-8", errors="replace").splitlines(keepends=True),
-            fromfile=target, tofile=target,
-        ))
-        try:
-            compile(after_bytes.decode("utf-8"), target, "exec")
-        except (SyntaxError, UnicodeDecodeError):
-            syntax_valid = False
-    elif target in changed:
-        syntax_valid = False
+    for path in changed:
+        current = root / Path(path)
+        if path.endswith(".py"):
+            if current.is_symlink() or not current.is_file():
+                syntax_valid = False
+            else:
+                try:
+                    compile(current.read_bytes().decode("utf-8"), path, "exec")
+                except (SyntaxError, UnicodeDecodeError):
+                    syntax_valid = False
+
+        if path not in allowed or current.is_symlink() or before_manifest.get(path, "").startswith("symlink:"):
+            continue
+        if path in before_bytes:
+            old = before_bytes[path]
+        elif path in before_manifest:
+            # Hash-only snapshots cannot reconstruct a preimage. This branch is
+            # retained only for backward-compatible callers and deliberately
+            # emits an addition rather than inventing source bytes.
+            old = b""
+        else:
+            old = b""
+        new = current.read_bytes() if current.is_file() else b""
+        diff_parts.append("".join(difflib.unified_diff(
+            old.decode("utf-8", errors="replace").splitlines(keepends=True),
+            new.decode("utf-8", errors="replace").splitlines(keepends=True),
+            fromfile=path, tofile=path,
+        )))
+
+    diff = "".join(diff_parts)
     target_hash = hashlib.sha256(diff.encode("utf-8")).hexdigest() if diff else None
-    return WorkspaceAudit(changed, forbidden, diff, target_hash, syntax_valid, bool(diff))
+    return WorkspaceAudit(
+        changed,
+        tuple(forbidden_paths),
+        diff,
+        target_hash,
+        syntax_valid,
+        bool(diff),
+    )
 
 
 def parse_dsh_session(raw: str) -> DshTelemetry:

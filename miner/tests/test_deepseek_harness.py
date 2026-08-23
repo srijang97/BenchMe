@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import hashlib
 from pathlib import Path
+import subprocess
 
 import pytest
 
@@ -19,6 +20,37 @@ from miner.deepseek_harness import (
 
 
 ROOT = Path(__file__).resolve().parents[2]
+
+
+def _stage_fixture(tmp_path, files):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True)
+    subprocess.run(
+        ["git", "-C", str(repo), "config", "user.name", "BenchMe Tests"],
+        check=True,
+    )
+    subprocess.run(
+        ["git", "-C", str(repo), "config", "user.email", "tests@example.com"],
+        check=True,
+    )
+    for relative, content in files.items():
+        path = repo / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content)
+    subprocess.run(["git", "-C", str(repo), "add", "--", "."], check=True)
+    subprocess.run(
+        ["git", "-C", str(repo), "commit", "-qm", "fixture"], check=True
+    )
+    parent = subprocess.run(
+        ["git", "-C", str(repo), "rev-parse", "HEAD"],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    workspace = tmp_path / "workspace"
+    stage_parent_workspace(repo, parent, workspace)
+    return workspace
 
 
 def test_panel_is_exact_three_case_matched_comparison():
@@ -185,6 +217,116 @@ def test_workspace_audit_rejects_test_and_symlink_changes(tmp_path):
         pytest.skip(f"symlinks unavailable: {exc}")
     audit = audit_workspace_diff(before, workspace, ("pydantic/fields.py",))
     assert set(audit.forbidden_changed_paths) == {"pydantic/link.py", "tests/test_x.py"}
+
+
+def test_stage_parent_workspace_preserves_pre_edit_bytes(tmp_path):
+    workspace = _stage_fixture(tmp_path, {"pydantic/fields.py": b"value = 1\n"})
+
+    snapshot = stage_parent_workspace(
+        tmp_path / "repo",
+        subprocess.run(
+            ["git", "-C", str(tmp_path / "repo"), "rev-parse", "HEAD"],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip(),
+        tmp_path / "second-workspace",
+    )
+
+    assert snapshot.file_bytes == {"pydantic/fields.py": b"value = 1\n"}
+    assert snapshot.manifest == {
+        "pydantic/fields.py": hashlib.sha256(b"value = 1\n").hexdigest()
+    }
+    assert (workspace / "pydantic" / "fields.py").read_bytes() == b"value = 1\n"
+
+
+def test_workspace_audit_uses_preimage_for_one_line_target_edit(tmp_path):
+    workspace = _stage_fixture(tmp_path, {"pydantic/fields.py": b"value = 1\n"})
+    before = stage_parent_workspace(
+        tmp_path / "repo",
+        subprocess.run(
+            ["git", "-C", str(tmp_path / "repo"), "rev-parse", "HEAD"],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip(),
+        tmp_path / "before-workspace",
+    )
+    target = workspace / "pydantic" / "fields.py"
+    target.write_bytes(b"value = 2\n")
+
+    audit = audit_workspace_diff(before, workspace, ("pydantic/fields.py",))
+
+    assert audit.target_diff == (
+        "--- pydantic/fields.py\n"
+        "+++ pydantic/fields.py\n"
+        "@@ -1 +1 @@\n"
+        "-value = 1\n"
+        "+value = 2\n"
+    )
+    assert audit.nonempty is True
+    assert audit.target_diff_sha256 == hashlib.sha256(
+        audit.target_diff.encode("utf-8")
+    ).hexdigest()
+
+
+def test_workspace_audit_contains_all_allowlisted_file_hunks_in_path_order(tmp_path):
+    workspace = _stage_fixture(
+        tmp_path,
+        {"b.py": b"value_b = 1\n", "a.py": b"value_a = 1\n"},
+    )
+    before = stage_parent_workspace(
+        tmp_path / "repo",
+        subprocess.run(
+            ["git", "-C", str(tmp_path / "repo"), "rev-parse", "HEAD"],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip(),
+        tmp_path / "before-workspace",
+    )
+    (workspace / "b.py").write_bytes(b"value_b = 2\n")
+    (workspace / "a.py").write_bytes(b"value_a = 2\n")
+
+    audit = audit_workspace_diff(before, workspace, ("b.py", "a.py"))
+
+    assert audit.target_diff == (
+        "--- a.py\n"
+        "+++ a.py\n"
+        "@@ -1 +1 @@\n"
+        "-value_a = 1\n"
+        "+value_a = 2\n"
+        "--- b.py\n"
+        "+++ b.py\n"
+        "@@ -1 +1 @@\n"
+        "-value_b = 1\n"
+        "+value_b = 2\n"
+    )
+    assert audit.changed_paths == ("a.py", "b.py")
+    assert audit.forbidden_changed_paths == ()
+
+
+def test_workspace_audit_rejects_forbidden_edit_alongside_allowlisted_edit(tmp_path):
+    workspace = _stage_fixture(
+        tmp_path,
+        {"allowed.py": b"value = 1\n", "tests/test_x.py": b"assert True\n"},
+    )
+    before = stage_parent_workspace(
+        tmp_path / "repo",
+        subprocess.run(
+            ["git", "-C", str(tmp_path / "repo"), "rev-parse", "HEAD"],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip(),
+        tmp_path / "before-workspace",
+    )
+    (workspace / "allowed.py").write_bytes(b"value = 2\n")
+    (workspace / "tests" / "test_x.py").write_bytes(b"assert False\n")
+
+    audit = audit_workspace_diff(before, workspace, ("allowed.py",))
+
+    assert audit.forbidden_changed_paths == ("tests/test_x.py",)
 
 
 def test_parse_dsh_session_requires_terminal_and_reports_null_metrics():
