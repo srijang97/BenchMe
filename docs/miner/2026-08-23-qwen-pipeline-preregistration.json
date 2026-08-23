@@ -44,11 +44,11 @@
     },
     "generate": {
       "path": "miner/generate.py",
-      "sha256": "aa743c729fe4655f7af13bb3f64afa03043e990a99891d117828503a3e0be733"
+      "sha256": "f807150c5b1b91fd1e99fa2a5c1f5281577d3946aee642ed36aacd88a149f739"
     },
     "qwen_pipeline": {
       "path": "miner/qwen_pipeline.py",
-      "sha256": "08c68ecc6c3e6b48c27477c808944d74cf3a3169242f549637e9a316db5e94f3"
+      "sha256": "8abc295a81c0cb4fe88326ea0583516571051d3d678005ae48d71f8d2493daca"
     }
   },
   "dsh_runtime": {

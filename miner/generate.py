@@ -31,6 +31,7 @@ import difflib
 import hashlib
 import json
 import os
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 import re
@@ -1408,8 +1409,24 @@ def _persist_qwen_alternate_outcome(
     return _qwen_session_limit(result)
 
 
-def _pipeline_terminal(run, job, result, *, status=None):
+def _pipeline_terminal(run, job, result, *, status=None, metadata=None):
     """Persist a validated terminal barrier for the coordinator stage."""
+
+    metadata = dict(metadata or {})
+    provenance = getattr(result, "provenance", None)
+    attempts = tuple(getattr(result, "attempts", ()) or ())
+    latest_attempt = dict(attempts[-1]) if attempts else {}
+    usage = getattr(result, "usage", None)
+    timing = getattr(result, "timing", None)
+
+    def observed(name, *fallbacks):
+        if name in metadata:
+            return metadata[name]
+        for source in (result, provenance, latest_attempt, *fallbacks):
+            value = source.get(name) if isinstance(source, Mapping) else getattr(source, name, None)
+            if value is not None:
+                return value
+        return None
 
     failure = failure_kind_for(result)
     terminal_status = status or (
@@ -1427,9 +1444,20 @@ def _pipeline_terminal(run, job, result, *, status=None):
         "structural_status": "valid" if result.ok and result.tool_events == 0 else "invalid",
         "substantive_status": "unmeasured",
         "hidden_status": "not_applicable",
-        "queue_ms": getattr(getattr(result, "timing", None), "queue_ms", 0) or 0,
-        "request_id": getattr(job, "request_id", None) or "pipeline-request",
-        "seed": 0,
+        "queue_ms": getattr(timing, "queue_ms", None),
+        "server_ttft_ms": getattr(timing, "server_ttft_ms", None),
+        "client_ttft_ms": getattr(timing, "client_ttft_ms", None),
+        "decode_ms": getattr(timing, "decode_ms", None),
+        "elapsed_ms": getattr(result, "elapsed_ms", None),
+        "prompt_tokens": getattr(usage, "prompt_tokens", None),
+        "reasoning_tokens": getattr(usage, "reasoning_tokens", None),
+        "completion_tokens": getattr(usage, "completion_tokens", None),
+        "total_tokens": getattr(usage, "total_tokens", None),
+        "finish_reason": getattr(result, "finish_reason", None),
+        "attempt_count": len(attempts) if attempts else None,
+        "retry_count": observed("retry_count"),
+        "request_id": observed("request_id"),
+        "seed": observed("seed"),
     }
     store = OutcomeStore(run.store.experiment_dir.parent)
     path = store.create(record)
@@ -1447,6 +1475,8 @@ def _run_qwen_pipeline_generation(
     alternate_specs,
     capsules_path,
     jobs,
+    semantic_selection=None,
+    stage_transports=None,
 ):
     """Run the fresh Qwen handoff in spec -> freeze -> alternate -> semantic order."""
 
@@ -1462,138 +1492,20 @@ def _run_qwen_pipeline_generation(
            "capsule_source": source_path,
            "output_root": experiment.experiment_root(experiment_id)},
     )
-    plan = qwen_pipeline.plan_pipeline(config)
-    frozen_path = Path(alternate_specs) if alternate_specs else config.output_root / "frozen-specs.json"
-    qwen_pipeline.preflight_plan(
-        plan, config.output_root, additional_destinations=[frozen_path]
+    qwen_pipeline.validate_runtime_dispatch(
+        config,
+        recipe,
+        semantic_selection=semantic_selection,
+        stage_transports=stage_transports,
     )
-    if frozen_path.exists():
-        raise FileExistsError(f"collision: frozen production handoff already exists: {frozen_path}")
-    run = _start_qwen_run(recipe, experiment_id, capsules_path=capsules_path, jobs=jobs)
-    pipeline_store = OutcomeStore(run.store.experiment_dir.parent)
-
-    def require_durable(items, label):
-        required = {item.key for item in items}
-        loaded = qwen_pipeline.reload_durable_terminal_keys(pipeline_store, experiment_id)
-        if not required.issubset(loaded):
-            raise RuntimeError(f"{label} barrier has missing durable terminal records")
-
-    contexts = _prepare_qwen_contexts(capsules, validated_records, None, None)
-    context_by_sha = {context.sha: context for context in contexts}
-    metadata_by_sequence = {}
-    sequence = 0
-
-    def add_job(capsule_sha, stage, angle, sample_index, prompt):
-        nonlocal sequence
-        job, metadata = _new_qwen_job(
-            run, sequence, capsule_sha, stage, angle, sample_index, prompt,
-            {"requested_concurrency": jobs},
+    if stage_transports is None:
+        raise RuntimeError(
+            "pipeline live generation requires typed stage transports; "
+            "the legacy monolithic Qwen path is not a production pipeline"
         )
-        metadata_by_sequence[job.sequence] = metadata
-        sequence += 1
-        return job
-
-    def dispatch_stage(stage_jobs, persist):
-        stage_stop = None
-        for outcome in qwen_pipeline.dispatch_bounded_stop(
-            stage_jobs,
-            lambda job: CallOutcome(job, _invoke_qwen_job(run, metadata_by_sequence, job)),
-            max_workers=jobs,
-            should_stop=lambda result: _qwen_pipeline_should_stop(result.result),
-        ):
-            metadata = metadata_by_sequence.pop(outcome.job.sequence)
-            stop = persist(outcome, metadata)
-            _pipeline_terminal(run, outcome.job, outcome.result)
-            if stage_stop is None and (_qwen_pipeline_should_stop(outcome.result) or stop is not None):
-                stage_stop = stop or (
-                    "session_limit" if _qwen_session_limit(outcome.result) is not None
-                    else "apparatus_stop"
-                )
-        return stage_stop
-
-    spec_jobs = [
-        add_job(
-            context.sha, "spec", None, 1,
-            prompts.build_spec_prompt(context.subject, context.spec_ref_diff, context.spec_regions_text),
-        )
-        for context in contexts
-    ]
-    stage_stop = dispatch_stage(
-        spec_jobs,
-        lambda outcome, metadata: _persist_qwen_spec_outcome(
-            outcome, context_by_sha[outcome.job.capsule_sha], metadata, run, specs_root_for(capsules_path, experiment_id)
-        ),
+    raise RuntimeError(
+        "pipeline live generation requires coordinator-owned typed stage adapters"
     )
-    if stage_stop is not None:
-        return {"stage_order": ("spec",), "stage_stop": str(stage_stop)}
-    require_durable(plan.spec_items, "specification")
-    frozen_written = materialize_qwen_spec_handoff(
-        specs_root_for(capsules_path, experiment_id), frozen_path, source_path,
-        approved_root=config.output_root,
-    )
-    frozen = qwen_pipeline.load_frozen_spec_source(frozen_written.path)
-    if frozen.file_sha256 != frozen_written.file_sha256:
-        raise RuntimeError("production frozen source reload/hash barrier failed")
-    full_config = type(config)(
-        **{**{field: getattr(config, field) for field in config.__dataclass_fields__},
-           "frozen_spec_source": frozen},
-    )
-    full_plan = qwen_pipeline.plan_pipeline(full_config)
-    require_durable(full_plan.spec_items, "specification")
-    qwen_pipeline.reserve_stage_keys(full_plan, config.output_root, "alternate")
-    contexts = _prepare_qwen_contexts(capsules, validated_records, _load_frozen_alternate_source(frozen.path), None)
-    context_by_sha = {context.sha: context for context in contexts}
-
-    alternate_jobs = []
-    for context in contexts:
-        if context.frozen_spec_text is None or len(context.code_paths) != 1:
-            continue
-        path = context.code_paths[0]
-        source = context.sources_parent.get(path)
-        if source is None:
-            continue
-        prompt = prompts.build_alternate_prompt(context.subject, context.frozen_spec_text, source, path)
-        for sample_index in (1, 2):
-            alternate_jobs.append(add_job(context.sha, "alternate", None, sample_index, prompt))
-    stage_stop = dispatch_stage(
-        alternate_jobs,
-        lambda outcome, metadata: _persist_qwen_alternate_outcome(
-            outcome, context_by_sha[outcome.job.capsule_sha], metadata, run,
-            patches_root_for(capsules_path, experiment_id),
-            Path(ROOT.name) / record.OUT.name / "inference" / experiment_id / "patches",
-            manifest_path_for(capsules_path, experiment_id), frozen,
-        ),
-    )
-    if stage_stop is not None:
-        return {"stage_order": ("spec", "freeze", "alternate"), "stage_stop": str(stage_stop)}
-    require_durable(full_plan.spec_items, "specification")
-    require_durable(full_plan.alternate_items, "alternate")
-    qwen_pipeline.reserve_stage_keys(full_plan, config.output_root, "semantic")
-
-    semantic_jobs = []
-    for context in contexts:
-        if not context.mutable_paths:
-            continue
-        for sample_index, angle in enumerate(prompts.ANGLES, 1):
-            semantic_jobs.append(add_job(
-                context.sha, "semantic", angle, sample_index,
-                prompts.build_mutant_prompt(
-                    context.subject, context.semantic_regions_text, context.semantic_ref_diff,
-                    angle, ", ".join(context.mutable_paths),
-                ),
-            ))
-    stage_stop = dispatch_stage(
-        semantic_jobs,
-        lambda outcome, metadata: _persist_qwen_semantic_outcome(
-            outcome, context_by_sha[outcome.job.capsule_sha], metadata, run,
-            patches_root_for(capsules_path, experiment_id),
-            Path(ROOT.name) / record.OUT.name / "inference" / experiment_id / "patches",
-            manifest_path_for(capsules_path, experiment_id),
-        ),
-    )
-    if stage_stop is not None:
-        return {"stage_order": ("spec", "freeze", "alternate", "semantic"), "stage_stop": str(stage_stop), "frozen_spec_source": frozen}
-    return {"stage_order": ("spec", "freeze", "alternate", "semantic"), "frozen_spec_source": frozen}
 
 
 def _run_qwen_generation(
@@ -1946,7 +1858,8 @@ def load_pilot_capsules(path=None):
 def run_generation(pilot=True, family=None, limit=None, dry_run=False,
                    capsules_path=None, resume=False, provider="claude",
                    recipe=None, experiment_id=None, alternate_specs=None,
-                   jobs=1, pipeline=False):
+                   jobs=1, pipeline=False, semantic_selection=None,
+                   stage_transports=None):
     """Run generation driver or plan dry-run."""
     if provider not in ("claude", "qwen"):
         raise ValueError("provider must be claude or qwen")
@@ -1982,6 +1895,8 @@ def run_generation(pilot=True, family=None, limit=None, dry_run=False,
                 alternate_specs=alternate_specs,
                 capsules_path=capsules_path,
                 jobs=jobs,
+                semantic_selection=semantic_selection,
+                stage_transports=stage_transports,
             )
         return _run_qwen_generation(
             capsules,

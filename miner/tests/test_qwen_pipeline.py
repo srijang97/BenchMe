@@ -8,6 +8,7 @@ import hashlib
 import json
 from pathlib import Path
 import tempfile
+from types import SimpleNamespace
 
 import pytest
 
@@ -627,6 +628,279 @@ def test_run_pipeline_reloads_store_before_releasing_each_downstream_barrier(tmp
             plan,
             type("Transports", (), {"spec": staticmethod(transport), "alternate": staticmethod(transport), "semantic": staticmethod(transport), "store": store})(),
         )
+
+
+def _pipeline_config_with(source, output_root):
+    config = _valid_config(source)
+    values = {
+        field: getattr(config, field) for field in config.__dataclass_fields__
+    }
+    values["output_root"] = output_root
+    return PipelineConfig(**values)
+
+
+def _write_pipeline_terminal(store, item, *, status="completed"):
+    record = {
+        **item.key.as_mapping(),
+        "terminal": True,
+        "terminal_status": status,
+        "apparatus_status": "clean" if status == "completed" else "apparatus",
+        "structural_status": "valid",
+        "substantive_status": "unmeasured",
+        "hidden_status": "not_applicable",
+        "queue_ms": 1,
+        "request_id": f"observed-{item.key.family}-{item.key.sample_index}",
+        "seed": item.key.sample_index,
+    }
+    path = store.create(record)
+    return DurableTerminalRecord(
+        record, path, hashlib.sha256(path.read_bytes()).hexdigest()
+    )
+
+
+def test_new_run_refuses_existing_root_even_when_durable_records_exist(tmp_path):
+    source = freeze_spec_source(_production_document(), tmp_path / "frozen.json", mode="production")
+    output_root = tmp_path / "experiment"
+    plan = plan_pipeline(_pipeline_config_with(source, output_root))
+    store = OutcomeStore(tmp_path / "outcomes")
+    _write_pipeline_terminal(store, plan.spec_items[0])
+    output_root.mkdir()
+    calls = []
+
+    def transport(item):
+        calls.append(item.key)
+        raise AssertionError("new run must fail before provider scheduling")
+
+    with pytest.raises(FileExistsError, match="collision"):
+        run_pipeline(
+            plan,
+            {"spec": transport, "alternate": transport, "semantic": transport, "store": store},
+        )
+    assert calls == []
+
+
+def test_resume_reloads_stage_stop_and_never_bypasses_it(tmp_path):
+    source = freeze_spec_source(_production_document(), tmp_path / "frozen.json", mode="production")
+    output_root = tmp_path / "experiment"
+    plan = plan_pipeline(_pipeline_config_with(source, output_root))
+    store = OutcomeStore(tmp_path / "outcomes")
+    calls = []
+
+    def first_transport(item):
+        calls.append(item.key)
+        if item.key == plan.spec_items[0].key:
+            return _write_pipeline_terminal(store, item, status="apparatus_stop")
+        raise AssertionError("bounded stop must prevent further scheduling")
+
+    first = run_pipeline(
+        plan,
+        {"spec": first_transport, "alternate": first_transport, "semantic": first_transport, "store": store},
+    )
+    assert first.stage_stop == "apparatus_stop"
+    before_resume = len(calls)
+
+    def resumed_transport(item):
+        raise AssertionError("resume must not bypass a persisted stage stop")
+
+    resumed = run_pipeline(
+        plan,
+        {"spec": resumed_transport, "alternate": resumed_transport, "semantic": resumed_transport, "store": store},
+        resume=True,
+    )
+    assert resumed.stage_stop == "apparatus_stop"
+    assert len(calls) == before_resume
+
+
+def test_resume_interrupted_stage_schedules_only_missing_terminal_keys(tmp_path):
+    source = freeze_spec_source(_production_document(), tmp_path / "frozen.json", mode="production")
+    output_root = tmp_path / "experiment"
+    plan = plan_pipeline(_pipeline_config_with(source, output_root))
+    store = OutcomeStore(tmp_path / "outcomes")
+    first_calls = []
+
+    def interrupted(item):
+        first_calls.append(item.key)
+        if item.key in {plan.spec_items[0].key, plan.spec_items[1].key}:
+            return _write_pipeline_terminal(store, item)
+        raise RuntimeError("operator interruption")
+
+    with pytest.raises(RuntimeError, match="operator interruption"):
+        run_pipeline(
+            plan,
+            {"spec": interrupted, "alternate": interrupted, "semantic": interrupted, "store": store},
+        )
+
+    resumed_calls = []
+
+    def resumed(item):
+        resumed_calls.append(item.key)
+        return _write_pipeline_terminal(store, item)
+
+    result = run_pipeline(
+        plan,
+        {"spec": resumed, "alternate": resumed, "semantic": resumed, "store": store},
+        resume=True,
+    )
+    assert result.stage_stop is None
+    assert resumed_calls[:28] == [item.key for item in plan.spec_items[2:]]
+    assert resumed_calls.count(plan.spec_items[0].key) == 0
+    assert resumed_calls.count(plan.spec_items[1].key) == 0
+
+
+def test_resume_rejects_corrupt_durable_record_before_scheduling(tmp_path):
+    source = freeze_spec_source(_production_document(), tmp_path / "frozen.json", mode="production")
+    output_root = tmp_path / "experiment"
+    plan = plan_pipeline(_pipeline_config_with(source, output_root))
+    store = OutcomeStore(tmp_path / "outcomes")
+    def interrupted(item):
+        if item.key == plan.spec_items[0].key:
+            return _write_pipeline_terminal(store, item)
+        raise RuntimeError("operator interruption")
+
+    with pytest.raises(RuntimeError, match="operator interruption"):
+        run_pipeline(
+            plan,
+            {"spec": interrupted, "alternate": interrupted, "semantic": interrupted, "store": store},
+        )
+    corrupt = next((tmp_path / "outcomes" / plan.config.experiment_id / "outcomes").glob("spec/*/*.json"))
+    corrupt.write_text('{"terminal":true}\n', encoding="utf-8")
+    with pytest.raises(RuntimeError, match="malformed persisted"):
+        run_pipeline(
+            plan,
+            {"spec": lambda item: None, "alternate": lambda item: None, "semantic": lambda item: None, "store": store},
+            resume=True,
+        )
+
+
+def test_resume_rejects_missing_record_after_terminal_progress_was_durable(tmp_path):
+    source = freeze_spec_source(_production_document(), tmp_path / "frozen.json", mode="production")
+    output_root = tmp_path / "experiment"
+    plan = plan_pipeline(_pipeline_config_with(source, output_root))
+    store = OutcomeStore(tmp_path / "outcomes")
+
+    def interrupted(item):
+        if item.key == plan.spec_items[0].key:
+            return _write_pipeline_terminal(store, item)
+        raise RuntimeError("operator interruption")
+
+    with pytest.raises(RuntimeError, match="operator interruption"):
+        run_pipeline(
+            plan,
+            {"spec": interrupted, "alternate": interrupted, "semantic": interrupted, "store": store},
+        )
+    terminal_path = next((tmp_path / "outcomes" / plan.config.experiment_id / "outcomes").glob("spec/*/*.json"))
+    terminal_path.unlink()
+    with pytest.raises(RuntimeError, match="missing"):
+        run_pipeline(
+            plan,
+            {"spec": lambda item: None, "alternate": lambda item: None, "semantic": lambda item: None, "store": store},
+            resume=True,
+        )
+
+
+def test_stage_transport_map_is_typed_and_routes_dsh_without_qwen_fallback():
+    from miner.qwen_pipeline import (
+        PipelineStageTransport,
+        PipelineTransportMap,
+        validate_stage_transport_map,
+    )
+
+    noop = lambda item: item
+    transport_map = PipelineTransportMap(
+        store=SimpleNamespace(root="store"),
+        spec=PipelineStageTransport("spec", "direct-qwen", "qwen", 2, noop),
+        alternate=PipelineStageTransport("alternate", "dsh", "dsh", 4, noop),
+        semantic=PipelineStageTransport("semantic", "dsh-virtual-region", "dsh", 4, noop),
+    )
+    config = _valid_config()
+    values = {field: getattr(config, field) for field in config.__dataclass_fields__}
+    values["semantic_selection"] = "dsh-virtual-region"
+    selected = PipelineConfig(**values)
+    validate_stage_transport_map(transport_map, selected)
+    assert transport_map.spec.provider == "qwen"
+    assert transport_map.alternate.provider == "dsh"
+    assert transport_map.semantic.provider == "dsh"
+    bad = PipelineTransportMap(
+        store=transport_map.store,
+        spec=transport_map.spec,
+        alternate=PipelineStageTransport("alternate", "dsh", "qwen", 4, noop),
+        semantic=transport_map.semantic,
+    )
+    with pytest.raises(ValueError, match="alternate"):
+        validate_stage_transport_map(bad, selected)
+
+
+def test_runtime_dispatch_validates_exact_recipe_and_nonthinking_before_provider(tmp_path):
+    from miner.qwen_pipeline import validate_runtime_dispatch
+
+    config = _valid_config()
+    with pytest.raises(ValueError, match="recipe"):
+        validate_runtime_dispatch(config, tmp_path / "wrong-recipe.json", semantic_selection="dsh-virtual-region")
+    with pytest.raises(ValueError, match="semantic selection"):
+        validate_runtime_dispatch(config, ROOT / "miner" / "recipes" / "qwen3.8-27b-bf16-nonthinking-single-attempt-v3.json")
+    values = {field: getattr(config, field) for field in config.__dataclass_fields__}
+    values["semantic_selection"] = "dsh-virtual-region"
+    selected = PipelineConfig(**values)
+    runtime = validate_runtime_dispatch(
+        selected,
+        ROOT / "miner" / "recipes" / "qwen3.8-27b-bf16-nonthinking-single-attempt-v3.json",
+        semantic_selection="dsh-virtual-region",
+    )
+    assert runtime["thinking"] is False
+    with pytest.raises(ValueError, match="model"):
+        validate_runtime_dispatch(
+            selected,
+            ROOT / "miner" / "recipes" / "qwen3.8-27b-bf16-nonthinking-single-attempt-v3.json",
+            semantic_selection="dsh-virtual-region",
+            model_revision="0" * 40,
+        )
+
+
+def test_pipeline_terminal_uses_observed_telemetry_and_null_when_unavailable(tmp_path):
+    run_store = experiment.start_run("qwen-telemetry", {}, output_root=tmp_path / "inference")
+    run = SimpleNamespace(
+        experiment_id=run_store.experiment_id,
+        store=run_store,
+    )
+    job = SimpleNamespace(
+        capsule_sha="a" * 40,
+        family="spec",
+        sample_index=1,
+    )
+    result = inference.LLMResult(
+        text="{}", tool_events=0, cost_usd=0.0, elapsed_ms=123.0, num_turns=1,
+        rc=0, ok=True, failure=None, finish_reason="stop",
+        usage=inference.TokenUsage(prompt_tokens=11, completion_tokens=7, total_tokens=18),
+        timing=inference.TimingMetrics(queue_ms=3, server_ttft_ms=5, client_ttft_ms=8),
+        provenance=inference.InferenceProvenance(provider="qwen", request_id="result-request"),
+        attempts=({"retry_count": 0},),
+    )
+    ack = generate._pipeline_terminal(
+        run, job, result, metadata={"request_id": "observed-request", "seed": 987}
+    )
+    assert ack.record["request_id"] == "observed-request"
+    assert ack.record["seed"] == 987
+    assert ack.request_id == "observed-request"
+    assert ack.seed == 987
+    assert ack.record["queue_ms"] == 3
+    assert ack.record["server_ttft_ms"] == 5
+    assert ack.record["client_ttft_ms"] == 8
+    assert ack.record["elapsed_ms"] == 123.0
+    assert ack.record["prompt_tokens"] == 11
+    assert ack.record["completion_tokens"] == 7
+    assert ack.record["total_tokens"] == 18
+    assert ack.record["finish_reason"] == "stop"
+    assert ack.record["retry_count"] == 0
+
+    unavailable = inference.LLMResult(
+        text="", tool_events=0, cost_usd=0.0, elapsed_ms=0.0, num_turns=0,
+        rc=0, ok=True, failure=None,
+    )
+    null_ack = generate._pipeline_terminal(
+        run, SimpleNamespace(capsule_sha="a" * 40, family="spec", sample_index=2), unavailable
+    )
+    assert null_ack.record["request_id"] is None
+    assert null_ack.record["seed"] is None
 
 
 def test_dispatch_bounded_stop_does_not_replenish_after_first_apparatus_stop():

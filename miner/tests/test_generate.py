@@ -892,6 +892,25 @@ def test_pipeline_mode_routes_qwen_through_coordinator_entrypoint(tmp_path, monk
     assert captured["jobs"] == 1
 
 
+def test_pipeline_live_rejects_legacy_monolithic_path_before_provider_construction(monkeypatch):
+    provider_calls = []
+    monkeypatch.setattr(generate, "_start_qwen_run", lambda *args, **kwargs: provider_calls.append(args))
+    with pytest.raises(RuntimeError, match="typed stage transports"):
+        generate._run_qwen_pipeline_generation(
+            generate.load_pilot_capsules(),
+            {},
+            family=None,
+            resume=False,
+            recipe=str(generate.qwen_pipeline.RECIPE_PATH),
+            experiment_id="qwen-typed-dispatch-required",
+            alternate_specs=None,
+            capsules_path=None,
+            jobs=1,
+            semantic_selection="dsh-virtual-region",
+        )
+    assert provider_calls == []
+
+
 def _exact_parent_region_response():
     from regions import Region, render_region
 

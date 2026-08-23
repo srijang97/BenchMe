@@ -532,6 +532,7 @@ class PipelineConfig:
     validator: str = ""
     runtime_hashes: Mapping[str, str] = field(default_factory=dict)
     semantic_angles: tuple[str, ...] = DEFAULT_SEMANTIC_ANGLES
+    semantic_selection: str | None = None
     output_root: Path | None = None
     enforce_preregistration: bool = False
 
@@ -577,6 +578,11 @@ def _validate_config(config: PipelineConfig) -> None:
         raise ValueError("validator and recipe identities must be lowercase SHA-256 digests")
     if config.capsule_source_sha256 != CAPSULE_SOURCE_SHA256:
         raise ValueError("capsule source digest does not match the preregistered source")
+    if config.source_mode == "production":
+        source_path = Path(config.capsule_source)
+        _assert_no_symlink_ancestor(source_path, "capsule source")
+        if not source_path.is_file() or _sha256(source_path.read_bytes()) != config.capsule_source_sha256:
+            raise ValueError("capsule source file identity does not match the preregistered source")
     if config.output_root is not None:
         _assert_no_symlink_ancestor(config.output_root, "experiment output root")
     if config.runtime_hashes["model_revision"] != MODEL_REVISION:
@@ -615,6 +621,9 @@ def _validate_preregistration(config: PipelineConfig) -> None:
     for name, entry in (("qwen", prereg["controllers"]["qwen_pipeline"]), ("dsh", prereg["controllers"]["dsh_pipeline"])):
         if config.controllers[name] != entry["sha256"]:
             raise ValueError(f"{name} controller identity does not match preregistration")
+        controller_path = BENCH_ROOT / entry["path"]
+        if _sha256(controller_path.read_bytes()) != entry["sha256"]:
+            raise ValueError(f"{name} controller file hash does not match preregistration")
 
 
 @dataclass(frozen=True, slots=True)
@@ -664,6 +673,125 @@ class PipelinePlan:
     @property
     def semantic_items(self) -> tuple[PipelineItem, ...]:
         return next(stage.items for stage in self.stages if stage.name == "semantic")
+
+
+@dataclass(frozen=True, slots=True)
+class PipelineStageTransport:
+    """Typed provider adapter for exactly one production stage."""
+
+    stage: str
+    treatment: str
+    provider: str
+    jobs: int
+    runner: Callable[[PipelineItem], Any]
+
+
+@dataclass(frozen=True, slots=True)
+class PipelineTransportMap:
+    """Explicit stage-to-provider mapping used by production coordinators."""
+
+    store: Any
+    spec: PipelineStageTransport
+    alternate: PipelineStageTransport
+    semantic: PipelineStageTransport
+
+
+def validate_stage_transport_map(
+    transports: PipelineTransportMap, config: PipelineConfig
+) -> None:
+    """Reject monolithic or wrong-provider dispatch before a provider call."""
+
+    _validate_config(config)
+    if not isinstance(transports, PipelineTransportMap):
+        raise TypeError("production pipeline requires a typed stage transport map")
+    if config.semantic_selection != config.family_treatments["semantic"]:
+        raise ValueError("semantic selection is absent or unknown")
+    expected = {
+        "spec": ("direct-qwen", "qwen", 2),
+        "alternate": ("dsh", "dsh", 4),
+        "semantic": ("dsh-virtual-region", "dsh", 4),
+    }
+    for stage_name, adapter in (
+        ("spec", transports.spec),
+        ("alternate", transports.alternate),
+        ("semantic", transports.semantic),
+    ):
+        treatment, provider, jobs = expected[stage_name]
+        if not isinstance(adapter, PipelineStageTransport):
+            raise TypeError(f"{stage_name} stage requires a typed provider adapter")
+        if adapter.stage != stage_name or adapter.treatment != treatment:
+            raise ValueError(f"{stage_name} stage treatment identity does not match preregistration")
+        if adapter.provider != provider:
+            raise ValueError(f"{stage_name} stage provider must be {provider}")
+        if adapter.jobs != jobs:
+            raise ValueError(f"{stage_name} stage jobs must be {jobs}")
+        if not callable(adapter.runner):
+            raise TypeError(f"{stage_name} stage adapter runner is not callable")
+
+
+def validate_runtime_dispatch(
+    config: PipelineConfig,
+    recipe_path: str | Path,
+    *,
+    semantic_selection: str | None = None,
+    model_repository: str = MODEL_REPOSITORY,
+    model_revision: str = MODEL_REVISION,
+    precision: str = "BF16",
+    thinking: bool = False,
+    stage_transports: PipelineTransportMap | None = None,
+) -> Mapping[str, Any]:
+    """Validate every preregistered runtime identity before construction.
+
+    This function is deliberately pure with respect to providers and stores:
+    it reads the tracked recipe/controller/profile files only.
+    """
+
+    _validate_config(config)
+    recipe_file = Path(recipe_path)
+    try:
+        raw_digest = _sha256(recipe_file.read_bytes())
+        recipe = inference.load_recipe(recipe_file)
+    except (OSError, TypeError, ValueError) as exc:
+        raise ValueError("recipe identity cannot be read") from exc
+    if raw_digest != RECIPE_RAW_SHA256:
+        raise ValueError("recipe raw hash does not match preregistration")
+    if recipe.recipe_hash != RECIPE_SHA256 or recipe.recipe_hash != config.runtime_hashes["recipe"]:
+        raise ValueError("recipe canonical hash does not match preregistration")
+    identity = recipe.identity
+    if (
+        identity.get("provider") != "qwen"
+        or identity.get("model_repository") != model_repository
+        or identity.get("model_revision") != model_revision
+        or identity.get("served_model_alias") != SERVED_MODEL_ALIAS
+        or str(identity.get("precision", "")).upper() != precision.upper()
+        or bool(recipe.sampling.get("enable_thinking")) is not thinking
+    ):
+        raise ValueError("model, revision, precision, or thinking identity does not match preregistration")
+    if config.runtime_hashes["model_revision"] != model_revision:
+        raise ValueError("runtime model revision does not match preregistration")
+    selected = semantic_selection if semantic_selection is not None else config.semantic_selection
+    if selected != config.family_treatments["semantic"]:
+        raise ValueError("semantic selection is absent or unknown")
+    _validate_preregistration(config)
+    prereg = _read_json(PREREGISTRATION_PATH)
+    for key in ("image_dockerfile_path", "plugin_path", "profile_path"):
+        entry = prereg["dsh_runtime"]
+        path = BENCH_ROOT / entry[key]
+        if _sha256(path.read_bytes()) != entry[key.replace("_path", "_sha256")]:
+            raise ValueError(f"DSH {key} hash does not match preregistration")
+    if stage_transports is not None:
+        validate_stage_transport_map(stage_transports, config)
+    return MappingProxyType(
+        {
+            "recipe_raw_sha256": raw_digest,
+            "recipe_hash": recipe.recipe_hash,
+            "model_repository": model_repository,
+            "model_revision": model_revision,
+            "precision": precision.upper(),
+            "thinking": thinking,
+            "semantic_selection": selected,
+        }
+    )
 
 
 def plan_pipeline(config: PipelineConfig) -> PipelinePlan:
@@ -717,6 +845,14 @@ class DurableTerminalRecord:
     path: Path
     content_sha256: str
 
+    @property
+    def request_id(self) -> Any:
+        return self.record.get("request_id")
+
+    @property
+    def seed(self) -> Any:
+        return self.record.get("seed")
+
 
 TerminalRecord = DurableTerminalRecord
 
@@ -748,6 +884,8 @@ def _store_for(transports: Any) -> Any:
 
 
 def _invoke_transport(transport: Any, item: PipelineItem) -> Any:
+    if isinstance(transport, PipelineStageTransport):
+        return transport.runner(item)
     if callable(transport):
         return transport(item)
     method = getattr(transport, "run", None)
@@ -787,8 +925,8 @@ def _validate_durable_terminal(result: Any, item: PipelineItem, *, allowed_root:
     return result
 
 
-def _reconstruct_terminal_keys(transports: Any, experiment_id: str) -> set[LogicalOutcomeKey]:
-    keys: set[LogicalOutcomeKey] = set()
+def _reconstruct_terminal_acknowledgments(transports: Any, experiment_id: str) -> dict[LogicalOutcomeKey, DurableTerminalRecord]:
+    acknowledgments: dict[LogicalOutcomeKey, DurableTerminalRecord] = {}
     if isinstance(transports, Mapping):
         owners = (transports.get("store"),)
     else:
@@ -809,10 +947,25 @@ def _reconstruct_terminal_keys(transports: Any, experiment_id: str) -> set[Logic
                     item,
                     allowed_root=Path(root),
                 )
-                keys.add(item.key)
+                if item.key in acknowledgments and acknowledgments[item.key].content_sha256 != _sha256(path.read_bytes()):
+                    raise RuntimeError("duplicate durable terminal logical key has mismatched content")
+                acknowledgments[item.key] = DurableTerminalRecord(
+                    dict(record), path, _sha256(path.read_bytes())
+                )
             except (OSError, ValueError, TypeError, RuntimeError) as exc:
                 raise RuntimeError(f"malformed persisted terminal record: {path}") from exc
-    return keys
+    return acknowledgments
+
+
+def _reconstruct_terminal_records(transports: Any, experiment_id: str) -> dict[LogicalOutcomeKey, Mapping[str, Any]]:
+    return {
+        key: acknowledgment.record
+        for key, acknowledgment in _reconstruct_terminal_acknowledgments(transports, experiment_id).items()
+    }
+
+
+def _reconstruct_terminal_keys(transports: Any, experiment_id: str) -> set[LogicalOutcomeKey]:
+    return set(_reconstruct_terminal_records(transports, experiment_id))
 
 
 def reload_durable_terminal_keys(
@@ -827,6 +980,150 @@ def reload_durable_terminal_keys(
     if missing:
         raise RuntimeError("malformed persisted terminal records: expected durable key is missing")
     return keys
+
+
+_IDENTITY_FILENAME = "pipeline-identity.json"
+_PROGRESS_ROOT = "terminal-progress"
+
+
+def _progress_path(output_root: Path, key: LogicalOutcomeKey) -> Path:
+    return output_root / _PROGRESS_ROOT / key.family / key.capsule_sha / f"{key.sample_index}.json"
+
+
+def _write_terminal_progress(output_root: Path, acknowledgment: DurableTerminalRecord) -> None:
+    key = LogicalOutcomeKey.from_mapping(acknowledgment.record)
+    target = _progress_path(output_root, key)
+    _resolve_contained(target, output_root, "terminal progress")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "logical_key": key.as_mapping(),
+        "content_sha256": acknowledgment.content_sha256,
+    }
+    with open(target, "xb") as handle:
+        handle.write(inference.canonical_json_bytes(payload) + b"\n")
+        handle.flush()
+        os.fsync(handle.fileno())
+
+
+def _load_terminal_progress(output_root: Path) -> dict[LogicalOutcomeKey, str]:
+    progress_root = output_root / _PROGRESS_ROOT
+    if not progress_root.exists():
+        return {}
+    _assert_no_symlink_ancestor(progress_root, "terminal progress")
+    loaded: dict[LogicalOutcomeKey, str] = {}
+    for path in progress_root.glob("*/*/*.json"):
+        try:
+            _resolve_contained(path, output_root, "terminal progress")
+            payload = json.loads(path.read_text(encoding="utf-8"))
+            key = LogicalOutcomeKey.from_mapping(payload["logical_key"])
+            digest = payload["content_sha256"]
+            if not _is_sha256(digest) or _progress_path(output_root, key) != path:
+                raise ValueError("terminal progress identity is malformed")
+            if key in loaded and loaded[key] != digest:
+                raise ValueError("terminal progress has duplicate logical keys")
+            loaded[key] = digest
+        except (OSError, UnicodeError, ValueError, TypeError, KeyError, RuntimeError) as exc:
+            raise RuntimeError(f"malformed terminal progress: {path}") from exc
+    return loaded
+
+
+def _validate_terminal_progress(
+    output_root: Path,
+    acknowledgments: Mapping[LogicalOutcomeKey, DurableTerminalRecord],
+) -> None:
+    progress = _load_terminal_progress(output_root)
+    for key, digest in progress.items():
+        acknowledgment = acknowledgments.get(key)
+        if acknowledgment is None:
+            raise RuntimeError("missing durable terminal record for terminal progress")
+        if acknowledgment.content_sha256 != digest:
+            raise RuntimeError("terminal progress content hash does not match durable record")
+
+
+def _pipeline_identity_payload(plan: PipelinePlan) -> dict[str, Any]:
+    config = plan.config
+    source_path = Path(config.capsule_source)
+    frozen = plan.frozen_spec_source
+    return {
+        "schema_version": 1,
+        "experiment_id": config.experiment_id,
+        "output_root": str(config.output_root) if config.output_root is not None else None,
+        "source_mode": config.source_mode,
+        "source_type": config.source_type,
+        "capsule_source": {
+            "path": str(source_path),
+            "sha256": _sha256(source_path.read_bytes()),
+        },
+        "capsule_source_sha256": config.capsule_source_sha256,
+        "family_treatments": dict(config.family_treatments),
+        "counts": dict(config.counts),
+        "jobs": dict(config.jobs),
+        "prompts": dict(config.prompts),
+        "schemas": dict(config.schemas),
+        "controllers": dict(config.controllers),
+        "validator": config.validator,
+        "runtime_hashes": dict(config.runtime_hashes),
+        "semantic_angles": list(config.semantic_angles),
+        "semantic_selection": config.semantic_selection,
+        "frozen_spec_source": None
+        if frozen is None
+        else {
+            "path": str(frozen.path) if frozen.path is not None else None,
+            "file_sha256": frozen.file_sha256,
+            "source_sha256": frozen.source_sha256,
+        },
+    }
+
+
+def _write_pipeline_identity(plan: PipelinePlan, output_root: Path) -> None:
+    payload = _pipeline_identity_payload(plan)
+    encoded = inference.canonical_json_bytes(
+        {"identity_sha256": _sha256(inference.canonical_json_bytes(payload)), "identity": payload}
+    ) + b"\n"
+    target = output_root / _IDENTITY_FILENAME
+    _assert_no_symlink_ancestor(target, "pipeline identity")
+    with open(target, "xb") as handle:
+        handle.write(encoded)
+        handle.flush()
+        os.fsync(handle.fileno())
+
+
+def _validate_pipeline_identity(plan: PipelinePlan, output_root: Path) -> None:
+    target = _resolve_contained(output_root / _IDENTITY_FILENAME, output_root, "pipeline identity")
+    try:
+        payload = json.loads(target.read_text(encoding="utf-8"))
+        identity = payload["identity"]
+        declared = payload["identity_sha256"]
+    except (OSError, UnicodeError, ValueError, KeyError, TypeError) as exc:
+        raise RuntimeError("pipeline identity is missing or malformed") from exc
+    if not isinstance(identity, Mapping) or not _is_sha256(declared):
+        raise RuntimeError("pipeline identity is missing or malformed")
+    if _sha256(inference.canonical_json_bytes(identity)) != declared:
+        raise RuntimeError("pipeline identity hash does not match")
+    expected = _pipeline_identity_payload(plan)
+    if dict(identity) != expected:
+        raise RuntimeError("resume config/frozen identity does not match")
+
+
+def _validate_terminal_scope(records: Mapping[LogicalOutcomeKey, Mapping[str, Any]], plan: PipelinePlan) -> None:
+    allowed = set(plan.logical_keys)
+    unexpected = set(records) - allowed
+    if unexpected:
+        raise RuntimeError("persisted terminal record does not match the planned logical keys")
+
+
+def _reload_frozen_barrier(plan: PipelinePlan) -> FrozenSpecSource:
+    frozen = plan.frozen_spec_source
+    if frozen is None or frozen.path is None or frozen.mode != "production":
+        raise RuntimeError("production frozen source must be materialized before downstream stages")
+    reloaded = load_frozen_spec_source(frozen.path)
+    if (
+        reloaded.mode != "production"
+        or reloaded.source_sha256 != frozen.source_sha256
+        or reloaded.file_sha256 != frozen.file_sha256
+    ):
+        raise RuntimeError("production frozen source reload/hash barrier failed")
+    return reloaded
 
 
 def preflight_plan(plan: PipelinePlan, output_root: str | Path, *, additional_destinations: Sequence[str | Path] = ()) -> Path:
@@ -909,7 +1206,14 @@ def dispatch_bounded_stop(jobs: Sequence[Any] | Any, invoke: Callable[[Any], Any
                 pending[executor.submit(invoke, job)] = job
 
 
-def run_pipeline(plan: PipelinePlan, transports: Any, *, dry_run: bool = False, stop_after_stage: str | None = None) -> PipelineRunResult:
+def run_pipeline(
+    plan: PipelinePlan,
+    transports: Any,
+    *,
+    dry_run: bool = False,
+    stop_after_stage: str | None = None,
+    resume: bool = False,
+) -> PipelineRunResult:
     """Run spec -> frozen handoff -> alternate -> semantic barriers."""
 
     if dry_run:
@@ -917,19 +1221,79 @@ def run_pipeline(plan: PipelinePlan, transports: Any, *, dry_run: bool = False, 
     store = _store_for(transports)
     if store is None or not isinstance(getattr(store, "root", None), (str, Path)):
         raise RuntimeError("run_pipeline requires an exclusive durable outcome store")
-    terminal_keys = _reconstruct_terminal_keys(transports, plan.config.experiment_id)
+    if isinstance(transports, PipelineTransportMap):
+        validate_stage_transport_map(transports, plan.config)
+    store_root = Path(store.root)
+    store_experiment_root = store_root / plan.config.experiment_id
+    output_root: Path | None = None
     if plan.config.output_root is not None:
         output_root = Path(plan.config.output_root)
-        if output_root.exists() and not terminal_keys:
-            preflight_plan(plan, output_root)
-        elif not output_root.exists():
-            preflight_plan(plan, output_root)
+        _assert_no_symlink_ancestor(output_root, "experiment output root")
+        if resume:
+            if not output_root.is_dir():
+                raise RuntimeError("resume requires the existing experiment root")
+            if not store_experiment_root.is_dir():
+                raise RuntimeError("resume requires the existing durable outcome root")
+            _validate_pipeline_identity(plan, output_root)
+            if plan.frozen_spec_source is not None:
+                _reload_frozen_barrier(plan)
+        else:
+            if output_root.exists():
+                raise FileExistsError(f"collision: experiment output root already exists: {output_root}")
+            if store_experiment_root.exists():
+                raise FileExistsError(f"collision: durable outcome root already exists: {store_experiment_root}")
+            preflight_plan(
+                plan,
+                output_root,
+                additional_destinations=[output_root / _IDENTITY_FILENAME],
+            )
+            _write_pipeline_identity(plan, output_root)
+    elif resume:
+        raise RuntimeError("resume requires a configured experiment output root")
+    elif store_experiment_root.exists():
+        raise FileExistsError(f"collision: durable outcome root already exists: {store_experiment_root}")
+
+    terminal_acknowledgments = _reconstruct_terminal_acknowledgments(
+        transports, plan.config.experiment_id
+    )
+    terminal_records = {key: ack.record for key, ack in terminal_acknowledgments.items()}
+    _validate_terminal_scope(terminal_records, plan)
+    if resume and output_root is not None:
+        _validate_terminal_progress(output_root, terminal_acknowledgments)
+    if resume:
+        for record in terminal_records.values():
+            if record.get("terminal_status") in {"session_limit", "apparatus_stop"}:
+                return PipelineRunResult(
+                    False,
+                    plan.logical_keys,
+                    (),
+                    (),
+                    str(record["terminal_status"]),
+                )
+    terminal_keys = set(terminal_records)
     completed: list[str] = []
     outcomes: list[Any] = []
     for stage in plan.stages:
         # The in-memory set is only a scheduling hint. Every barrier is
         # released from a fresh reload of the exclusive durable store.
-        terminal_keys = _reconstruct_terminal_keys(transports, plan.config.experiment_id)
+        terminal_acknowledgments = _reconstruct_terminal_acknowledgments(
+            transports, plan.config.experiment_id
+        )
+        terminal_records = {key: ack.record for key, ack in terminal_acknowledgments.items()}
+        _validate_terminal_scope(terminal_records, plan)
+        if resume and output_root is not None:
+            _validate_terminal_progress(output_root, terminal_acknowledgments)
+        terminal_keys = set(terminal_records)
+        if resume:
+            for record in terminal_records.values():
+                if record.get("terminal_status") in {"session_limit", "apparatus_stop"}:
+                    return PipelineRunResult(
+                        False,
+                        plan.logical_keys,
+                        tuple(completed),
+                        tuple(outcomes),
+                        str(record["terminal_status"]),
+                    )
         if stage.name != "spec":
             if plan.frozen_spec_source is None:
                 raise RuntimeError("frozen specification source is required before downstream stages")
@@ -937,6 +1301,7 @@ def run_pipeline(plan: PipelinePlan, transports: Any, *, dry_run: bool = False, 
                 raise RuntimeError("specification stage has no terminal record for every capsule")
             if plan.frozen_spec_source.mode != "production":
                 raise RuntimeError("comparison frozen sources cannot reach downstream scheduling")
+            _reload_frozen_barrier(plan)
         if stage.name == "semantic" and not set(item.key for item in plan.alternate_items).issubset(terminal_keys):
             raise RuntimeError("alternate stage has no terminal record for every scheduled callable capsule")
         transport = _transport_for(transports, stage.name) if stage.items else None
@@ -955,14 +1320,10 @@ def run_pipeline(plan: PipelinePlan, transports: Any, *, dry_run: bool = False, 
             )
             terminal_keys.add(item.key)
             outcomes.append(acknowledged)
+            if output_root is not None:
+                _write_terminal_progress(output_root, acknowledged)
             if acknowledged.record.get("terminal_status") in {"session_limit", "apparatus_stop"}:
                 return PipelineRunResult(False, plan.logical_keys, tuple(completed), tuple(outcomes), acknowledged.record["terminal_status"])
-        if stage.name == "spec" and plan.frozen_spec_source is not None:
-            if plan.frozen_spec_source.path is None:
-                raise RuntimeError("production frozen source must be materialized before alternates")
-            reloaded = load_frozen_spec_source(plan.frozen_spec_source.path)
-            if reloaded.mode != "production" or reloaded.file_sha256 != plan.frozen_spec_source.file_sha256:
-                raise RuntimeError("production frozen source reload/hash barrier failed")
         completed.append(stage.name)
         if stop_after_stage == stage.name:
             return PipelineRunResult(False, plan.logical_keys, tuple(completed), tuple(outcomes))
@@ -1012,6 +1373,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     run_parser.add_argument("--dry-run", action="store_true")
     run_parser.add_argument("--transports", help="Python module:factory providing coordinator transports for a real stage run")
     run_parser.add_argument("--output-root")
+    run_parser.add_argument("--semantic-selection")
     sub.add_parser("audit")
     sub.add_parser("report")
     args = parser.parse_args(argv)
@@ -1038,17 +1400,38 @@ def main(argv: Sequence[str] | None = None) -> int:
         if not args.transports:
             print("run-stage requires --transports module:factory for a real operator invocation", file=os.sys.stderr)
             return 2
+        if not args.semantic_selection:
+            print("run-stage requires an explicit frozen --semantic-selection", file=os.sys.stderr)
+            return 2
         if args.output_root is not None:
             config = type(config)(
-                **{**{field: getattr(config, field) for field in config.__dataclass_fields__}, "output_root": Path(args.output_root)},
+                **{**{field: getattr(config, field) for field in config.__dataclass_fields__}, "output_root": Path(args.output_root), "semantic_selection": args.semantic_selection},
             )
-            plan = plan_pipeline(config)
+        else:
+            config = type(config)(
+                **{**{field: getattr(config, field) for field in config.__dataclass_fields__}, "semantic_selection": args.semantic_selection},
+            )
+        plan = plan_pipeline(config)
+        stage = next(stage for stage in plan.stages if stage.name == args.stage)
+        try:
+            validate_runtime_dispatch(config, RECIPE_PATH, semantic_selection=args.semantic_selection)
+        except (OSError, TypeError, ValueError) as exc:
+            print(f"run-stage runtime identity failure: {exc}", file=os.sys.stderr)
+            return 2
         module_name, separator, factory_name = args.transports.partition(":")
         if not separator or not module_name or not factory_name:
             print("--transports must be module:factory", file=os.sys.stderr)
             return 2
         factory = getattr(importlib.import_module(module_name), factory_name)
         transports = factory(plan)
+        if not isinstance(transports, PipelineTransportMap):
+            print("run-stage factory must return PipelineTransportMap", file=os.sys.stderr)
+            return 2
+        try:
+            validate_stage_transport_map(transports, config)
+        except (TypeError, ValueError) as exc:
+            print(f"run-stage transport identity failure: {exc}", file=os.sys.stderr)
+            return 2
         result = run_pipeline(plan, transports, stop_after_stage=args.stage)
         print(json.dumps({"dry_run": False, "stage": args.stage, "completed_stages": list(result.completed_stage_names), "stage_stop": result.stage_stop}, sort_keys=True))
         return 3 if result.stage_stop else 0
@@ -1062,7 +1445,9 @@ if __name__ == "__main__":  # pragma: no cover
 
 __all__ = [
     "DurableTerminalRecord", "FrozenSpecSource", "PipelineConfig", "PipelineItem", "PipelinePlan",
-    "PipelineRunResult", "PipelineStage", "TerminalRecord", "default_config", "dispatch_bounded_stop",
+    "PipelineRunResult", "PipelineStage", "PipelineStageTransport", "PipelineTransportMap",
+    "TerminalRecord", "default_config", "dispatch_bounded_stop",
     "freeze_spec_source", "load_frozen_spec_source", "main", "plan_pipeline", "preflight_plan", "run_pipeline",
-    "reload_durable_terminal_keys", "reserve_stage_keys",
+    "reload_durable_terminal_keys", "reserve_stage_keys", "validate_runtime_dispatch",
+    "validate_stage_transport_map",
 ]
