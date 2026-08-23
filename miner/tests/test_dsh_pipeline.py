@@ -257,6 +257,112 @@ def test_finalize_semantic_rejects_malformed_reference_diff_closed(tmp_path):
         )
 
 
+def _multi_hunk_source_and_reference():
+    source = "".join(f"line_{index} = {index}\n" for index in range(1, 13))
+    reference = source.replace("line_2 = 2", "line_2 = 20").replace("line_11 = 11", "line_11 = 110")
+    return source, reference
+
+
+def _reference_claim():
+    return {
+        "why_wrong": "changes a branch boundary",
+        "distinguishing_input": "value(2) selects the changed branch",
+        "confidence": "medium",
+    }
+
+
+def test_finalize_semantic_rejects_inconsistent_new_start_across_reference_hunks():
+    path = "pkg/module.py"
+    source, reference = _multi_hunk_source_and_reference()
+    reference_diff = _git_reference_diff(source, reference, path)
+    hunk_headers = [line for line in reference_diff.splitlines() if line.startswith("@@")]
+    assert len(hunk_headers) == 2
+    malformed = reference_diff.replace("@@ -8,5 +8,5 @@", "@@ -8,5 +7,5 @@")
+    request = _semantic_request(source, [Region(1, 12, "module", "module")], malformed)
+    candidate = source.replace("line_2 = 2", "line_2 = 21").replace("line_11 = 11", "line_11 = 111")
+
+    with pytest.raises(SemanticValidationError, match="reference_invalid"):
+        finalize_semantic(
+            request,
+            {path: source},
+            {path: render_region(candidate, request.region_maps[path])},
+            claim=_reference_claim(),
+        )
+
+
+@pytest.mark.parametrize(
+    ("new_start", "new_count", "new_lines"),
+    [
+        (999, 2, ("line_2 = 20", "line_2_extra = 200")),
+        (15, 5, ("line_2 = 20", "line_2_extra_1 = 201", "line_2_extra_2 = 202", "line_2_extra_3 = 203", "line_2_extra_4 = 204")),
+    ],
+)
+def test_finalize_semantic_rejects_impossible_new_side_coordinates_and_counts(
+    new_start, new_count, new_lines
+):
+    path = "pkg/module.py"
+    source, _reference = _multi_hunk_source_and_reference()
+    body = "\n".join(["-line_2 = 2", *[f"+{line}" for line in new_lines]])
+    reference_diff = (
+        "diff --git a/pkg/module.py b/pkg/module.py\n"
+        "index 1111111..2222222 100644\n"
+        "--- a/pkg/module.py\n"
+        "+++ b/pkg/module.py\n"
+        f"@@ -2,1 +{new_start},{new_count} @@\n{body}\n"
+    )
+    request = _semantic_request(source, [Region(1, 12, "module", "module")], reference_diff)
+    candidate = source.replace("line_2 = 2", "line_2 = 21")
+
+    with pytest.raises(SemanticValidationError, match="reference_invalid"):
+        finalize_semantic(
+            request,
+            {path: source},
+            {path: render_region(candidate, request.region_maps[path])},
+            claim=_reference_claim(),
+        )
+
+
+def test_finalize_semantic_canonicalizes_a_valid_multi_hunk_git_reference_diff():
+    path = "pkg/module.py"
+    source, reference = _multi_hunk_source_and_reference()
+    reference_diff = _git_reference_diff(source, reference, path)
+    assert sum(line.startswith("@@") for line in reference_diff.splitlines()) == 2
+    request = _semantic_request(source, [Region(1, 12, "module", "module")], reference_diff)
+
+    with pytest.raises(SemanticValidationError, match="reference_equivalent"):
+        finalize_semantic(
+            request,
+            {path: source},
+            {path: render_region(reference, request.region_maps[path])},
+            claim=_reference_claim(),
+        )
+
+
+def test_finalize_semantic_preserves_zero_count_insert_and_delete_git_hunks():
+    path = "pkg/module.py"
+    source = "".join(f"line_{index} = {index}\n" for index in range(1, 8))
+    reference = "line_0 = 0\n" + source.replace("line_5 = 5\n", "")
+    reference_diff = (
+        "diff --git a/pkg/module.py b/pkg/module.py\n"
+        "index 1111111..2222222 100644\n"
+        "--- a/pkg/module.py\n"
+        "+++ b/pkg/module.py\n"
+        "@@ -0,0 +1,1 @@\n"
+        "+line_0 = 0\n"
+        "@@ -5 +5,0 @@\n"
+        "-line_5 = 5\n"
+    )
+    request = _semantic_request(source, [Region(1, 7, "module", "module")], reference_diff)
+
+    with pytest.raises(SemanticValidationError, match="reference_equivalent"):
+        finalize_semantic(
+            request,
+            {path: source},
+            {path: render_region(reference, request.region_maps[path])},
+            claim=_reference_claim(),
+        )
+
+
 def test_drift_guard_rejects_changes_outside_the_frozen_regions():
     source = "header = 1\ndef value(x):\n    return x\nfooter = 2\n"
     changed_outside = "header = 9\ndef value(x):\n    return x\nfooter = 2\n"

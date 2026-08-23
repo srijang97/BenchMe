@@ -465,19 +465,63 @@ def _apply_reference_hunks(
 ) -> str:
     source_lines = source.splitlines()
     result = list(source_lines)
+    source_length = len(source_lines)
     offset = 0
+    previous_old_end: int | None = None
+    previous_old_count: int | None = None
+    previous_new_end: int | None = None
+    previous_new_count: int | None = None
     for old_start, old_count, new_start, new_count, body in hunks:
-        if old_start < 1 or new_start < 1:
-            raise SemanticValidationError(f"reference_invalid: invalid hunk coordinates for {path}")
+        if old_count == 0:
+            if not 0 <= old_start <= source_length:
+                raise SemanticValidationError(f"reference_invalid: old hunk anchor out of bounds for {path}")
+            old_position = old_start
+        else:
+            if old_start < 1 or old_start + old_count - 1 > source_length:
+                raise SemanticValidationError(f"reference_invalid: old hunk range out of bounds for {path}")
+            old_position = old_start - 1
+        if old_count == 0 and new_count == 0:
+            raise SemanticValidationError(f"reference_invalid: empty hunk for {path}")
         old_lines = [line[1:] for line in body if line.startswith((" ", "-"))]
         new_lines = [line[1:] for line in body if line.startswith((" ", "+"))]
         if len(old_lines) != old_count or len(new_lines) != new_count:
             raise SemanticValidationError(f"reference_invalid: hunk counts do not match for {path}")
-        position = old_start - 1 + offset
+        old_end = old_position + old_count
+        if previous_old_end is not None and (
+            old_position < previous_old_end
+            or (old_position == previous_old_end and (old_count == 0 or previous_old_count == 0))
+        ):
+            raise SemanticValidationError(f"reference_invalid: overlapping old hunk ranges for {path}")
+        position = old_position + offset
+        if position < 0 or position + old_count > len(result):
+            raise SemanticValidationError(f"reference_invalid: old hunk application range out of bounds for {path}")
         if result[position:position + len(old_lines)] != old_lines:
             raise SemanticValidationError(f"reference_invalid: hunk context mismatch for {path}")
+        post_length = len(result) - old_count + new_count
+        expected_new_start = position + 1 if new_count else position
+        if new_start != expected_new_start:
+            raise SemanticValidationError(f"reference_invalid: inconsistent new hunk coordinates for {path}")
+        if new_count == 0:
+            if not 0 <= new_start <= post_length:
+                raise SemanticValidationError(f"reference_invalid: new hunk anchor out of bounds for {path}")
+        elif new_start < 1 or new_start + new_count - 1 > post_length:
+            raise SemanticValidationError(f"reference_invalid: new hunk range out of bounds for {path}")
+        new_end = position + new_count
+        if previous_new_end is not None and (
+            position < previous_new_end
+            or (position == previous_new_end and (new_count == 0 or previous_new_count == 0))
+        ):
+            raise SemanticValidationError(f"reference_invalid: overlapping new hunk ranges for {path}")
         result[position:position + len(old_lines)] = new_lines
+        if len(result) != post_length or result[position:position + new_count] != new_lines:
+            raise SemanticValidationError(f"reference_invalid: inconsistent produced postimage for {path}")
         offset += len(new_lines) - len(old_lines)
+        previous_old_end = old_end
+        previous_old_count = old_count
+        previous_new_end = new_end
+        previous_new_count = new_count
+    if len(result) != source_length + offset:
+        raise SemanticValidationError(f"reference_invalid: final produced postimage length mismatch for {path}")
     trailing_newline = source.endswith(("\n", "\r"))
     return "\n".join(result) + ("\n" if trailing_newline else "")
 
