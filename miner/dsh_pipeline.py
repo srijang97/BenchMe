@@ -145,6 +145,42 @@ class AlternateRequest:
             raise ValueError("allowed_write_paths must be present in source_paths")
 
 
+@dataclass(frozen=True, slots=True)
+class FullSourceSemanticRequest:
+    capsule_sha: str
+    parent_sha: str
+    subject: str
+    angle: str
+    reference_source_diff: str
+    buggy_parent_source: Mapping[str, bytes]
+    gold_applied_source: Mapping[str, bytes]
+    allowed_write_paths: tuple[str, ...]
+
+    def __post_init__(self) -> None:
+        _git_sha(self.capsule_sha, "capsule_sha")
+        _git_sha(self.parent_sha, "parent_sha")
+        if not isinstance(self.subject, str) or not self.subject.strip():
+            raise ValueError("subject must be nonempty")
+        if not isinstance(self.angle, str) or not self.angle.strip():
+            raise ValueError("angle must be nonempty")
+        if not isinstance(self.reference_source_diff, str) or not self.reference_source_diff.strip():
+            raise ValueError("reference_source_diff must be nonempty")
+        if not isinstance(self.buggy_parent_source, Mapping) or not isinstance(self.gold_applied_source, Mapping):
+            raise TypeError("source trees must be mappings")
+        buggy = { _relative(path, "buggy_parent_source"): value for path, value in self.buggy_parent_source.items() }
+        gold = { _relative(path, "gold_applied_source"): value for path, value in self.gold_applied_source.items() }
+        if set(buggy) != set(gold) or any(not isinstance(value, bytes) for value in (*buggy.values(), *gold.values())):
+            raise ValueError("source trees must have identical paths and byte values")
+        if any(_is_hidden(path) or _is_test_path(path) or _is_credential_path(path) for path in gold):
+            raise ValueError("source trees contain a forbidden path")
+        touched = tuple(sorted(path for path in gold if buggy[path] != gold[path]))
+        if not touched or tuple(sorted(self.allowed_write_paths)) != touched:
+            raise ValueError("allowed_write_paths must equal gold-touched source paths")
+        object.__setattr__(self, "buggy_parent_source", MappingProxyType(dict(sorted(buggy.items()))))
+        object.__setattr__(self, "gold_applied_source", MappingProxyType(dict(sorted(gold.items()))))
+        object.__setattr__(self, "allowed_write_paths", touched)
+
+
 def _coerce_region(value: object, field: str) -> Region:
     if isinstance(value, Region):
         region = value
@@ -240,6 +276,7 @@ class DshTreatmentPlan:
     max_model_steps: int = 16
     max_response_tokens: int = 8192
     wall_timeout_seconds: int = 900
+    treatment_name: str = "legacy"
 
     def __post_init__(self) -> None:
         if self.family not in {"alternate", "semantic"}:
@@ -257,8 +294,9 @@ class DshTreatmentPlan:
             "required_terminal_artifacts",
             _check_terminal_artifacts(self.required_terminal_artifacts, self.allowed_evidence_paths),
         )
-        if self.max_model_steps != 16 or self.max_response_tokens != 8192 or self.wall_timeout_seconds != 900:
-            raise ValueError("DSH limits are frozen at 16 steps, 8192 tokens, and 900 seconds")
+        expected = (32, 16384, 1800) if self.treatment_name == "full-pilot-standard" else (16, 8192, 900)
+        if (self.max_model_steps, self.max_response_tokens, self.wall_timeout_seconds) != expected:
+            raise ValueError("DSH limits do not match the named treatment")
 
     def canonical(self) -> dict[str, Any]:
         return {
@@ -275,6 +313,7 @@ class DshTreatmentPlan:
             "max_model_steps": self.max_model_steps,
             "max_response_tokens": self.max_response_tokens,
             "wall_timeout_seconds": self.wall_timeout_seconds,
+            "treatment_name": self.treatment_name,
         }
 
     def plan_sha256(self) -> str:
@@ -319,6 +358,19 @@ def render_semantic_prompt(request: SemanticRequest) -> str:
         "Do not use a repository, tests, an alternate specification, an oracle, Git history, "
         "credentials, or execution feedback. Call finish_semantic_edit exactly once with a "
         "nonempty why_wrong, concrete distinguishing_input, and confidence high, medium, or low."
+    )
+
+
+def render_full_source_semantic_prompt(request: FullSourceSemanticRequest) -> str:
+    paths = "\n".join(f"- {path}" for path in request.allowed_write_paths)
+    return (
+        "The workspace starts from the correct reference implementation. Inspect the complete repository source "
+        "using Bash or the editor and produce one plausible but intentionally wrong mutation.\n\n"
+        f"COMMIT SUBJECT: {request.subject}\nMUTATION ANGLE: {request.angle}\n\n"
+        f"REFERENCE SOURCE DIFF:\n{request.reference_source_diff}\n\n"
+        "Only these source paths may be edited:\n" f"{paths}\n"
+        "Do not inspect or edit tests, hidden files, credentials, Git, or use network access. "
+        "Call finish_semantic_edit exactly once with why_wrong, distinguishing_input, and confidence."
     )
 
 
@@ -367,6 +419,16 @@ def stage_semantic_workspace(request: SemanticRequest, destination: Path | str) 
         region_maps=request.region_maps,
         file_hashes=request.virtual_file_hashes,
     )
+
+
+def stage_full_source_semantic_workspace(request: FullSourceSemanticRequest, destination: Path | str) -> WorkspaceSnapshot:
+    destination_path = Path(destination)
+    _ensure_empty(destination_path)
+    for relative, content in request.gold_applied_source.items():
+        target = _safe_destination_target(destination_path, relative)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(content)
+    return snapshot_workspace(destination_path)
 
 
 def validate_semantic_claim(claim: Mapping[str, object]) -> dict[str, str]:
@@ -646,5 +708,8 @@ __all__ = [
     "render_semantic_prompt",
     "stage_alternate_workspace",
     "stage_semantic_workspace",
+    "FullSourceSemanticRequest",
+    "render_full_source_semantic_prompt",
+    "stage_full_source_semantic_workspace",
     "validate_semantic_claim",
 ]

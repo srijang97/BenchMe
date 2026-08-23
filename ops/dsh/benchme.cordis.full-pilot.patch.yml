@@ -1,0 +1,56 @@
+- id: agent-default-model
+  config:
+    provider: llm-pi-ai
+    model: benchme-qwen3.8-27b-bf16
+- id: agent
+  config:
+    maxParallelToolCalls: 1
+- insert:
+    - id: benchme-budget
+      name: /usr/local/lib/node_modules/@deepseek-ai/dsh/lib/benchme-budget-plugin.mjs
+      config:
+        maxSteps: 32
+- id: llm-pi-ai
+  config:
+    providers:
+      llm-pi-ai:
+        apiKeyEnv: BENCHME_LOCAL_VLLM_NOAUTH
+        api: openai-completions
+        baseURL: http://benchme-qwen38:8000/v1
+        reasoning: off
+        compat:
+          supportsDeveloperRole: false
+          maxTokensField: max_tokens
+          thinkingFormat: qwen-chat-template
+          chatTemplateKwargs:
+            enable_thinking: false
+        models:
+          - id: benchme-qwen3.8-27b-bf16
+            name: benchme-qwen3.8-27b-bf16
+            contextWindow: 131072
+            maxTokens: 16384
+            reasoningEfforts: false
+- id: llm-retry
+  disabled: true
+- id: tool-subagent
+  disabled: true
+- id: tool-subagent-fork
+  disabled: true
+- id: tool-jobs
+  disabled: true
+- id: jobs
+  disabled: true
+- id: tool-bash
+  disabled: false
+- id: tool-str-replace-editor
+  disabled: false
+- id: tool-pwsh
+  disabled: true
+- id: tool-web
+  disabled: true
+- id: session-timeout
+  config:
+    timeoutSeconds: 1800
+- id: tools
+  config:
+    mode: native

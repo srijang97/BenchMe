@@ -1,0 +1,59 @@
+import hashlib
+from pathlib import Path
+
+import pytest
+
+from miner.dsh_pipeline import (
+    FullSourceSemanticRequest,
+    DshTreatmentPlan,
+    render_full_source_semantic_prompt,
+    stage_full_source_semantic_workspace,
+)
+
+
+def _sha(text):
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def _request():
+    return FullSourceSemanticRequest(
+        capsule_sha="a" * 40,
+        parent_sha="b" * 40,
+        subject="fix parser",
+        angle="invert the guard",
+        reference_source_diff="diff --git a/src/a.py b/src/a.py",
+        buggy_parent_source={"src/a.py": b"reference\n", "src/b.py": b"b\n"},
+        gold_applied_source={"src/a.py": b"gold\n", "src/b.py": b"b\n"},
+        allowed_write_paths=("src/a.py",),
+    )
+
+
+def test_full_source_request_stages_gold_source_only_and_prompt_is_unbounded(tmp_path):
+    request = _request()
+    snapshot = stage_full_source_semantic_workspace(request, tmp_path)
+    assert (tmp_path / "src/a.py").read_bytes() == b"gold\n"
+    assert (tmp_path / "src/b.py").read_bytes() == b"b\n"
+    assert snapshot.file_bytes["src/a.py"] == b"gold\n"
+    prompt = render_full_source_semantic_prompt(request)
+    assert "complete repository source" in prompt
+    assert "finish_semantic_edit" in prompt
+    assert "src/a.py" in prompt
+
+
+def test_full_source_request_rejects_allowlist_mismatch():
+    with pytest.raises(ValueError, match="hash|source"):
+        FullSourceSemanticRequest("a" * 40, "b" * 40, "fix parser", "invert the guard", "diff", {"src/a.py": b"reference\n", "src/b.py": b"b\n"}, {"src/a.py": b"other\n", "src/b.py": b"b\n"}, ("src/b.py",))
+
+
+def test_full_pilot_treatment_accepts_only_named_envelope():
+    common = dict(
+        family="semantic", immutable_key="case", prompt_sha256="a" * 64,
+        profile_sha256="b" * 64, plugin_sha256="c" * 64,
+        image_digest="sha256:" + "d" * 64, source_tree_sha256="e" * 64,
+        allowed_evidence_paths=("evidence.json",), allowed_write_paths=("src/a.py",),
+        required_terminal_artifacts=("evidence.json",),
+    )
+    plan = DshTreatmentPlan(**common, treatment_name="full-pilot-standard", max_model_steps=32, max_response_tokens=16384, wall_timeout_seconds=1800)
+    assert plan.max_model_steps == 32
+    with pytest.raises(ValueError):
+        DshTreatmentPlan(**common, treatment_name="full-pilot-standard", max_model_steps=31, max_response_tokens=16384, wall_timeout_seconds=1800)
