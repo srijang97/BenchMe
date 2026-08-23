@@ -41,6 +41,17 @@ model-independent.
 
 ## Session register
 
+### codex agent 9 - 2026-08-23 (Task 5 bounded-read v4 context/lint continuation)
+
+- **Model / surface**: GPT-5 via Codex desktop.
+- **Scope**: Implement the council-approved conservative-intersection bounded specification context and leakage lint v2 locally, with no live model/provider calls.
+- **Inputs read**: immutable v3 ledger/evidence boundary, bounded-read controller and focused tests, existing Qwen tokenizer identity apparatus, frozen 30-capsule metadata, preregistration/runbook, and prior DSH/custom exclusions.
+- **Artifacts produced**: `miner/qwen_spec_context.py`, v2 lint additions in `miner/prompts.py`, v4 identity wiring in `miner/deepseek_harness.py` and `ops/dsh/benchme-bounded-read-core.mjs`, focused `miner/tests/test_qwen_spec_context.py`, `docs/miner/2026-08-23-qwen-task5-bounded-read-v4-preregistration.json`, and updates to the bounded-read runbook and Qwen development ledger.
+- **Decisions made**: preserve `spec_leaks` v1 and v3 records; require exact v2 lint version/hash for v4; bound source-only context before provider dispatch; fail closed on missing/mismatched exact tokenizer or required-path/token overflow; apply the existing mechanical small/large/multi selection policy only after context preflight; exclude all prior valid/v1/v3 capsule identities; keep v4 selection and live roots deferred to the authorized Phase 2.
+- **Conclusions overturned**: none; v3 remains immutable and its substantive classification was not relabeled.
+- **Open questions left**: authorized Phase 2 must perform the actual v4 context preflight/freeze, prove new roots and logical keys absent, then separately run the exact spec and bounded-read gates; no v4 capsule is frozen here.
+- **Verification**: expected RED was missing `miner.qwen_spec_context`; GREEN was `8 passed` for context/lint/freeze tests and `12 passed, 79 deselected` for the selected context/generation/bounded-read identity union. No full suite, SSH, Lambda, network, model, Task 6, push, PR, or merge.
+
 ### codex agent 9 - 2026-08-23 (Task 5 bounded-read Phase2 v2/v3 continuation)
 
 - **Model / surface**: GPT-5 via Codex desktop.

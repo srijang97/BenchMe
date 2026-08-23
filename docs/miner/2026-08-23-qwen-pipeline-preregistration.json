@@ -44,7 +44,7 @@
     },
     "generate": {
       "path": "miner/generate.py",
-      "sha256": "f807150c5b1b91fd1e99fa2a5c1f5281577d3946aee642ed36aacd88a149f739"
+      "sha256": "f22986da610e8cad2c92a5510c3ead5040e633aa5f40b67749fd05f86d2fda05"
     },
     "qwen_pipeline": {
       "path": "miner/qwen_pipeline.py",
@@ -53,12 +53,12 @@
   },
   "dsh_runtime": {
     "image_dockerfile_path": "ops/dsh/Dockerfile",
-    "image_dockerfile_sha256": "0f23f77c598c267c2a36b007a2aed5dadd7f9c5fa2574ff057f1d0d66d1c87e8",
+    "image_dockerfile_sha256": "54bc3d10a0574d51ec06950f9ad1b17582b0ec05816474cd54726d4f9235f96a",
     "max_model_steps": 16,
     "max_response_tokens": 8192,
     "package": "@deepseek-ai/dsh",
     "plugin_path": "ops/dsh/benchme-budget-plugin.mjs",
-    "plugin_sha256": "d78f383213f585c340e1debeff5382c0661f71e86d8944bbf98566542ec0e1a6",
+    "plugin_sha256": "ccf9154036f399f4d108d98f7ef5750c8fa06034208225cb1c7603778c07a332",
     "profile_path": "ops/dsh/benchme.cordis.patch.yml",
     "profile_sha256": "88c08b05b4c765c000797fd8a6971b31f4dcff9dc738e5f08eb167da815d4b69",
     "retries": 0,
@@ -124,7 +124,7 @@
   },
   "prompt_builder": {
     "path": "miner/prompts.py",
-    "sha256": "a11b383bc90fe30e9619fb8b613ce520d7026f12f1d6f815ca4e6ae4068bac3b"
+    "sha256": "8227291a983768f115a8dbe4fd3c71a6eedab3726106b5d74b5968b7fa27ec5c"
   },
   "recipe": {
     "canonical_sha256": "75d7faf34d814551a5005ed89ee742e82d9650f453901b26af5049ab4786d94c",

@@ -245,3 +245,42 @@ stopped, local Qwen/DSH containers and the v3 internal network were removed,
 the SSH tunnel was stopped, and the Lambda VM remains running. Council packet:
 ignored `miner/out/qwen-pipeline-rd/phase2/council-decision-request-bounded-read-v2-v3-stop.md`.
 Task 6 remains blocked.
+
+## 2026-08-23 — Task 5 bounded-read v4 context/lint continuation (local only)
+
+Base `98ff036` remains the immutable v3 boundary. This implementation-only
+continuation preserved all v3 records/classification and performed no offline
+relabel, SSH/Lambda action, old-canary rerun, provider call, Task 6 action, or
+live root creation. The fresh IDs preregistered for a later Phase 2 are
+`qwen38-task5-alternate-bounded-read-spec-input-v4` and
+`qwen38-task5-alternate-bounded-read-3case-v4`.
+
+`miner/qwen_spec_context.py` now builds a deterministic source-only
+specification prompt. It accepts only the subject, canonical unified=3 source
+hunks, and buggy-parent source; uses module +/-10 windows, <=200-line
+function/class regions, and hunk +/-40 windows for oversized definitions; and
+requires every changed path before secondary context. It enforces <=4 regions
+per path, <=8 total, <=600 source lines, <=24,000 UTF-8 bytes, and <=8,192
+exact pinned-Qwen tokenizer tokens after full prompt rendering. Required-path
+or tokenizer overflow is a pre-provider `context_overflow` with zero call;
+secondary omissions carry an explicit deterministic marker.
+
+`prompts.spec_leaks` remains the historical v1 function. New v4 records use
+`spec-leak-lint-v2` and persist its explicit algorithm hash; definitions/classes
+use exact Python identifier tokens, while assignment/local targets require
+code styling or distinctive underscore/dunder/capital identifiers. Generic
+prose words from the v3 leak context do not trigger v4 lint unless they are
+exact code-styled evidence. The tokenizer identity is pinned to the existing
+Qwen revision/vLLM apparatus with identity SHA-256
+`7452d434d3e17ffb653c385435c8378f20122174c5fbb001f87d5f15678ff62d`.
+
+The freeze helper mechanically applies the existing small-single minimum,
+large-single maximum, and multi-file maximum `(file_count, source_bytes, SHA)`
+policy only after context preflight, excludes all prior valid/v1/v3 capsule
+identities, and binds prompt/context/lint/tokenizer/cap hashes in the freeze
+record. Final v4 capsule selection remains deferred until the authorized live
+phase; no v4 logical case/root exists yet. RED was the expected missing-module
+collection failure; GREEN was `8 passed` for the focused context/lint/freeze
+tests, followed by `12 passed, 79 deselected` for the selected context,
+generation, and bounded-read identity union. Full suite and live calls were not
+run.

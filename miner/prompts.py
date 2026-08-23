@@ -20,6 +20,7 @@ council round 3A: a generator aiming at the oracle makes survival tautological.
 """
 import ast
 import hashlib
+import re
 
 ANGLES = (
     'handle the common case correctly but miss an edge case',
@@ -214,3 +215,96 @@ def spec_leaks(spec_text, reference_diff):
     context (4.0.1) is the structural defence, and this is the backstop.
     """
     return sorted(n for n in introduced_symbols(reference_diff) if n in spec_text)
+
+
+SPEC_LEAK_LINT_V2_VERSION = "spec-leak-lint-v2"
+_SPEC_LEAK_LINT_V2_RULES = """def/class names use exact Python identifier tokens; assignment/local targets use exact code-styled tokens or distinctive identifiers containing underscore, dunder, or capitals; ordinary assignment words require code styling; historical lint-v1 remains unchanged"""
+SPEC_LEAK_LINT_V2_SHA256 = hashlib.sha256(
+    (SPEC_LEAK_LINT_V2_VERSION + "\n" + _SPEC_LEAK_LINT_V2_RULES).encode("utf-8")
+).hexdigest()
+_IDENTIFIER_TOKEN = r"(?<![A-Za-z0-9_]){name}(?![A-Za-z0-9_])"
+
+
+def _introduced_symbols_v2(reference_diff):
+    """Return ``(identifier, kind)`` pairs for the v2 leakage policy.
+
+    The historical :func:`introduced_symbols` and :func:`spec_leaks` are
+    intentionally not routed through this parser: persisted v1/v3 records
+    retain their original lint semantics.
+    """
+    added = [
+        line[1:]
+        for line in reference_diff.splitlines()
+        if line.startswith("+") and not line.startswith("+++")
+    ]
+    result = {}
+    for line in added:
+        stripped = line.strip()
+        for prefix in ("async def ", "def ", "class "):
+            if stripped.startswith(prefix):
+                rest = stripped[len(prefix):]
+                name = rest.split("(", 1)[0].split(":", 1)[0].strip()
+                if name.isidentifier():
+                    result[name] = "definition"
+                break
+        try:
+            tree = ast.parse(stripped)
+        except SyntaxError:
+            continue
+        for node in ast.walk(tree):
+            targets = []
+            if isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign, ast.NamedExpr)):
+                targets.append(node.target if hasattr(node, "target") else None)
+                if isinstance(node, ast.Assign):
+                    targets = list(node.targets)
+            elif isinstance(node, (ast.For, ast.AsyncFor)):
+                targets.append(node.target)
+            elif isinstance(node, (ast.With, ast.AsyncWith)):
+                targets.extend(item.optional_vars for item in node.items)
+            elif isinstance(node, ast.ExceptHandler):
+                targets.append(ast.Name(id=node.name) if node.name else None)
+            for target in targets:
+                for child in ast.walk(target) if target is not None else ():
+                    if isinstance(child, ast.Name) and isinstance(child.ctx, ast.Store):
+                        result.setdefault(child.id, "assignment")
+    return tuple(sorted(result.items()))
+
+
+def _exact_identifier_occurs(spec_text, identifier):
+    return re.search(_IDENTIFIER_TOKEN.format(name=re.escape(identifier)), spec_text) is not None
+
+
+def _code_styled_identifier_occurs(spec_text, identifier):
+    escaped = re.escape(identifier)
+    return re.search(r"(?:`|['\"])" + escaped + r"(?:`|['\"])", spec_text) is not None
+
+
+def spec_leaks_v2(spec_text, reference_diff):
+    """Return introduced identifiers named by the v4 conservative lint.
+
+    Definitions/classes are checked as exact Python identifier tokens. Local
+    and assignment targets require either an exact backticked/quoted token or
+    a distinctive identifier (underscore, dunder, or capital). This avoids
+    treating ordinary words such as ``name`` or ``default`` in explanatory
+    prose as implementation leakage while retaining a fail-closed signal for
+    visibly implementation-shaped identifiers.
+    """
+    if not isinstance(spec_text, str) or not isinstance(reference_diff, str):
+        raise TypeError("spec_text and reference_diff must be strings")
+    leaked = []
+    for identifier, kind in _introduced_symbols_v2(reference_diff):
+        if kind == "definition":
+            if _exact_identifier_occurs(spec_text, identifier):
+                leaked.append(identifier)
+            continue
+        distinctive = (
+            "_" in identifier
+            or identifier.startswith("__")
+            or identifier.endswith("__")
+            or any(char.isupper() for char in identifier)
+        )
+        if _code_styled_identifier_occurs(spec_text, identifier) or (
+            distinctive and _exact_identifier_occurs(spec_text, identifier)
+        ):
+            leaked.append(identifier)
+    return sorted(set(leaked))

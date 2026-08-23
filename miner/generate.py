@@ -56,6 +56,7 @@ import experiment
 import inference
 import qwen
 import qwen_pipeline
+import qwen_spec_context
 from pipeline_records import OutcomeStore
 from generation_jobs import CallJob, CallOutcome, dispatch
 
@@ -63,11 +64,49 @@ PILOT_CAPSULES_PATH = ROOT.parent / "docs" / "miner" / "2026-08-15-pilot-capsule
 PATCHES_DIR = ROOT / "out" / "patches"
 SPECS_DIR = ROOT / "out" / "specs"
 MANIFEST_PATH = PATCHES_DIR / "manifest.jsonl"
+V4_SPEC_INPUT_EXPERIMENT_ID = "qwen38-task5-alternate-bounded-read-spec-input-v4"
 
 
 def prompt_sha256(prompt_text):
     """Hash the exact visible prompt UTF-8 bytes sent to a provider."""
     return hashlib.sha256(prompt_text.encode("utf-8")).hexdigest()
+
+
+def _spec_leak_fields(experiment_id, spec_text, reference_diff, unclear):
+    """Apply only the explicitly versioned lint to new v4 handoffs."""
+    if experiment_id == V4_SPEC_INPUT_EXPERIMENT_ID:
+        lint_version = prompts.SPEC_LEAK_LINT_V2_VERSION
+        lint_sha256 = prompts.SPEC_LEAK_LINT_V2_SHA256
+    else:
+        lint_version = "spec-leak-lint-v1"
+        lint_sha256 = None
+    if unclear:
+        return {
+            "leaked": False,
+            "symbols_leaked": [],
+            "leak_lint_version": lint_version,
+            "leak_lint_sha256": lint_sha256,
+        }
+    if experiment_id == V4_SPEC_INPUT_EXPERIMENT_ID:
+        leaked = prompts.spec_leaks_v2(spec_text, reference_diff)
+        return {
+            "leaked": bool(leaked),
+            "symbols_leaked": leaked,
+            "leak_lint_version": lint_version,
+            "leak_lint_sha256": lint_sha256,
+        }
+    leaked = prompts.spec_leaks(spec_text, reference_diff)
+    return {
+        "leaked": bool(leaked),
+        "symbols_leaked": leaked,
+        "leak_lint_version": "spec-leak-lint-v1",
+        "leak_lint_sha256": None,
+    }
+
+
+def build_v4_spec_context(*args, **kwargs):
+    """Expose the frozen v4 pre-provider context builder to phase tooling."""
+    return qwen_spec_context.build_bounded_spec_context(*args, **kwargs)
 
 
 def patches_root_for(capsules_path, experiment_id=None):
@@ -1171,6 +1210,16 @@ def _persist_qwen_spec_outcome(outcome, context, metadata, run, specs_root):
             "failure": failure_kind,
             "leaked": False,
             "symbols_leaked": [],
+            "leak_lint_version": (
+                prompts.SPEC_LEAK_LINT_V2_VERSION
+                if run.experiment_id == V4_SPEC_INPUT_EXPERIMENT_ID
+                else "spec-leak-lint-v1"
+            ),
+            "leak_lint_sha256": (
+                prompts.SPEC_LEAK_LINT_V2_SHA256
+                if run.experiment_id == V4_SPEC_INPUT_EXPERIMENT_ID
+                else None
+            ),
             "prompt_sha256": job.prompt_sha256,
             "cost_usd": result.cost_usd,
             "elapsed_ms": result.elapsed_ms,
@@ -1184,15 +1233,14 @@ def _persist_qwen_spec_outcome(outcome, context, metadata, run, specs_root):
         data = validation.data
         spec_text = data.get("spec", "")
         unclear = data.get("unclear", False)
-        leaked_symbols = (
-            prompts.spec_leaks(spec_text, context.spec_ref_diff) if not unclear else []
+        leak_fields = _spec_leak_fields(
+            run.experiment_id, spec_text, context.spec_ref_diff, unclear
         )
         spec_data = {
             "sha": context.sha,
             "spec": spec_text,
             "unclear": unclear,
-            "leaked": bool(leaked_symbols),
-            "symbols_leaked": leaked_symbols,
+            **leak_fields,
             "prompt_sha256": job.prompt_sha256,
             "cost_usd": result.cost_usd,
             "elapsed_ms": result.elapsed_ms,
@@ -2102,6 +2150,16 @@ def run_generation(pilot=True, family=None, limit=None, dry_run=False,
                         "failure": failure_kind,
                         "leaked": False,
                         "symbols_leaked": [],
+                        "leak_lint_version": (
+                            prompts.SPEC_LEAK_LINT_V2_VERSION
+                            if experiment_id == V4_SPEC_INPUT_EXPERIMENT_ID
+                            else "spec-leak-lint-v1"
+                        ),
+                        "leak_lint_sha256": (
+                            prompts.SPEC_LEAK_LINT_V2_SHA256
+                            if experiment_id == V4_SPEC_INPUT_EXPERIMENT_ID
+                            else None
+                        ),
                         "prompt_sha256": prompt_sha,
                         "cost_usd": res.cost_usd,
                         "elapsed_ms": res.elapsed_ms,
@@ -2116,14 +2174,16 @@ def run_generation(pilot=True, family=None, limit=None, dry_run=False,
                     data = val.data
                     spec_text = data.get("spec", "")
                     spec_unclear = data.get("unclear", False)
-                    leaked_syms = prompts.spec_leaks(spec_text, ref_diff) if not spec_unclear else []
-                    spec_leaked = len(leaked_syms) > 0
+                    leak_fields = _spec_leak_fields(
+                        experiment_id, spec_text, ref_diff, spec_unclear
+                    )
+                    leaked_syms = leak_fields["symbols_leaked"]
+                    spec_leaked = leak_fields["leaked"]
                     sdata = {
                         "sha": sha,
                         "spec": spec_text,
                         "unclear": spec_unclear,
-                        "leaked": spec_leaked,
-                        "symbols_leaked": leaked_syms,
+                        **leak_fields,
                         "prompt_sha256": prompt_sha,
                         "cost_usd": res.cost_usd,
                         "elapsed_ms": res.elapsed_ms,

@@ -16,10 +16,12 @@ const PATH_FORBIDDEN_EXACT = new Set(['.env', '.git', '.hg', '.svn', '__pycache_
 const ALTERNATE_EXPERIMENT_IDS = new Set([
   'qwen38-task5-alternate-bounded-read-3case-v1',
   'qwen38-task5-alternate-bounded-read-3case-v3',
+  'qwen38-task5-alternate-bounded-read-3case-v4',
 ])
 const SPEC_EXPERIMENT_IDS = new Set([
   'qwen38-task5-alternate-bounded-read-spec-input-v1',
   'qwen38-task5-alternate-bounded-read-spec-input-v3',
+  'qwen38-task5-alternate-bounded-read-spec-input-v4',
 ])
 
 function assertRecord(value, label) {

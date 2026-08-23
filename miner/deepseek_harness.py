@@ -45,8 +45,20 @@ BOUNDED_READ_V3_EXPERIMENTS = (
     "qwen38-task5-alternate-bounded-read-spec-input-v3",
     "qwen38-task5-alternate-bounded-read-3case-v3",
 )
-_BOUNDED_READ_ALL_EXPERIMENTS = {*BOUNDED_READ_EXPERIMENTS, *BOUNDED_READ_V3_EXPERIMENTS}
-_BOUNDED_READ_ALTERNATE_EXPERIMENTS = {BOUNDED_READ_EXPERIMENTS[1], BOUNDED_READ_V3_EXPERIMENTS[1]}
+BOUNDED_READ_V4_EXPERIMENTS = (
+    "qwen38-task5-alternate-bounded-read-spec-input-v4",
+    "qwen38-task5-alternate-bounded-read-3case-v4",
+)
+_BOUNDED_READ_ALL_EXPERIMENTS = {
+    *BOUNDED_READ_EXPERIMENTS,
+    *BOUNDED_READ_V3_EXPERIMENTS,
+    *BOUNDED_READ_V4_EXPERIMENTS,
+}
+_BOUNDED_READ_ALTERNATE_EXPERIMENTS = {
+    BOUNDED_READ_EXPERIMENTS[1],
+    BOUNDED_READ_V3_EXPERIMENTS[1],
+    BOUNDED_READ_V4_EXPERIMENTS[1],
+}
 _BOUNDED_READ_CONTRACT_KEYS = {
     "accepted_spec", "changed_region_coordinates", "identity", "schema_version",
     "source_file_sha256", "source_paths", "subject", "target_line_counts", "target_paths",

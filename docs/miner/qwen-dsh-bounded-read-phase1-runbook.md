@@ -135,3 +135,47 @@ Before any later panel call, materialize the controller contract, mechanically
 select fresh capsules by the preregistered strata, prove the new IDs/roots and
 logical keys are absent, and preserve the existing Task 5 evidence. Run no
 model in Phase 1.
+
+## Phase 1 continuation — v4 specification context and leakage lint
+
+The conservative-intersection continuation is local-only at this revision and
+uses the fresh IDs
+`qwen38-task5-alternate-bounded-read-spec-input-v4` and
+`qwen38-task5-alternate-bounded-read-3case-v4`. It does not rewrite or relabel
+v3 records and does not rerun the v3 canary. The detailed preregistration is
+`docs/miner/2026-08-23-qwen-task5-bounded-read-v4-preregistration.json`.
+
+The v4 specification prompt is built by
+`miner/qwen_spec_context.py`. Its only data inputs are the frozen commit
+subject, canonical unified=3 source hunks, and buggy-parent source. Module
+changes receive a +/-10-line window; function/class regions are capped at 200
+lines; oversized definitions receive the hunk +/-40-line window. The builder
+admits at most four regions per path and eight total, requires every changed
+path before secondary context, and measures the fully rendered prompt against
+600 source lines, 24,000 UTF-8 bytes, and 8,192 exact Qwen tokenizer tokens.
+Secondary omissions have explicit deterministic markers. A required path or
+token budget that cannot fit is `context_overflow` before the provider and
+makes that capsule ineligible with zero calls.
+
+The tokenizer identity is pinned to Qwen/Qwen3.8-27B revision
+`1d4bf0f2ff6012fd82039f2fa52739d0dd7c60c0`, vLLM `0.27.1` commit
+`6e448d0ea9bf3d88d898b65449ca6dc2aec170ac`, and tokenizer identity hash
+`7452d434d3e17ffb653c385435c8378f20122174c5fbb001f87d5f15678ff62d` from
+the committed tokenizer artifact. Only a local/cached exact tokenizer is
+accepted; a mismatch or unavailable tokenizer fails closed without network.
+
+The historical `prompts.spec_leaks` function remains unchanged. v4 records
+use `spec-leak-lint-v2`, whose hash is persisted with each handoff; definition
+and class names require exact Python identifier tokens, while assignment/local
+targets require exact code styling or a distinctive underscore/dunder/capital
+identifier. Ordinary prose such as aliases, defaults, names, initialization,
+parameters, and signatures is not treated as leakage unless the introduced
+identifier itself is exact code-styled evidence.
+
+The v4 freeze helper applies the existing source-size/file-count policy only
+after context preflight: minimum unexcluded small single-file source, maximum
+unexcluded large single-file source, and maximum file-count/source-size
+unexcluded multi-file source. The resulting three cases, prompt/context/lint/
+controller/profile/tokenizer hashes, and caps must be persisted before any
+future provider startup. No v4 capsule, root, or model call exists in this
+Phase 1 revision.
