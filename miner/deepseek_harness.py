@@ -8,6 +8,7 @@ from dataclasses import asdict, dataclass
 import hashlib
 import json
 import difflib
+import re
 from pathlib import Path
 import subprocess
 import tempfile
@@ -41,8 +42,16 @@ BOUNDED_READ_EXPERIMENTS = (
     "qwen38-task5-alternate-bounded-read-3case-v1",
 )
 _BOUNDED_READ_CONTRACT_KEYS = {
-    "schema_version", "source_paths", "target_paths", "target_line_counts",
-    "changed_region_excerpts",
+    "accepted_spec", "changed_region_coordinates", "identity", "schema_version",
+    "source_file_sha256", "source_paths", "subject", "target_line_counts", "target_paths",
+}
+_BOUNDED_READ_IDENTITY_KEYS = {
+    "case_id", "capsule_sha256", "contract_sha256", "controller_sha256", "experiment_id",
+    "parent_sha256", "profile_sha256", "prompt_sha256", "slot", "spec_sha256",
+}
+_BOUNDED_READ_PATH_FORBIDDEN = {
+    ".env", ".git", ".hg", ".svn", "__pycache__", "credential", "credentials",
+    "key", "keys", "oracle", "secret", "secrets", "test", "tests",
 }
 _BOUNDED_READ_FORBIDDEN_COMPONENTS = {
     ".env", ".git", ".hg", ".svn", "__pycache__", "credentials", "oracle", "test", "tests",
@@ -81,6 +90,7 @@ class BoundedReadRunPlan:
     case_id: str
     dsh_task_prompt: str
     dsh_task_prompt_sha256: str
+    prompt_sha256: str
     contract: Mapping[str, Any]
     contract_sha256: str
     allowed_write_paths: tuple[str, ...]
@@ -128,6 +138,7 @@ class DshTelemetry:
     read_chars: int | None = None
     edit_count: int | None = None
     finish_count: int | None = None
+    bounded_read_snapshot: Mapping[str, Any] | None = None
 
 
 def _pairs(pairs: list[tuple[str, Any]]) -> OrderedDict[str, Any]:
@@ -212,78 +223,187 @@ def render_alternate_task(case: DshCase) -> str:
     )
 
 
-def _bounded_read_path(value: object, field: str) -> str:
-    if not isinstance(value, str) or not value or value.startswith("/") or "\\" in value:
+def validate_bounded_read_path(value: object, field: str = "path") -> str:
+    if not isinstance(value, str) or not value or value.startswith("/") or "\\" in value or re.match(r"^[A-Za-z]:", value):
         raise ValueError(f"{field} must be a relative POSIX path")
     parts = value.split("/")
-    if any(
-        not part or part in {".", ".."} or part.lower() in _BOUNDED_READ_FORBIDDEN_COMPONENTS
-        or part.startswith(".") for part in parts
-    ):
+    def forbidden(part: str) -> bool:
+        lower = part.lower()
+        base = lower.split(".", 1)[0]
+        return (
+            not part or part in {".", ".."} or part.startswith(".")
+            or base in _BOUNDED_READ_PATH_FORBIDDEN
+            or base.startswith("test_") or base.endswith("_test")
+            or base in {"reference", "reference_diff", "fix", "fix_patch"}
+        )
+    if any(forbidden(part) for part in parts):
         raise ValueError(f"{field} contains a forbidden path component")
     return value
 
 
+def bounded_read_contract_sha256(contract: Mapping[str, Any]) -> str:
+    value = json.loads(json.dumps(contract))
+    identity = value.get("identity", {})
+    identity.pop("case_id", None)
+    identity.pop("contract_sha256", None)
+    return canonical_sha256(value)
+
+
+def _bounded_hash(value: object, field: str, length: int = 64) -> str:
+    if not isinstance(value, str) or len(value) != length or set(value) - _SHA256:
+        raise ValueError(f"{field} must be lowercase hexadecimal")
+    return value
+
+
+def _bounded_source_lines(content: bytes | str, path: str) -> list[str]:
+    try:
+        text = content.decode("utf-8") if isinstance(content, bytes) else content
+    except UnicodeDecodeError as exc:
+        raise ValueError(f"source file is not UTF-8: {path}") from exc
+    if not isinstance(text, str):
+        raise ValueError(f"source file must be text: {path}")
+    return text.splitlines()
+
+
 def build_bounded_read_contract(
-    *,
-    source_paths: tuple[str, ...] | list[str],
-    target_paths: tuple[str, ...] | list[str],
-    target_line_counts: Mapping[str, int],
-    changed_region_excerpts: tuple[Mapping[str, Any], ...] | list[Mapping[str, Any]],
+    *, identity: Mapping[str, Any], subject: str, subject_provenance: Mapping[str, Any],
+    accepted_spec: str, spec_provenance: Mapping[str, Any], source_files: Mapping[str, bytes | str],
+    target_paths: tuple[str, ...] | list[str], changed_region_coordinates: tuple[Mapping[str, Any], ...] | list[Mapping[str, Any]],
 ) -> dict[str, Any]:
-    source = [_bounded_read_path(path, "source_paths[]") for path in source_paths]
-    targets = [_bounded_read_path(path, "target_paths[]") for path in target_paths]
-    if not source or not targets or len(set(source)) != len(source) or len(set(targets)) != len(targets):
-        raise ValueError("source and target paths must be nonempty and unique")
-    if any(path not in source for path in targets):
-        raise ValueError("target_paths must be a subset of source_paths")
-    if set(target_line_counts) != set(source):
-        raise ValueError("target_line_counts must cover exactly source_paths")
-    counts: dict[str, int] = {}
-    for path in source:
-        value = target_line_counts[path]
-        if isinstance(value, bool) or not isinstance(value, int) or value < 1:
-            raise ValueError(f"target_line_counts[{path}] must be positive")
-        counts[path] = value
-    excerpts: list[dict[str, Any]] = []
-    for index, raw in enumerate(changed_region_excerpts):
-        if set(raw) != {"path", "start_line", "end_line", "text"}:
-            raise ValueError(f"changed_region_excerpts[{index}] schema mismatch")
-        path = _bounded_read_path(raw["path"], f"changed_region_excerpts[{index}].path")
+    if set(identity) != {"capsule_sha256", "controller_sha256", "parent_sha256", "profile_sha256", "slot"}:
+        raise ValueError("bounded-read draft identity schema mismatch")
+    capsule = _git_sha(identity["capsule_sha256"], "capsule_sha256")
+    parent = _git_sha(identity["parent_sha256"], "parent_sha256")
+    controller = _bounded_hash(identity["controller_sha256"], "controller_sha256")
+    profile = _bounded_hash(identity["profile_sha256"], "profile_sha256")
+    if not isinstance(identity["slot"], str) or not identity["slot"]:
+        raise ValueError("slot must be nonempty")
+    if set(subject_provenance) != {"capsule_sha256", "field", "source"} or subject_provenance != {"source": "capsule_metadata", "capsule_sha256": capsule, "field": "subject"}:
+        raise ValueError("subject provenance mismatch")
+    if not isinstance(subject, str) or not subject.strip():
+        raise ValueError("subject must be nonempty")
+    if set(spec_provenance) != {"handoff_id", "handoff_path", "handoff_sha256", "provider", "task6_importable"}:
+        raise ValueError("spec provenance schema mismatch")
+    validate_bounded_read_path(spec_provenance["handoff_path"], "handoff_path")
+    _bounded_hash(spec_provenance["handoff_sha256"], "handoff_sha256")
+    if spec_provenance["provider"] != "qwen" or spec_provenance["task6_importable"] is not False or not isinstance(spec_provenance["handoff_id"], str) or not spec_provenance["handoff_id"]:
+        raise ValueError("spec provenance is not a fresh Qwen handoff")
+    if not isinstance(accepted_spec, str) or not accepted_spec.strip():
+        raise ValueError("accepted_spec must be nonempty")
+    source = [validate_bounded_read_path(path, "source_files[]") for path in source_files]
+    targets = [validate_bounded_read_path(path, "target_paths[]") for path in target_paths]
+    if not source or not targets or len(set(source)) != len(source) or len(set(targets)) != len(targets) or any(path not in source for path in targets):
+        raise ValueError("source and target paths must be nonempty, unique, and allowlisted")
+    counts = {path: len(_bounded_source_lines(source_files[path], path)) for path in source}
+    hashes = {path: hashlib.sha256((source_files[path] if isinstance(source_files[path], bytes) else source_files[path].encode("utf-8"))).hexdigest() for path in source}
+    coordinates: list[dict[str, Any]] = []
+    for index, raw in enumerate(changed_region_coordinates):
+        if set(raw) != {"path", "start_line", "end_line"}:
+            raise ValueError(f"changed_region_coordinates[{index}] schema mismatch")
+        path = validate_bounded_read_path(raw["path"], f"changed_region_coordinates[{index}].path")
         start, end = raw["start_line"], raw["end_line"]
-        if (
-            isinstance(start, bool) or not isinstance(start, int) or start < 1
-            or isinstance(end, bool) or not isinstance(end, int) or end < start
-            or end - start + 1 > 200
-        ):
-            raise ValueError(f"changed_region_excerpts[{index}] range is invalid")
-        if path not in source or not isinstance(raw["text"], str) or not raw["text"]:
-            raise ValueError(f"changed_region_excerpts[{index}] is not source-only")
-        excerpts.append({"path": path, "start_line": start, "end_line": end, "text": raw["text"]})
+        if path not in source or isinstance(start, bool) or not isinstance(start, int) or isinstance(end, bool) or not isinstance(end, int) or start < 1 or end < start or end - start + 1 > 200 or end > counts[path]:
+            raise ValueError(f"changed_region_coordinates[{index}] is not an enclosing source range")
+        coordinates.append({"path": path, "start_line": start, "end_line": end})
+    spec_hash = hashlib.sha256(accepted_spec.encode("utf-8")).hexdigest()
     return {
-        "schema_version": 1,
-        "source_paths": source,
-        "target_paths": targets,
-        "target_line_counts": counts,
-        "changed_region_excerpts": excerpts,
+        "schema_version": 2,
+        "identity": {
+            "case_id": "pending", "capsule_sha256": capsule, "contract_sha256": "0" * 64,
+            "controller_sha256": controller, "experiment_id": "pending", "parent_sha256": parent,
+            "profile_sha256": profile, "prompt_sha256": "0" * 64, "slot": identity["slot"], "spec_sha256": spec_hash,
+        },
+        "subject": {"text": subject, "sha256": hashlib.sha256(subject.encode("utf-8")).hexdigest(), "provenance": dict(subject_provenance)},
+        "accepted_spec": {"text": accepted_spec, "sha256": spec_hash, "provenance": dict(spec_provenance)},
+        "source_paths": source, "target_paths": targets, "target_line_counts": counts,
+        "source_file_sha256": hashes, "changed_region_coordinates": coordinates,
     }
 
 
-def render_bounded_read_task(
-    subject: str,
-    behavior_spec: str,
-    contract: Mapping[str, Any],
-) -> str:
-    if not isinstance(subject, str) or not subject.strip() or not isinstance(behavior_spec, str) or not behavior_spec.strip():
-        raise ValueError("subject and behavior_spec must be nonempty")
+def validate_bounded_read_contract(contract: Mapping[str, Any], *, require_final_identity: bool = False) -> dict[str, Any]:
     if set(contract) != _BOUNDED_READ_CONTRACT_KEYS:
         raise ValueError("bounded-read contract schema mismatch")
-    normalized = build_bounded_read_contract(
-        source_paths=tuple(contract["source_paths"]),
-        target_paths=tuple(contract["target_paths"]),
-        target_line_counts=contract["target_line_counts"],
-        changed_region_excerpts=tuple(contract["changed_region_excerpts"]),
-    )
+    if contract["schema_version"] != 2:
+        raise ValueError("bounded-read contract schema_version must be 2")
+    identity = contract["identity"]
+    if set(identity) != _BOUNDED_READ_IDENTITY_KEYS:
+        raise ValueError("bounded-read identity schema mismatch")
+    if identity["experiment_id"] not in {"pending", *BOUNDED_READ_EXPERIMENTS}:
+        raise ValueError("identity experiment ID is not preregistered")
+    _git_sha(identity["capsule_sha256"], "identity.capsule_sha256")
+    _git_sha(identity["parent_sha256"], "identity.parent_sha256")
+    for field in ("prompt_sha256", "spec_sha256", "contract_sha256", "controller_sha256", "profile_sha256"):
+        _bounded_hash(identity[field], f"identity.{field}")
+    if not isinstance(identity["slot"], str) or not identity["slot"] or not isinstance(identity["case_id"], str) or not identity["case_id"]:
+        raise ValueError("identity slot/case_id must be nonempty")
+    subject = contract["subject"]
+    if set(subject) != {"text", "sha256", "provenance"} or not isinstance(subject["text"], str) or not subject["text"].strip():
+        raise ValueError("subject schema mismatch")
+    _bounded_hash(subject["sha256"], "subject.sha256")
+    if hashlib.sha256(subject["text"].encode("utf-8")).hexdigest() != subject["sha256"]:
+        raise ValueError("subject hash mismatch")
+    if subject["provenance"] != {"source": "capsule_metadata", "capsule_sha256": identity["capsule_sha256"], "field": "subject"}:
+        raise ValueError("subject provenance mismatch")
+    spec = contract["accepted_spec"]
+    if set(spec) != {"text", "sha256", "provenance"} or not isinstance(spec["text"], str) or not spec["text"].strip():
+        raise ValueError("accepted_spec schema mismatch")
+    _bounded_hash(spec["sha256"], "accepted_spec.sha256")
+    if hashlib.sha256(spec["text"].encode("utf-8")).hexdigest() != spec["sha256"] or spec["sha256"] != identity["spec_sha256"]:
+        raise ValueError("accepted specification hash mismatch")
+    provenance = spec["provenance"]
+    if set(provenance) != {"handoff_id", "handoff_path", "handoff_sha256", "provider", "task6_importable"}:
+        raise ValueError("spec provenance schema mismatch")
+    validate_bounded_read_path(provenance["handoff_path"], "handoff_path")
+    _bounded_hash(provenance["handoff_sha256"], "handoff_sha256")
+    if provenance["provider"] != "qwen" or provenance["task6_importable"] is not False or not provenance["handoff_id"]:
+        raise ValueError("spec provenance is not a fresh Qwen handoff")
+    source = [validate_bounded_read_path(path, "source_paths[]") for path in contract["source_paths"]]
+    target = [validate_bounded_read_path(path, "target_paths[]") for path in contract["target_paths"]]
+    if not source or len(source) != len(set(source)) or not target or len(target) != len(set(target)) or any(path not in source for path in target):
+        raise ValueError("source/target path allowlist mismatch")
+    if set(contract["target_line_counts"]) != set(source) or set(contract["source_file_sha256"]) != set(source):
+        raise ValueError("source metadata keys mismatch")
+    for path in source:
+        if isinstance(contract["target_line_counts"][path], bool) or not isinstance(contract["target_line_counts"][path], int) or contract["target_line_counts"][path] < 1:
+            raise ValueError(f"target line count invalid: {path}")
+        _bounded_hash(contract["source_file_sha256"][path], f"source_file_sha256[{path}]")
+    coordinates = []
+    for index, coordinate in enumerate(contract["changed_region_coordinates"]):
+        if set(coordinate) != {"path", "start_line", "end_line"}:
+            raise ValueError(f"changed region schema mismatch: {index}")
+        path = validate_bounded_read_path(coordinate["path"], f"changed_region_coordinates[{index}].path")
+        start, end = coordinate["start_line"], coordinate["end_line"]
+        if path not in source or isinstance(start, bool) or not isinstance(start, int) or isinstance(end, bool) or not isinstance(end, int) or start < 1 or end < start or end - start + 1 > 200 or end > contract["target_line_counts"][path]:
+            raise ValueError("changed region is not an enclosing source range")
+        coordinates.append({"path": path, "start_line": start, "end_line": end})
+    if identity["contract_sha256"] != "0" * 64 and bounded_read_contract_sha256(contract) != identity["contract_sha256"]:
+        raise ValueError("contract hash mismatch")
+    if require_final_identity:
+        if identity["experiment_id"] != BOUNDED_READ_EXPERIMENTS[1] or identity["contract_sha256"] == "0" * 64 or identity["case_id"] == "pending":
+            raise ValueError("final alternate case identity is required")
+        expected = ":".join([identity["experiment_id"], identity["slot"], identity["capsule_sha256"], identity["parent_sha256"], identity["prompt_sha256"], identity["spec_sha256"], identity["contract_sha256"], identity["controller_sha256"], identity["profile_sha256"]])
+        if identity["case_id"] != expected:
+            raise ValueError("case logical identity mismatch")
+    return json.loads(json.dumps(contract))
+
+
+def render_bounded_read_task(contract: Mapping[str, Any], source_files: Mapping[str, bytes | str]) -> str:
+    if set(contract) != _BOUNDED_READ_CONTRACT_KEYS:
+        raise ValueError("bounded-read contract schema mismatch")
+    normalized = validate_bounded_read_contract(contract)
+    for path in normalized["source_paths"]:
+        raw = source_files.get(path)
+        if raw is None:
+            raise ValueError(f"source content missing: {path}")
+        encoded = raw if isinstance(raw, bytes) else raw.encode("utf-8")
+        if hashlib.sha256(encoded).hexdigest() != normalized["source_file_sha256"][path]:
+            raise ValueError(f"source hash mismatch: {path}")
+    excerpts = []
+    for coordinate in normalized["changed_region_coordinates"]:
+        lines = _bounded_source_lines(source_files[coordinate["path"]], coordinate["path"])
+        if coordinate["end_line"] > len(lines):
+            raise ValueError("changed region is not enclosing source")
+        excerpts.append({**coordinate, "text": "\n".join(lines[coordinate["start_line"] - 1:coordinate["end_line"]])})
     lines = [
         "You are implementing one correct alternate solution in an existing source repository.",
         "",
@@ -311,8 +431,8 @@ def render_bounded_read_task(
         "",
         "CONTROLLER-DERIVED ENCLOSING CHANGED-REGION EXCERPTS ALREADY ALLOWED BY THE ALTERNATE DIRECT CONTEXT:",
     ])
-    if normalized["changed_region_excerpts"]:
-        for excerpt in normalized["changed_region_excerpts"]:
+    if excerpts:
+        for excerpt in excerpts:
             lines.extend([
                 f"### {excerpt['path']} lines {excerpt['start_line']}-{excerpt['end_line']}",
                 excerpt["text"],
@@ -321,36 +441,36 @@ def render_bounded_read_task(
         lines.append("(none)")
     lines.extend([
         "",
-        f"COMMIT SUBJECT: {subject.strip()}",
+        f"COMMIT SUBJECT: {normalized['subject']['text'].strip()}",
         "",
         "ACCEPTED NEW-PANEL SPECIFICATION:",
-        behavior_spec.strip(),
+        normalized["accepted_spec"]["text"].strip(),
     ])
     return "\n".join(lines) + "\n"
 
 
-def build_bounded_read_plan(
-    experiment_id: str,
-    case_slot: str,
-    subject: str,
-    behavior_spec: str,
-    contract: Mapping[str, Any],
-) -> BoundedReadRunPlan:
-    validate_experiment_id(experiment_id)
-    normalized = build_bounded_read_contract(
-        source_paths=tuple(contract["source_paths"]),
-        target_paths=tuple(contract["target_paths"]),
-        target_line_counts=contract["target_line_counts"],
-        changed_region_excerpts=tuple(contract["changed_region_excerpts"]),
-    )
-    prompt = render_bounded_read_task(subject, behavior_spec, normalized)
+def build_bounded_read_plan(experiment_id: str, contract: Mapping[str, Any], source_files: Mapping[str, bytes | str]) -> BoundedReadRunPlan:
+    if experiment_id != BOUNDED_READ_EXPERIMENTS[1]:
+        raise ValueError("bounded-read alternate plan requires the exact preregistered alternate experiment ID")
+    normalized = validate_bounded_read_contract(contract)
+    if normalized["identity"]["experiment_id"] not in {"pending", experiment_id}:
+        raise ValueError("contract experiment identity mismatch")
+    normalized["identity"]["experiment_id"] = experiment_id
+    prompt = render_bounded_read_task(normalized, source_files)
     prompt_sha = hashlib.sha256(prompt.encode("utf-8")).hexdigest()
-    contract_sha = canonical_sha256(normalized)
+    normalized["identity"]["prompt_sha256"] = prompt_sha
+    contract_sha = bounded_read_contract_sha256(normalized)
+    normalized["identity"]["contract_sha256"] = contract_sha
+    normalized["identity"]["case_id"] = ":".join([
+        experiment_id, normalized["identity"]["slot"], normalized["identity"]["capsule_sha256"], normalized["identity"]["parent_sha256"], prompt_sha, normalized["identity"]["spec_sha256"], contract_sha, normalized["identity"]["controller_sha256"], normalized["identity"]["profile_sha256"],
+    ])
+    normalized = validate_bounded_read_contract(normalized, require_final_identity=True)
     return BoundedReadRunPlan(
         experiment_id=experiment_id,
-        case_id=f"{experiment_id}:{case_slot}:{prompt_sha}",
+        case_id=normalized["identity"]["case_id"],
         dsh_task_prompt=prompt,
         dsh_task_prompt_sha256=prompt_sha,
+        prompt_sha256=prompt_sha,
         contract=normalized,
         contract_sha256=contract_sha,
         allowed_write_paths=tuple(normalized["target_paths"]),
@@ -535,7 +655,19 @@ def audit_workspace_diff(
     )
 
 
-def parse_dsh_session(raw: str) -> DshTelemetry:
+def bounded_read_snapshot_sha256(snapshot: Mapping[str, Any]) -> str:
+    value = json.loads(json.dumps(snapshot))
+    value.pop("snapshot_sha256", None)
+    return canonical_sha256(value)
+
+
+def parse_dsh_session(
+    raw: str,
+    *,
+    require_bounded_read: bool = False,
+    expected_contract_sha256: str | None = None,
+    expected_case_id: str | None = None,
+) -> DshTelemetry:
     if not isinstance(raw, str) or "gzip" in raw[:32].lower():
         raise ValueError("session must be raw uncompressed JSONL")
     events = []
@@ -572,11 +704,49 @@ def parse_dsh_session(raw: str) -> DshTelemetry:
     output_values = [event.get("output_tokens") for event in turns if isinstance(event.get("output_tokens"), int)]
     prompt_values = [event.get("prompt_tokens") for event in requests if isinstance(event.get("prompt_tokens"), int)]
     total_values = [event.get("total_tokens") for event in turns if isinstance(event.get("total_tokens"), int)]
+    snapshot_events = [
+        (index, event, event.get("bounded_read_snapshot"))
+        for index, event in enumerate(events)
+        if isinstance(event.get("bounded_read_snapshot"), dict)
+    ]
+    if snapshot_events and len(snapshot_events) != 1:
+        raise ValueError("exactly one bounded-read snapshot is permitted")
+    if require_bounded_read and len(snapshot_events) != 1:
+        raise ValueError("exactly one terminal bounded-read snapshot is required")
+    snapshot = snapshot_events[0][2] if snapshot_events else None
+    if snapshot is not None:
+        tool_result_indices = [index for index, event in enumerate(events) if event.get("type") == "tool_result"]
+        if not tool_result_indices or snapshot_events[0][0] != tool_result_indices[-1]:
+            raise ValueError("bounded-read snapshot must be the terminal tool result")
+        finish_indices = [index for index, event in enumerate(events) if event.get("type") == "tool_call" and event.get("tool") == "finish_edit"]
+        if not finish_indices or finish_indices[-1] > snapshot_events[0][0]:
+            raise ValueError("bounded-read snapshot must follow finish_edit")
+        if snapshot_events[0][1].get("type") != "tool_result":
+            raise ValueError("bounded-read snapshot must be a tool result")
+        if snapshot.get("schema_version") != 1 or snapshot.get("session_id") != session_id:
+            raise ValueError("bounded-read snapshot session mismatch")
+        if expected_case_id is not None and snapshot.get("session_id") != expected_case_id:
+            raise ValueError("bounded-read snapshot case mismatch")
+        if expected_contract_sha256 is not None and snapshot.get("contract_sha256") != expected_contract_sha256:
+            raise ValueError("bounded-read snapshot contract mismatch")
+        if snapshot.get("snapshot_sha256") != bounded_read_snapshot_sha256(snapshot):
+            raise ValueError("bounded-read snapshot hash mismatch")
+        counters = snapshot.get("counters")
+        required_counters = {"search_matches", "truncated_results", "tool_result_bytes", "assistant_chunks", "read_calls", "read_lines", "read_chars", "edit_count", "finish_count"}
+        if not isinstance(counters, dict) or set(counters) != required_counters or counters.get("finish_count") != 1:
+            raise ValueError("bounded-read terminal counters are incomplete")
+        for name, value in counters.items():
+            if name == "assistant_chunks" and value is None:
+                continue
+            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                raise ValueError("bounded-read terminal counter is invalid")
     bounded = [
         event.get("bounded_read")
         for event in events
         if isinstance(event.get("bounded_read"), dict)
     ]
+    if snapshot is not None:
+        bounded.append(snapshot.get("counters", {}))
     bounded_last = bounded[-1] if bounded else {}
     result_bytes = [
         event.get("tool_result_bytes")
@@ -609,6 +779,7 @@ def parse_dsh_session(raw: str) -> DshTelemetry:
         read_chars=bounded_metric("read_chars"),
         edit_count=bounded_metric("edit_count"),
         finish_count=bounded_metric("finish_count"),
+        bounded_read_snapshot=snapshot,
     )
 
 

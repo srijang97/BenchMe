@@ -55,6 +55,8 @@
   disabled: true
 - id: tool-fs-search
   disabled: true
+- id: code-runtime
+  disabled: true
 - id: tool-pwsh
   disabled: true
 - id: tool-bash

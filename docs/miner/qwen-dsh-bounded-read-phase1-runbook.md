@@ -17,9 +17,11 @@ immutable and are not resumed, regenerated, or repaired.
 The no-model pinned `defineTool` preflight found a schema incompatibility before
 any valid outcome: the runtime requires `oneOf` for nullable values and an
 explicit `additionalProperties` boolean for object-valued output properties.
-That one combined schema-only repair is recorded under fresh apparatus
-identity `qwen38-task5-alternate-bounded-read-preflight-v2`; no logical panel
-ID or model outcome was consumed.
+The subsequent review wave is recorded under fresh apparatus identity
+`qwen38-task5-alternate-bounded-read-preflight-v3`; it adds the contract
+transport, serialized controller, provenance, terminal telemetry, identity,
+and pinned finalization controls below. No logical panel ID or model outcome
+was consumed.
 
 ## Model and DSH settings
 
@@ -37,6 +39,12 @@ views, generic filesystem/search, Python/test/runtime tools, web, subagents,
 jobs, commands, and retry surfaces. It inserts the existing step limiter plus
 the bounded-read controller plugin.
 
+The only permitted Phase 2 image reference is
+`benchme-dsh:qwen-dsh-task3-fix1-20260823@sha256:f4a91f67e02ddac14fe7f9e0fd11d9e655470ebafcf1f404476e4cbe294134e3`.
+The launcher checks this exact digest against the preregistration. Case
+finalization always runs from that image with `--network none`; host Node is
+not an accepted finalizer.
+
 ## Model-facing contract
 
 The full buggy-parent source remains mounted. The information boundary is the
@@ -44,20 +52,41 @@ subject, accepted new-panel specification, and source through the controller;
 the fix, tests, oracle, reference diff, execution feedback, Git, network, and
 interpreter hunting are unavailable.
 
-The controller contract is the JSON shape implemented by
+The controller contract is schema version 2, implemented by
 `ops/dsh/benchme-bounded-read-core.mjs`:
 
 ```json
 {
-  "schema_version": 1,
+  "schema_version": 2,
+  "identity": {
+    "experiment_id": "qwen38-task5-alternate-bounded-read-3case-v1",
+    "case_id": "<logical identity, not prompt-only>",
+    "capsule_sha256": "<40 hex>", "parent_sha256": "<40 hex>",
+    "slot": "<frozen slot>", "prompt_sha256": "<64 hex>",
+    "spec_sha256": "<64 hex>", "contract_sha256": "<64 hex>",
+    "controller_sha256": "<64 hex>", "profile_sha256": "<64 hex>"
+  },
+  "subject": {"text": "<capsule metadata>", "sha256": "<64 hex>", "provenance": {}},
+  "accepted_spec": {"text": "<fresh Qwen handoff>", "sha256": "<64 hex>", "provenance": {}},
   "source_paths": ["pkg/target.py", "pkg/helper.py"],
   "target_paths": ["pkg/target.py"],
   "target_line_counts": {"pkg/target.py": 12, "pkg/helper.py": 4},
-  "changed_region_excerpts": [
-    {"path": "pkg/target.py", "start_line": 3, "end_line": 4, "text": "..."}
+  "source_file_sha256": {"pkg/target.py": "<64 hex>", "pkg/helper.py": "<64 hex>"},
+  "changed_region_coordinates": [
+    {"path": "pkg/target.py", "start_line": 3, "end_line": 4}
   ]
 }
 ```
+
+The JSONL batch manifest carries each canonical contract path and raw-byte
+SHA-256. `run_batch.sh` validates the exact schema and final identity before
+any case starts, then copies the contract into a unique empty case evidence
+root as `bounded-read.json`. `run_case.sh` verifies the copy, mounts that file
+read-only at `/evidence/bounded-read.json`, and passes the same hash into the
+image. Subject/spec text is hash-bound; changed-region excerpts are
+recomputed from the mounted parent source and frozen enclosing coordinates.
+Reference diff/fix/test/oracle artifacts are rejected as paths, while
+legitimate prose containing those words is not scanned or rejected.
 
 Only four tools are registered:
 
@@ -66,15 +95,26 @@ Only four tools are registered:
 - `source_view({path, start_line, end_line})`: explicit range, at most 200
   lines per call;
 - `source_edit({path, old_text, new_text})`: one exact anchor occurrence in an
-  allowlisted target, atomically replaced, compact receipt only;
+  allowlisted target, with overlapping occurrence count exactly one,
+  no-op rejection, lock/re-read/revalidate immediately before atomic rename,
+  and a compact receipt only;
 - `finish_edit({})`: one terminal conclusion after a nonempty edit.
+
+All tool operations are serialized per session and every call after
+`finish_edit` is rejected. Existing path components are `lstat`-checked and
+symlink escapes are rejected. Node and Python apply the same POSIX-relative
+policy and exact forbidden components (`tests`, `test_*`, `*_test`, `.git`,
+`.env`, credentials, secrets, keys, oracle, reference/fix artifacts).
 
 Returned source is capped cumulatively at 800 lines and 40,000 characters per
 session. Every per-call, search, end-of-file, or cumulative truncation is
 explicit. Relative POSIX paths are required; traversal, absolute/drive paths,
 forbidden components, symlinks, and realpath escapes are rejected. The
-controller records tool-result bytes, assistant/chunk count when present in
-the persisted session, read calls/lines/chars, edit count, and finish count.
+controller records exact UTF-8 rendered tool-result bytes, assistant/chunk
+count when present in the persisted session, read calls/lines/chars, search
+matches, truncations, edit count, and finish count. `finish_edit` emits one
+hashed terminal `bounded_read_snapshot`; the Python parser accepts it only as
+the terminal tool result bound to the session and expected contract/case.
 
 The prompt seeds the exact target paths and pre-edit line counts, followed by
 controller-derived enclosing changed-region excerpts already allowed by the

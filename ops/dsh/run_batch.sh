@@ -18,7 +18,7 @@ run_node() {
   mount_root=$(cd -- "$(dirname -- "$path_hint")" && pwd -P)
   local env_args=()
   local name
-  for name in MANIFEST_PATH NORMALIZED_PATH AGGREGATE_PATH CASES_PATH BATCH_JOBS CASE_RESULT CASE_ID EXIT_CODE WORKSPACE_ROOT EVIDENCE_ROOT; do
+  for name in MANIFEST_PATH NORMALIZED_PATH AGGREGATE_PATH CASES_PATH BATCH_JOBS CASE_RESULT CASE_ID EXIT_CODE WORKSPACE_ROOT EVIDENCE_ROOT BOUNDED_READ_CORE_PATH; do
     if [[ -n "${!name+x}" ]]; then
       env_args+=("-e" "$name=${!name}")
     fi
@@ -29,6 +29,7 @@ run_node() {
   local status
   if docker run --rm --network none --read-only --user 0:0 \
     -v "$mount_root:$mount_root:rw" \
+    -v "$script_dir:$script_dir:ro" \
     "${env_args[@]}" \
     --entrypoint node "$DSH_IMAGE" "$script_path"; then
     status=0
@@ -56,8 +57,15 @@ trap 'rm -rf -- "$tmp_root"' EXIT
 
 # Normalize JSONL once, preserving input order and avoiding jq as an extra
 # operator dependency. Every case is validated before any case is launched.
-MANIFEST_PATH="$manifest" NORMALIZED_PATH="$tmp_root/manifest.tsv" run_node <<'NODE'
-import { readFileSync, writeFileSync } from 'node:fs'
+MANIFEST_PATH="$manifest" NORMALIZED_PATH="$tmp_root/manifest.tsv" BOUNDED_READ_CORE_PATH="$script_dir/benchme-bounded-read-core.mjs" run_node <<'NODE'
+import { createHash } from 'node:crypto'
+import { readFileSync, writeFileSync, lstatSync } from 'node:fs'
+import { pathToFileURL } from 'node:url'
+
+const { validateBoundedReadContract } = await import(pathToFileURL(process.env.BOUNDED_READ_CORE_PATH).href)
+const hostPath = (value) => process.platform === 'win32' && /^\/[A-Za-z]\//.test(value)
+  ? `${value[1].toUpperCase()}:${value.slice(2).replaceAll('/', '\\')}`
+  : value
 
 const input = readFileSync(process.env.MANIFEST_PATH, 'utf8')
 const rows = []
@@ -66,12 +74,21 @@ for (const [index, raw] of input.split(/\r?\n/).entries()) {
   if (!raw.trim()) continue
   let item
   try { item = JSON.parse(raw) } catch (error) { throw new Error(`manifest line ${index + 1} is not JSON`) }
-  for (const field of ['case_id', 'workspace', 'prompt_file']) {
+  for (const field of ['case_id', 'workspace', 'prompt_file', 'bounded_read_contract_path', 'bounded_read_contract_sha256']) {
     if (typeof item[field] !== 'string' || item[field].length === 0) throw new Error(`manifest line ${index + 1} missing ${field}`)
   }
+  if (!/^[0-9a-f]{64}$/.test(item.bounded_read_contract_sha256)) throw new Error(`manifest line ${index + 1} bounded-read contract hash is invalid`)
+  const contractPath = hostPath(item.bounded_read_contract_path)
+  const contractStat = lstatSync(contractPath)
+  if (!contractStat.isFile() || contractStat.isSymbolicLink()) throw new Error(`manifest line ${index + 1} bounded-read contract must be a regular file`)
+  const contractBytes = readFileSync(contractPath)
+  if (createHash('sha256').update(contractBytes).digest('hex') !== item.bounded_read_contract_sha256) throw new Error(`manifest line ${index + 1} bounded-read contract hash mismatch`)
+  const contract = JSON.parse(contractBytes.toString('utf8'))
+  const validatedContract = validateBoundedReadContract(contract, { requireFinalIdentity: true })
+  if (validatedContract.identity.case_id !== item.case_id) throw new Error(`manifest line ${index + 1} case identity mismatch`)
   if (ids.has(item.case_id)) throw new Error(`duplicate case_id: ${item.case_id}`)
   ids.add(item.case_id)
-  const values = [item.case_id, item.workspace, item.prompt_file, item.quarter_image ?? '', item.network_name ?? '']
+  const values = [item.case_id, item.workspace, item.prompt_file, item.quarter_image ?? '', item.network_name ?? '', item.bounded_read_contract_path, item.bounded_read_contract_sha256]
   rows.push(values.map((value) => Buffer.from(value, 'utf8').toString('base64')).join('\t'))
 }
 if (rows.length === 0) throw new Error('manifest has no cases')
@@ -85,13 +102,15 @@ batch_failed=0
 decode() { printf '%s' "$1" | base64 --decode; }
 
 run_one() {
-  local index=$1 encoded_id=$2 encoded_workspace=$3 encoded_prompt=$4 encoded_image=$5 encoded_network=$6
-  local case_id workspace prompt_file quarter_image network_name case_root staged_workspace evidence_root exit_code terminal
+  local index=$1 encoded_id=$2 encoded_workspace=$3 encoded_prompt=$4 encoded_image=$5 encoded_network=$6 encoded_contract=$7 encoded_contract_sha=$8
+  local case_id workspace prompt_file quarter_image network_name bounded_contract bounded_contract_sha case_root staged_workspace evidence_root exit_code terminal
   case_id=$(decode "$encoded_id")
   workspace=$(decode "$encoded_workspace")
   prompt_file=$(decode "$encoded_prompt")
   quarter_image=$(decode "$encoded_image")
   network_name=$(decode "$encoded_network")
+  bounded_contract=$(decode "$encoded_contract")
+  bounded_contract_sha=$(decode "$encoded_contract_sha")
   case_root="$output_root/cases/$(printf '%04d' "$index")"
   staged_workspace="$case_root/workspace"
   evidence_root="$case_root/evidence"
@@ -105,10 +124,17 @@ run_one() {
   else
     mkdir "$staged_workspace"
     cp -a -- "$workspace"/. "$staged_workspace"/
-    set +e
-    bash "$run_case_command" "$staged_workspace" "$prompt_file" "$evidence_root" "$quarter_image" "$network_name" >"$case_root/launcher.stdout" 2>"$case_root/launcher.stderr"
-    exit_code=$?
-    set -e
+    cp -- "$bounded_contract" "$evidence_root/bounded-read.json"
+    copied_contract_sha=$(sha256sum "$evidence_root/bounded-read.json" | awk '{print $1}')
+    if test "$copied_contract_sha" != "$bounded_contract_sha"; then
+      echo "case $case_id bounded-read contract copy hash mismatch" >&2
+      exit_code=2
+    else
+      set +e
+      bash "$run_case_command" "$staged_workspace" "$prompt_file" "$evidence_root" "$quarter_image" "$network_name" "$evidence_root/bounded-read.json" "$bounded_contract_sha" >"$case_root/launcher.stdout" 2>"$case_root/launcher.stderr"
+      exit_code=$?
+      set -e
+    fi
   fi
   CASE_RESULT="$case_root/result.json" CASE_ID="$case_id" EXIT_CODE="$exit_code" WORKSPACE_ROOT="$staged_workspace" EVIDENCE_ROOT="$evidence_root" run_node <<'NODE'
 import { readFileSync, statSync, writeFileSync } from 'node:fs'
@@ -167,8 +193,8 @@ writeFileSync(process.env.CASE_RESULT, JSON.stringify(result) + '\n')
 NODE
 }
 
-while IFS=$'\t' read -r index encoded_id encoded_workspace encoded_prompt encoded_image encoded_network; do
-  run_one "$index" "$encoded_id" "$encoded_workspace" "$encoded_prompt" "$encoded_image" "$encoded_network" &
+while IFS=$'\t' read -r index encoded_id encoded_workspace encoded_prompt encoded_image encoded_network encoded_contract encoded_contract_sha; do
+  run_one "$index" "$encoded_id" "$encoded_workspace" "$encoded_prompt" "$encoded_image" "$encoded_network" "$encoded_contract" "$encoded_contract_sha" &
   pids+=("$!")
   if (( ${#pids[@]} >= jobs )); then
     if ! wait "${pids[0]}"; then batch_failed=1; fi

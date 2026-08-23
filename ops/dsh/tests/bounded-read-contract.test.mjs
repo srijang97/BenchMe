@@ -4,12 +4,17 @@ import { mkdtemp, mkdir, readFile, writeFile, symlink, rm } from 'node:fs/promis
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { createHash } from 'node:crypto'
 
 import {
   BOUNDED_READ_LIMITS,
   BoundedReadController,
+  boundedReadCaseId,
+  boundedReadContractSha256,
   validateBoundedReadContract,
 } from '../benchme-bounded-read-core.mjs'
+
+const sha = (value) => createHash('sha256').update(value, 'utf8').digest('hex')
 
 async function fixture(files, overrides = {}) {
   const root = await mkdtemp(join(tmpdir(), 'benchme-bounded-read-'))
@@ -18,27 +23,70 @@ async function fixture(files, overrides = {}) {
     await mkdir(join(target, '..'), { recursive: true })
     await writeFile(target, content)
   }
+  const subject = 'Fix bounded source behavior'
+  const spec = 'The value must preserve its input.'
+  const sourcePaths = Object.keys(files)
   const contract = {
-    schema_version: 1,
-    source_paths: Object.keys(files),
-    target_paths: [Object.keys(files)[0]],
+    schema_version: 2,
+    identity: {
+      experiment_id: 'qwen38-task5-alternate-bounded-read-3case-v1',
+      case_id: 'pending',
+      capsule_sha256: 'a'.repeat(40),
+      parent_sha256: 'b'.repeat(40),
+      slot: 'synthetic-slot',
+      prompt_sha256: 'c'.repeat(64),
+      spec_sha256: sha(spec),
+      contract_sha256: '0'.repeat(64),
+      controller_sha256: 'e'.repeat(64),
+      profile_sha256: 'f'.repeat(64),
+    },
+    subject: {
+      text: subject,
+      sha256: sha(subject),
+      provenance: { source: 'capsule_metadata', capsule_sha256: 'a'.repeat(40), field: 'subject' },
+    },
+    accepted_spec: {
+      text: spec,
+      sha256: sha(spec),
+      provenance: {
+        handoff_id: 'fresh-qwen-handoff-1',
+        handoff_path: 'miner/spec-handoffs/fresh-qwen-handoff-1.json',
+        handoff_sha256: '1'.repeat(64),
+        provider: 'qwen',
+        task6_importable: false,
+      },
+    },
+    source_paths: sourcePaths,
+    target_paths: [sourcePaths[0]],
     target_line_counts: Object.fromEntries(Object.entries(files).map(([path, content]) => [
       path,
       content.split(/\r?\n/).at(-1) === '' ? content.split(/\r?\n/).length - 1 : content.split(/\r?\n/).length,
     ])),
-    changed_region_excerpts: [],
+    source_file_sha256: Object.fromEntries(Object.entries(files).map(([path, content]) => [path, sha(content)])),
+    changed_region_coordinates: [{ path: sourcePaths[0], start_line: 1, end_line: 1 }],
     ...overrides,
   }
+  contract.identity.contract_sha256 = boundedReadContractSha256(contract)
+  contract.identity.case_id = boundedReadCaseId(contract.identity)
   return { root, contract }
 }
 
 test('bounded-read contract freezes exact schema, allowlists, and fixed caps', () => {
   const contract = {
-    schema_version: 1,
+    schema_version: 2,
+    identity: {
+      experiment_id: 'qwen38-task5-alternate-bounded-read-3case-v1', case_id: 'pending',
+      capsule_sha256: 'a'.repeat(40), parent_sha256: 'b'.repeat(40), slot: 'synthetic-slot',
+      prompt_sha256: 'c'.repeat(64), spec_sha256: sha('spec'), contract_sha256: '0'.repeat(64),
+      controller_sha256: 'e'.repeat(64), profile_sha256: 'f'.repeat(64),
+    },
+    subject: { text: 'subject', sha256: sha('subject'), provenance: { source: 'capsule_metadata', capsule_sha256: 'a'.repeat(40), field: 'subject' } },
+    accepted_spec: { text: 'spec', sha256: sha('spec'), provenance: { handoff_id: 'handoff', handoff_path: 'miner/spec-handoffs/handoff.json', handoff_sha256: '1'.repeat(64), provider: 'qwen', task6_importable: false } },
     source_paths: ['src/target.py', 'src/helper.py'],
     target_paths: ['src/target.py'],
     target_line_counts: { 'src/target.py': 2, 'src/helper.py': 1 },
-    changed_region_excerpts: [{ path: 'src/target.py', start_line: 1, end_line: 1, text: 'x = 1' }],
+    source_file_sha256: { 'src/target.py': sha('x = 1\ny = 2\n'), 'src/helper.py': sha('z = 3\n') },
+    changed_region_coordinates: [{ path: 'src/target.py', start_line: 1, end_line: 1 }],
   }
   assert.deepEqual(validateBoundedReadContract(contract), contract)
   assert.deepEqual(BOUNDED_READ_LIMITS, {
@@ -161,7 +209,7 @@ test('source_edit is exact, atomic, compact, and finish_edit records only a rece
     assert.equal(finished.telemetry.finish_count, 1)
     assert.equal(typeof finished.telemetry.tool_result_bytes, 'number')
     assert.equal(finished.receipt, 'compact')
-    await assert.rejects(controller.finishEdit({ concludeTurn() {} }), /once|finished/i)
+    await assert.rejects(controller.finishEdit({ concludeTurn() {} }), /once|finished|terminal/i)
   } finally {
     await rm(root, { recursive: true, force: true })
   }
@@ -176,6 +224,7 @@ test('bounded profile disables model-facing shell/editor/filesystem surfaces and
   assert.match(profile, /tool-str-replace-editor\n  disabled: true/)
   assert.match(profile, /tool-fs\n  disabled: true/)
   assert.match(profile, /tool-fs-search\n  disabled: true/)
+  assert.match(profile, /code-runtime\n  disabled: true/)
   for (const tool of ['source_search', 'source_view', 'source_edit', 'finish_edit']) assert.match(profile, new RegExp(tool))
   for (const forbidden of ['shell', 'str_replace_editor', 'python', 'pytest', 'Git', 'network']) assert.match(profile, new RegExp(forbidden, 'i'))
 })

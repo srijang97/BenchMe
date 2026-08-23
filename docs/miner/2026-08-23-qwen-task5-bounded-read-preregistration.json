@@ -2,17 +2,17 @@
   "schema_version": 1,
   "artifact": "benchme-qwen-task5-bounded-read-phase1",
   "phase": "phase1-local-only",
-  "parent_head": "0c7666f",
+  "parent_head": "0eeaa3a",
   "experiment_ids": {
     "spec_input": "qwen38-task5-alternate-bounded-read-spec-input-v1",
     "alternate_panel": "qwen38-task5-alternate-bounded-read-3case-v1"
   },
   "apparatus_repair": {
-    "fresh_versioned_identity": "qwen38-task5-alternate-bounded-read-preflight-v2",
-    "trigger": "no-model pinned DSH schema compiler rejected nullable output type-array and open telemetry object",
-    "scope": "one combined schema-only pre-outcome repair",
+    "fresh_versioned_identity": "qwen38-task5-alternate-bounded-read-preflight-v3",
+    "trigger": "review round 1 required contract transport, serialized edits, mirrored path safety, trusted provenance, terminal telemetry binding, immutable case identity, and pinned finalization",
+    "scope": "one tests-first bounded-read controller and launcher repair before any model outcome",
     "valid_model_outcome_consumed": false,
-    "effective_phase2_apparatus": "preflight-v2"
+    "effective_phase2_apparatus": "preflight-v3"
   },
   "identity_status": {
     "capsule_selection": "deferred-to-phase2",
@@ -35,7 +35,15 @@
     "source_only_workspace": true
   },
   "bounded_read_contract": {
-    "schema_version": 1,
+    "schema_version": 2,
+    "identity": ["capsule_sha256", "parent_sha256", "slot", "prompt_sha256", "spec_sha256", "contract_sha256", "controller_sha256", "profile_sha256", "experiment_id", "case_id"],
+    "provenance": {
+      "subject": "frozen capsule metadata text plus capsule hash",
+      "accepted_spec": "durable fresh Qwen handoff text plus handoff hash and task6_importable=false",
+      "excerpts": "recomputed controller-side from parent source, frozen enclosing coordinates, and source hashes",
+      "free_caller_source_context": false
+    },
+    "manifest_transport": "run_batch requires bounded_read_contract_path and bounded_read_contract_sha256; validates raw bytes, schema, final identity, then materializes a unique case evidence/bounded-read.json before launch",
     "source_search": {
       "query": "literal nonempty string, maximum 256 characters",
       "path": "optional controller-allowlisted relative POSIX path",
@@ -64,12 +72,14 @@
       "truncation": "explicit on every capped result"
     },
     "path_safety": ["relative POSIX paths only", "no traversal", "no absolute or drive paths", "no forbidden components", "no symlink paths", "realpath containment"],
-    "telemetry": ["tool_result_bytes", "assistant_chunks", "read_calls", "read_lines", "read_chars", "edit_count", "finish_count"]
+    "telemetry": ["tool_result_bytes", "assistant_chunks", "read_calls", "read_lines", "read_chars", "edit_count", "finish_count", "search_matches", "truncated_results"],
+    "terminal_snapshot": "exactly one hashed schema-v1 bounded_read_snapshot in the terminal finish tool result, bound to case_id and contract_sha256; parser rejects nonterminal or mismatched snapshots"
   },
   "prompt_contract": {
     "target_metadata": ["exact target paths", "pre-edit line counts", "controller-derived enclosing changed-region excerpts"],
     "instruction": "search relevant symbols, inspect bounded ranges, make minimal edit, finish_edit",
-    "forbidden_activity": ["prose", "tests", "execution", "Git", "network", "interpreter hunting", "full-file or unbounded editor view"]
+    "forbidden_activity": ["prose", "tests", "execution", "Git", "network", "interpreter hunting", "full-file or unbounded editor view"],
+    "case_identity": "not prompt-only; includes capsule, parent, slot, prompt, spec, contract, controller, profile hashes"
   },
   "runtime": {
     "model_repository": "Qwen/Qwen3.8-27B",
@@ -89,10 +99,12 @@
   },
   "local_apparatus_hashes": {
     "dockerfile": {"path": "ops/dsh/Dockerfile", "sha256": "54bc3d10a0574d51ec06950f9ad1b17582b0ec05816474cd54726d4f9235f96a"},
-    "plugin": {"path": "ops/dsh/benchme-budget-plugin.mjs", "sha256": "50d9b3682c6bfe69df3582895217df53302c62a600f50a167670627ffc7d9e9c"},
-    "bounded_read_core": {"path": "ops/dsh/benchme-bounded-read-core.mjs", "sha256": "a491af77a434af003c12bc8afcca2ef55061448b75a6acb0055dbd0fca02e80c"},
-    "profile": {"path": "ops/dsh/benchme.cordis.bounded-read.patch.yml", "sha256": "5a57fa0882cd6fd002923ab9e0a1dbdbace99024fa1aac5f97157cae316e142d"},
-    "controller": {"path": "miner/deepseek_harness.py", "sha256": "890c910402649574c0d04f1c5f9d78d55ca1286543c614efdf2d6580994d69c3"}
+    "plugin": {"path": "ops/dsh/benchme-budget-plugin.mjs", "sha256": "ccf9154036f399f4d108d98f7ef5750c8fa06034208225cb1c7603778c07a332"},
+    "bounded_read_core": {"path": "ops/dsh/benchme-bounded-read-core.mjs", "sha256": "817f3027a4618128cb1ed1622212f9614b7f65ebc2420db45642fd551f0ab7af"},
+    "profile": {"path": "ops/dsh/benchme.cordis.bounded-read.patch.yml", "sha256": "5db7cbea3e054ffa45b2257a99e5bdd1a7ec8584531de58ba3c56bd8c95b53a4"},
+    "controller": {"path": "miner/deepseek_harness.py", "sha256": "59e44f6e4f655b4ba1f9eb96a90468755259d94ce7876662491835abd97155ff"},
+    "batch_launcher": {"path": "ops/dsh/run_batch.sh", "sha256": "e92bd32afe27c91e5d9a5416c3c14341121e1807686e600b31131c7887837584"},
+    "case_launcher": {"path": "ops/dsh/run_case.sh", "sha256": "efd8ee7f66ca9fea18e4dd5b1ca308b22569a3579d69f89d7ee692c675cf0e4c"}
   },
   "gates": {
     "structural": "3/3 finish, nonempty, syntax, allowlist, and apply",
@@ -112,11 +124,15 @@
     "old_spec_canary_rerun": false,
     "network_preflight": "network none only",
     "image_tag": "benchme-dsh:qwen-dsh-task3-fix1-20260823",
+    "image_ref": "benchme-dsh:qwen-dsh-task3-fix1-20260823@sha256:f4a91f67e02ddac14fe7f9e0fd11d9e655470ebafcf1f404476e4cbe294134e3",
     "image_id": "sha256:f4a91f67e02ddac14fe7f9e0fd11d9e655470ebafcf1f404476e4cbe294134e3",
     "image_platform": "linux/arm64",
     "dsh_version": "0.1.1-rc.2",
     "profile_dump": "success; no model request",
     "define_tool_preflight": ["source_search", "source_view", "source_edit", "finish_edit"],
-    "schema_repair_preflight": "success after one combined schema-only repair"
+    "schema_repair_preflight": "success after one combined schema-only repair",
+    "finalization": "pinned image_ref only; --network none; no host Node",
+    "model_requests": 0,
+    "ssh_or_lambda": false
   }
 }

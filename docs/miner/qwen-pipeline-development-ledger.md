@@ -52,3 +52,45 @@ model or Lambda evidence exists for this phase. Phase 2 gates remain frozen at
 3/3 structural, at least 2/3 blinded source-correct, zero length/blocked/
 forbidden/retry outcomes, p95 <=89.32 seconds, total output <=16,000 tokens,
 and 3/3 read-budget compliance. Task 6 remains blocked.
+
+## 2026-08-23 — Task 5 bounded-read Phase 1 review fix round 1/5
+
+Base identity for this local repair was `0eeaa3a`; the prior Phase 1
+artifacts and IDs remain immutable. This was implementation-only: no capsule
+selection, live evidence root, SSH/Lambda action, old canary rerun, model
+request, Task 6 action, or AGENTS_LOG change occurred. Fresh preregistered
+Phase 2 IDs remain exactly
+`qwen38-task5-alternate-bounded-read-spec-input-v1` and
+`qwen38-task5-alternate-bounded-read-3case-v1`; the fresh apparatus identity
+is `qwen38-task5-alternate-bounded-read-preflight-v3`.
+
+The controller/launcher repair is tests-first. Batch manifests now require
+the canonical bounded-read contract path and raw SHA-256; normalization
+validates schema and final identity before any case attempt, and each case
+gets a unique materialized `evidence/bounded-read.json`. The case launcher
+reconciles the one-file empty-root rule, verifies the exact copy, performs
+a no-model pinned-image source/hash preflight under `--network none`, mounts
+the contract read-only, and performs all terminal finalization in the same
+pinned image under `--network none`. The model-facing image receives the
+tracked plugin/controller apparatus as read-only mounts, preserving the
+preregistered base image digest.
+
+Bounded sessions now serialize operations, reject post-finish calls, lock and
+revalidate source identity/hash/anchor immediately before atomic replacement,
+count overlapping anchors, reject no-ops before edit counting, reject
+symlink/path-policy violations, and emit one hashed terminal snapshot with
+the complete counter set. Python planning/hash/provenance and session parsing
+mirror the Node contract; terminal parsing rejects arbitrary or mismatched
+snapshots. The logical case identity includes capsule, parent, slot, prompt,
+spec, contract, controller, and profile hashes.
+
+Initial review regressions were intentionally RED for absent transport/core
+exports, stale v1 fixtures, and host-finalizer behavior. GREEN verification:
+focused Node DSH/controller/batch union `29 passed`; focused Python bounded
+read/pipeline/harness union `53 passed, 2 skipped`; `py_compile` passed;
+Git Bash `bash -n` passed for both launchers; `git diff --check` passed.
+The no-model pinned-image plugin preflight registered exactly
+`source_search`, `source_view`, `source_edit`, and `finish_edit`; the profile
+dump showed shell/filesystem/search and `code-runtime` disabled. No model
+request or live artifact was created. Phase 2 gates remain frozen and Task 6
+remains blocked.
