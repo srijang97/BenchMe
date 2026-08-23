@@ -55,6 +55,7 @@ import validate_response
 import experiment
 import inference
 import qwen
+import qwen_runtime_attestation
 import qwen_pipeline
 import qwen_spec_context
 from pipeline_records import OutcomeStore
@@ -64,8 +65,8 @@ PILOT_CAPSULES_PATH = ROOT.parent / "docs" / "miner" / "2026-08-15-pilot-capsule
 PATCHES_DIR = ROOT / "out" / "patches"
 SPECS_DIR = ROOT / "out" / "specs"
 MANIFEST_PATH = PATCHES_DIR / "manifest.jsonl"
-V4_SPEC_INPUT_EXPERIMENT_ID = "qwen38-task5-alternate-bounded-read-spec-input-v5"
-V4_ALTERNATE_EXPERIMENT_ID = "qwen38-task5-alternate-bounded-read-3case-v5"
+V4_SPEC_INPUT_EXPERIMENT_ID = "qwen38-task5-alternate-bounded-read-spec-input-v6"
+V4_ALTERNATE_EXPERIMENT_ID = "qwen38-task5-alternate-bounded-read-3case-v6"
 V4_EXACT_QWEN_BASE_URL = "http://127.0.0.1:18000/v1"
 
 
@@ -906,16 +907,16 @@ def _start_qwen_run(recipe_path, experiment_id, capsules_path=None, frozen_sourc
                 "active v5 Qwen runs require the exact local API base "
                 f"{V4_EXACT_QWEN_BASE_URL}"
             )
-        models_preflight = qwen.preflight_qwen_models(
-            base_url,
-            model_repository=recipe.identity["model_repository"],
-            model_revision=recipe.identity["model_revision"],
-            served_model_alias=recipe.identity["served_model_alias"],
-        )
-        if models_preflight["base_url"] != base_url:
-            raise ValueError("Qwen /v1/models preflight base URL mismatch")
-        if models_preflight["endpoint"] != qwen.qwen_chat_completions_endpoint(base_url):
-            raise ValueError("Qwen /v1/models preflight endpoint mismatch")
+        try:
+            runtime_attestation = qwen_runtime_attestation.run_remote_attestation_from_environment()
+        except qwen_runtime_attestation.AttestationError as exc:
+            raise ValueError(f"Qwen runtime attestation failed before provider construction: {exc}") from exc
+        models_preflight = {
+            "base_url": base_url,
+            "endpoint": qwen.qwen_chat_completions_endpoint(base_url),
+            "models_endpoint": qwen.qwen_models_endpoint(base_url),
+            "runtime_attestation": runtime_attestation,
+        }
     else:
         base_url = raw_base_url
         models_preflight = None

@@ -27,9 +27,9 @@ from miner.qwen_spec_context import (
 )
 
 
-def test_active_v5_experiment_pair_replaces_historical_v4_pair():
-    assert SPEC_INPUT_EXPERIMENT_ID == "qwen38-task5-alternate-bounded-read-spec-input-v5"
-    assert ALTERNATE_EXPERIMENT_ID == "qwen38-task5-alternate-bounded-read-3case-v5"
+def test_active_v6_experiment_pair_replaces_historical_v5_pair():
+    assert SPEC_INPUT_EXPERIMENT_ID == "qwen38-task5-alternate-bounded-read-spec-input-v6"
+    assert ALTERNATE_EXPERIMENT_ID == "qwen38-task5-alternate-bounded-read-3case-v6"
 
 
 def _git(repo: Path, *args: str) -> str:

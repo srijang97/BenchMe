@@ -11,13 +11,21 @@ fi
 umask 077
 
 readonly CONTAINER_NAME="benchme-qwen38"
-readonly IMAGE="benchme/vllm-gh200:0.27.1-6e448d0"
-readonly MODEL="Qwen/Qwen3.8-27B"
+readonly IMAGE_TAG="benchme/vllm-gh200:0.27.1-6e448d0"
+readonly IMAGE_DIGEST="sha256:a938eb2a050f0965018b4e6647e347572bb8566fa41c36144c0db1f080f624b9"
+readonly IMAGE_REF="benchme/vllm-gh200@$IMAGE_DIGEST"
 readonly MODEL_REVISION="1d4bf0f2ff6012fd82039f2fa52739d0dd7c60c0"
 readonly SERVED_MODEL_NAME="benchme-qwen3.8-27b-bf16"
+readonly SNAPSHOT_HOST_PATH="/opt/benchme/hf-cache/hub/models--Qwen--Qwen3.8-27B/snapshots/$MODEL_REVISION"
+readonly BLOB_HOST_PATH="/opt/benchme/hf-cache/hub/models--Qwen--Qwen3.8-27B/blobs"
+readonly SNAPSHOT_CONTAINER_PATH="/opt/benchme/qwen-snapshot"
+readonly BLOB_CONTAINER_PATH="/opt/benchme/qwen-blobs"
+readonly MODEL_CONTAINER_PATH="$SNAPSHOT_CONTAINER_PATH"
+readonly MODEL="$MODEL_CONTAINER_PATH"
 readonly VLLM_TAG="v0.27.1"
 readonly VLLM_COMMIT="6e448d0ea9bf3d88d898b65449ca6dc2aec170ac"
 readonly EVIDENCE_DIR="/opt/benchme/qwen-evidence"
+readonly SNAPSHOT_MANIFEST_RUNNER="/opt/benchme/ops/qwen/qwen_snapshot_manifest.py"
 
 die() {
   printf 'ERROR: %s\n' "$*" >&2
@@ -48,6 +56,10 @@ EVIDENCE_FILE="$EVIDENCE_DIR/server-$STAMP.txt"
 reserve_file "$EVIDENCE_FILE"
 chown root:"$SUDO_GID" "$EVIDENCE_FILE"
 chmod 0640 "$EVIDENCE_FILE"
+ACTIVE_MANIFEST_FILE="$EVIDENCE_DIR/active-snapshot-manifest.json"
+if [[ -e "$ACTIVE_MANIFEST_FILE" ]]; then
+  die "active snapshot manifest already exists; refuse stale evidence reuse: $ACTIVE_MANIFEST_FILE"
+fi
 
 STARTED_AT="$(utc_now)"
 STATUS="failed"
@@ -63,10 +75,16 @@ trap finish EXIT
 RECIPE_SHA256="$(sha256sum "$0" | awk '{print $1}')"
 record started_at_utc "$STARTED_AT"
 record recipe_sha256 "$RECIPE_SHA256"
-record image "$IMAGE"
+record image "$IMAGE_REF"
+record image_tag "$IMAGE_TAG"
+record image_digest "$IMAGE_DIGEST"
 record model "$MODEL"
 record model_revision "$MODEL_REVISION"
 record served_model_name "$SERVED_MODEL_NAME"
+record snapshot_host_path "$SNAPSHOT_HOST_PATH"
+record blob_host_path "$BLOB_HOST_PATH"
+record snapshot_container_path "$SNAPSHOT_CONTAINER_PATH"
+record blob_container_path "$BLOB_CONTAINER_PATH"
 record source_tag "$VLLM_TAG"
 record source_commit "$VLLM_COMMIT"
 record arch "$(uname -m)"
@@ -75,8 +93,8 @@ record driver_version "$(sudo nvidia-smi --query-gpu=driver_version --format=csv
 record cuda_version "$(nvcc --version 2>&1 || printf 'unavailable')"
 record docker_version "$(sudo docker version --format '{{.Server.Version}}')"
 
-sudo docker image inspect "$IMAGE" >/dev/null || die "pinned image is not available: $IMAGE"
-IMAGE_ARCH="$(sudo docker image inspect --format '{{.Architecture}}' "$IMAGE")"
+sudo docker image inspect "$IMAGE_REF" >/dev/null || die "pinned image digest is not available: $IMAGE_REF"
+IMAGE_ARCH="$(sudo docker image inspect --format '{{.Architecture}}' "$IMAGE_REF")"
 [[ "$IMAGE_ARCH" == "arm64" ]] || die "pinned image architecture is not arm64: $IMAGE_ARCH"
 
 if sudo docker container inspect "$CONTAINER_NAME" >/dev/null 2>&1; then
@@ -85,7 +103,7 @@ fi
 
 # The pinned image must expose all required flags before model download/start.
 HELP_OUTPUT="$(
-  sudo docker run --rm --gpus all --platform linux/arm64 --entrypoint vllm "$IMAGE" serve --help=all 2>&1
+    sudo docker run --rm --gpus all --platform linux/arm64 --entrypoint vllm "$IMAGE_REF" serve --help=all 2>&1
 )"
 for REQUIRED_FLAG in \
   "--language-model-only" \
@@ -99,7 +117,7 @@ done
 
 STRUCTURED_OUTPUTS_PROBE="$(
   sudo docker run --rm --pull=never --network none --gpus all \
-    --platform linux/arm64 --entrypoint python3 "$IMAGE" -c '
+    --platform linux/arm64 --entrypoint python3 "$IMAGE_REF" -c '
 from vllm.config.structured_outputs import StructuredOutputsConfig
 from vllm.entrypoints.openai.cli_args import make_arg_parser
 from vllm.utils.argparse_utils import FlexibleArgumentParser
@@ -120,7 +138,7 @@ record structured_outputs_enable_in_reasoning "false"
 
 TOOL_ARGUMENT_PROBE="$(
   sudo docker run --rm --pull=never --network none --gpus all \
-    --platform linux/arm64 --entrypoint python3 "$IMAGE" -c '
+    --platform linux/arm64 --entrypoint python3 "$IMAGE_REF" -c '
 import hashlib
 import json
 
@@ -157,14 +175,27 @@ record tool_parser_module "$TOOL_PARSER_MODULE"
 record tool_parser_alias "$TOOL_PARSER_ALIAS"
 record tool_parser_canary_sha256 "$TOOL_PARSER_CANARY_SHA256"
 
+[[ -x "$SNAPSHOT_MANIFEST_RUNNER" || -f "$SNAPSHOT_MANIFEST_RUNNER" ]] || die "snapshot manifest runner is unavailable"
+SNAPSHOT_MANIFEST_JSON="$(python3 "$SNAPSHOT_MANIFEST_RUNNER")" || die "snapshot manifest preflight failed"
+SNAPSHOT_MANIFEST_SHA256="$(printf '%s' "$SNAPSHOT_MANIFEST_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["manifest_sha256"])')"
+(set -o noclobber; printf '%s\n' "$SNAPSHOT_MANIFEST_JSON" > "$ACTIVE_MANIFEST_FILE") 2>/dev/null || die "could not reserve active snapshot manifest"
+chown root:"$SUDO_GID" "$ACTIVE_MANIFEST_FILE"
+chmod 0640 "$ACTIVE_MANIFEST_FILE"
+record snapshot_manifest_runner "$SNAPSHOT_MANIFEST_RUNNER"
+record snapshot_manifest_sha256 "$SNAPSHOT_MANIFEST_SHA256"
+record active_snapshot_manifest "$ACTIVE_MANIFEST_FILE"
+
 sudo install -d -m 700 /opt/benchme/hf-cache
 CONTAINER_ID="$(sudo docker run --detach --name "$CONTAINER_NAME" \
   --gpus all --ipc=host \
   --publish 127.0.0.1:8000:8000 \
-  --volume /opt/benchme/hf-cache:/root/.cache/huggingface \
-  "$IMAGE" \
+  --mount type=bind,src="$SNAPSHOT_HOST_PATH",dst="$SNAPSHOT_CONTAINER_PATH",readonly \
+  --mount type=bind,src="$BLOB_HOST_PATH",dst="$BLOB_CONTAINER_PATH",readonly \
+  --env HF_HUB_OFFLINE=1 \
+  --env TRANSFORMERS_OFFLINE=1 \
+  --env HF_DATASETS_OFFLINE=1 \
+  "$IMAGE_REF" \
   "$MODEL" \
-  --revision "$MODEL_REVISION" \
   --served-model-name "$SERVED_MODEL_NAME" \
   --host 0.0.0.0 --port 8000 \
   --dtype bfloat16 \
@@ -179,8 +210,8 @@ CONTAINER_ID="$(sudo docker run --detach --name "$CONTAINER_NAME" \
   --enable-per-request-metrics)"
 
 record container_id "$CONTAINER_ID"
-record image_id "$(sudo docker image inspect --format '{{.Id}}' "$IMAGE")"
-record repo_digest "$(sudo docker image inspect --format '{{join .RepoDigests ","}}' "$IMAGE" 2>/dev/null || printf 'unavailable')"
+record image_id "$(sudo docker image inspect --format '{{.Id}}' "$IMAGE_REF")"
+record repo_digest "$(sudo docker image inspect --format '{{join .RepoDigests ","}}' "$IMAGE_REF" 2>/dev/null || printf 'unavailable')"
 record host_publish "127.0.0.1:8000:8000"
 record container_listen "0.0.0.0:8000"
 record hf_cache "/opt/benchme/hf-cache"

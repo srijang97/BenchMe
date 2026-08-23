@@ -1257,7 +1257,7 @@ def test_start_qwen_run_passes_environment_value_as_base_url(monkeypatch):
     assert captured["base_url"] == "http://qwen.test/v1"
 
 
-def test_active_v5_start_requires_exact_local_v1_base_before_provider(monkeypatch):
+def test_historical_v5_start_uses_historical_provider_path_unchanged(monkeypatch):
     constructed = []
 
     class CapturingClient:
@@ -1265,29 +1265,6 @@ def test_active_v5_start_requires_exact_local_v1_base_before_provider(monkeypatc
             constructed.append(True)
 
     monkeypatch.setenv("BENCHME_QWEN_BASE_URL", "http://127.0.0.1:18000")
-    monkeypatch.setattr(generate.qwen, "QwenClient", CapturingClient)
-
-    with pytest.raises(ValueError, match="exact|/v1|API base"):
-        generate._start_qwen_run(
-            str(
-                Path(generate.ROOT)
-                / "recipes/qwen3.8-27b-bf16-nonthinking-single-attempt-v3.json"
-            ),
-            "qwen38-task5-alternate-bounded-read-spec-input-v5",
-        )
-
-    assert constructed == []
-
-
-def test_active_v5_models_preflight_happens_before_provider(monkeypatch):
-    events = []
-
-    class CapturingClient:
-        def __init__(self, *_args, **_kwargs):
-            events.append("provider")
-
-    monkeypatch.setenv("BENCHME_QWEN_BASE_URL", "http://127.0.0.1:18000/v1")
-    monkeypatch.setattr(generate.qwen, "preflight_qwen_models", lambda *args, **kwargs: events.append("models") or {"base_url": "http://127.0.0.1:18000/v1", "endpoint": "http://127.0.0.1:18000/v1/chat/completions"})
     monkeypatch.setattr(generate.qwen, "QwenClient", CapturingClient)
 
     generate._start_qwen_run(
@@ -1298,7 +1275,93 @@ def test_active_v5_models_preflight_happens_before_provider(monkeypatch):
         "qwen38-task5-alternate-bounded-read-spec-input-v5",
     )
 
-    assert events == ["models", "provider"]
+    assert constructed == [True]
+
+
+def test_active_v6_runtime_attestation_happens_before_provider_contract(monkeypatch):
+    events = []
+
+    class CapturingClient:
+        def __init__(self, *_args, **_kwargs):
+            events.append("provider")
+
+    monkeypatch.setenv("BENCHME_QWEN_BASE_URL", "http://127.0.0.1:18000/v1")
+    monkeypatch.setenv("LAMBDA_SSH_KEY", "C:/safe/lambda-key")
+    monkeypatch.setenv("LAMBDA_HOST", "192.222.50.160")
+    monkeypatch.setattr(
+        generate.qwen_runtime_attestation,
+        "run_remote_attestation_from_environment",
+        lambda: events.append("attestation")
+        or {"schema_version": "qwen-runtime-attestation-v1", "attestation_code_sha256": "a" * 64},
+    )
+    monkeypatch.setattr(generate.qwen, "QwenClient", CapturingClient)
+
+    generate._start_qwen_run(
+        str(
+            Path(generate.ROOT)
+            / "recipes/qwen3.8-27b-bf16-nonthinking-single-attempt-v3.json"
+        ),
+        "qwen38-task5-alternate-bounded-read-spec-input-v6",
+    )
+
+    assert events == ["attestation", "provider"]
+
+
+def test_active_v6_runtime_attestation_happens_before_provider(monkeypatch):
+    events = []
+
+    class CapturingClient:
+        def __init__(self, *_args, **_kwargs):
+            events.append("provider")
+
+    monkeypatch.setenv("BENCHME_QWEN_BASE_URL", "http://127.0.0.1:18000/v1")
+    monkeypatch.setenv("LAMBDA_SSH_KEY", "C:/safe/lambda-key")
+    monkeypatch.setenv("LAMBDA_HOST", "192.222.50.160")
+    monkeypatch.setattr(
+        generate.qwen_runtime_attestation,
+        "run_remote_attestation_from_environment",
+        lambda: events.append("attestation")
+        or {"schema_version": "qwen-runtime-attestation-v1", "attestation_code_sha256": "a" * 64},
+    )
+    monkeypatch.setattr(generate.qwen, "QwenClient", CapturingClient)
+
+    generate._start_qwen_run(
+        str(
+            Path(generate.ROOT)
+            / "recipes/qwen3.8-27b-bf16-nonthinking-single-attempt-v3.json"
+        ),
+        "qwen38-task5-alternate-bounded-read-spec-input-v6",
+    )
+
+    assert events == ["attestation", "provider"]
+
+
+def test_active_v6_attestation_failure_stops_before_provider(monkeypatch):
+    constructed = []
+
+    class CapturingClient:
+        def __init__(self, *_args, **_kwargs):
+            constructed.append(True)
+
+    monkeypatch.setenv("BENCHME_QWEN_BASE_URL", "http://127.0.0.1:18000/v1")
+    monkeypatch.setattr(
+        generate.qwen_runtime_attestation,
+        "run_remote_attestation_from_environment",
+        lambda: (_ for _ in ()).throw(
+            generate.qwen_runtime_attestation.AttestationError("revision mismatch")
+        ),
+    )
+    monkeypatch.setattr(generate.qwen, "QwenClient", CapturingClient)
+
+    with pytest.raises(ValueError, match="attestation|revision"):
+        generate._start_qwen_run(
+            str(
+                Path(generate.ROOT)
+                / "recipes/qwen3.8-27b-bf16-nonthinking-single-attempt-v3.json"
+            ),
+            "qwen38-task5-alternate-bounded-read-spec-input-v6",
+        )
+    assert constructed == []
 
 
 def test_start_qwen_run_records_client_endpoint_before_start_and_preserves_raw_base_url(

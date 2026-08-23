@@ -26,8 +26,8 @@ except ImportError:  # pragma: no cover - supports ``python miner/generate.py``
 
 CONTEXT_VERSION = "bounded-spec-context-v4"
 LINT_V2_VERSION = prompts.SPEC_LEAK_LINT_V2_VERSION
-SPEC_INPUT_EXPERIMENT_ID = "qwen38-task5-alternate-bounded-read-spec-input-v5"
-ALTERNATE_EXPERIMENT_ID = "qwen38-task5-alternate-bounded-read-3case-v5"
+SPEC_INPUT_EXPERIMENT_ID = "qwen38-task5-alternate-bounded-read-spec-input-v6"
+ALTERNATE_EXPERIMENT_ID = "qwen38-task5-alternate-bounded-read-3case-v6"
 PINNED_RECIPE_PATH = Path(__file__).resolve().parent / "recipes/qwen3.8-27b-bf16-nonthinking-single-attempt-v3.json"
 PINNED_RECIPE_CANONICAL_SHA256 = "75d7faf34d814551a5005ed89ee742e82d9650f453901b26af5049ab4786d94c"
 PINNED_RECIPE_RAW_SHA256 = "5362a3ec31a6e0a1aec1dc5b85a5f52927b1f2403bf17ba64b52538401a1b57e"
@@ -57,6 +57,8 @@ PRIOR_VALID_EXPERIMENTS = frozenset(
         "qwen38-task5-alternate-bounded-read-3case-v3",
         "qwen38-task5-alternate-bounded-read-spec-input-v4",
         "qwen38-task5-alternate-bounded-read-3case-v4",
+        "qwen38-task5-alternate-bounded-read-spec-input-v5",
+        "qwen38-task5-alternate-bounded-read-3case-v5",
     }
 )
 TOKENIZER_IDENTITY = MappingProxyType(
@@ -571,9 +573,15 @@ _V4_APPARATUS_FILES = {
     "recipe": "miner/recipes/qwen3.8-27b-bf16-nonthinking-single-attempt-v3.json",
     "tokenizer_sidecar": "miner/qwen_tokenizer_sidecar.py",
     "tokenizer_sidecar_runner": "ops/qwen/qwen_tokenizer_sidecar_runner.py",
+    "runtime_attestation_controller": "miner/qwen_runtime_attestation.py",
+    "runtime_attestation_remote": "ops/qwen/qwen_runtime_attestation.py",
+    "snapshot_manifest_runner": "ops/qwen/qwen_snapshot_manifest.py",
+    "runtime_launcher": "ops/qwen/run_vllm_gh200.sh",
+    "runtime_preflight": "ops/qwen/preflight_vllm_gh200.sh",
+    "runtime_attestor": "ops/qwen/attest_vllm_gh200.sh",
     "historical_tokenizer_count_artifact": "docs/miner/2026-08-20-qwen-tokenizer-counts.json",
 }
-_V4_PREREGISTRATION = Path(__file__).resolve().parents[1] / "docs/miner/2026-08-23-qwen-task5-bounded-read-v4-preregistration.json"
+_V4_PREREGISTRATION = Path(__file__).resolve().parents[1] / "docs/miner/2026-08-23-qwen-task5-bounded-read-v6-preregistration.json"
 
 
 def current_v4_apparatus_hashes() -> tuple[dict[str, str], str]:

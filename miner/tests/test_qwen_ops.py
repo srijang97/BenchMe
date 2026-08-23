@@ -369,17 +369,18 @@ def test_run_launch_uses_declared_pinned_variables_without_literal_duplicates():
     launch = source[start:end]
 
     for fragment in (
-        '"$IMAGE"',
+        '"$IMAGE_REF"',
         '"$MODEL"',
-        '--revision "$MODEL_REVISION"',
         '--served-model-name "$SERVED_MODEL_NAME"',
+        '--mount type=bind,src="$SNAPSHOT_HOST_PATH",dst="$SNAPSHOT_CONTAINER_PATH",readonly',
+        '--mount type=bind,src="$BLOB_HOST_PATH",dst="$BLOB_CONTAINER_PATH",readonly',
     ):
         assert fragment in launch, fragment
 
     for literal in (
-        "benchme/vllm-gh200:0.27.1-6e448d0",
+        "benchme/vllm-gh200@sha256:",
         "Qwen/Qwen3.8-27B",
-        "1d4bf0f2ff6012fd82039f2fa52739d0dd7c60c0",
+        "--revision",
         "benchme-qwen3.8-27b-bf16",
     ):
         assert literal not in launch, literal
@@ -390,14 +391,21 @@ def test_run_script_has_exact_private_bf16_qwen_recipe_and_cli_gate():
 
     for fragment in (
         'CONTAINER_NAME="benchme-qwen38"',
-        'IMAGE="benchme/vllm-gh200:0.27.1-6e448d0"',
-        'MODEL="Qwen/Qwen3.8-27B"',
+        'IMAGE_TAG="benchme/vllm-gh200:0.27.1-6e448d0"',
+        'IMAGE_DIGEST="sha256:a938eb2a050f0965018b4e6647e347572bb8566fa41c36144c0db1f080f624b9"',
+        'IMAGE_REF="benchme/vllm-gh200@$IMAGE_DIGEST"',
+        'SNAPSHOT_CONTAINER_PATH="/opt/benchme/qwen-snapshot"',
+        'MODEL="$MODEL_CONTAINER_PATH"',
         'MODEL_REVISION="1d4bf0f2ff6012fd82039f2fa52739d0dd7c60c0"',
         'SERVED_MODEL_NAME="benchme-qwen3.8-27b-bf16"',
         "--gpus all",
         "--ipc=host",
         "--publish 127.0.0.1:8000:8000",
-        "--volume /opt/benchme/hf-cache:/root/.cache/huggingface",
+        '--mount type=bind,src="$SNAPSHOT_HOST_PATH",dst="$SNAPSHOT_CONTAINER_PATH",readonly',
+        '--mount type=bind,src="$BLOB_HOST_PATH",dst="$BLOB_CONTAINER_PATH",readonly',
+        "--env HF_HUB_OFFLINE=1",
+        "--env TRANSFORMERS_OFFLINE=1",
+        "--env HF_DATASETS_OFFLINE=1",
         "--host 0.0.0.0 --port 8000",
         "--dtype bfloat16",
         "--language-model-only",
@@ -438,16 +446,60 @@ def test_run_script_has_exact_private_bf16_qwen_recipe_and_cli_gate():
         assert forbidden not in source.lower(), forbidden
 
 
+def test_v6_launcher_binds_direct_revision_snapshot_read_only_and_freezes_manifest_before_start():
+    source = _script("run_vllm_gh200.sh")
+
+    for fragment in (
+        'IMAGE_DIGEST="sha256:a938eb2a050f0965018b4e6647e347572bb8566fa41c36144c0db1f080f624b9"',
+        'IMAGE_REF="benchme/vllm-gh200@$IMAGE_DIGEST"',
+        'MODEL="$MODEL_CONTAINER_PATH"',
+        'SNAPSHOT_HOST_PATH="/opt/benchme/hf-cache/hub/models--Qwen--Qwen3.8-27B/snapshots/$MODEL_REVISION"',
+        'BLOB_HOST_PATH="/opt/benchme/hf-cache/hub/models--Qwen--Qwen3.8-27B/blobs"',
+        'SNAPSHOT_CONTAINER_PATH="/opt/benchme/qwen-snapshot"',
+        'BLOB_CONTAINER_PATH="/opt/benchme/qwen-blobs"',
+        'python3 "$SNAPSHOT_MANIFEST_RUNNER"',
+        '--mount type=bind,src="$SNAPSHOT_HOST_PATH",dst="$SNAPSHOT_CONTAINER_PATH",readonly',
+        '--mount type=bind,src="$BLOB_HOST_PATH",dst="$BLOB_CONTAINER_PATH",readonly',
+        '--env HF_HUB_OFFLINE=1',
+        '--env TRANSFORMERS_OFFLINE=1',
+        '--env HF_DATASETS_OFFLINE=1',
+        '"$IMAGE_REF"',
+        '"$MODEL"',
+        'ACTIVE_MANIFEST_FILE=',
+    ):
+        assert fragment in source, fragment
+    assert '--revision "$MODEL_REVISION"' not in source
+    assert '--volume /opt/benchme/hf-cache:/root/.cache/huggingface' not in source
+
+
+def test_v6_runtime_attestor_is_a_fixed_private_post_start_gate():
+    source = _script("attest_vllm_gh200.sh")
+    for fragment in (
+        'IMAGE_REF="benchme/vllm-gh200@$IMAGE_DIGEST"',
+        'ACTIVE_MANIFEST_FILE="/opt/benchme/qwen-evidence/active-snapshot-manifest.json"',
+        'docker image inspect --format',
+        'docker container inspect --format',
+        'curl --fail --silent --show-error --max-time 30 http://127.0.0.1:8000/version',
+        'curl --fail --silent --show-error --max-time 30 http://127.0.0.1:8000/v1/models',
+        'docker exec "$CONTAINER_NAME" readlink -f "$MODEL_CONTAINER_PATH"',
+        'qwen_runtime_attestation.py',
+        'qwen-runtime-attestation-v1',
+    ):
+        assert fragment in source, fragment
+    assert "docker run" not in source
+    assert '"--model"' not in source
+
+
 def test_preflight_gates_request_full_grouped_help_before_flag_checks():
     for name in ("preflight_vllm_gh200.sh", "run_vllm_gh200.sh"):
         source = _script(name)
-        full_help = '"$IMAGE" serve --help=all 2>&1'
+        full_help = '"$IMAGE_REF" serve --help=all 2>&1'
         required_flags = "for REQUIRED_FLAG in"
 
         assert full_help in source, name
         assert source.index(full_help) < source.index(required_flags), name
         assert '"--language-model-only"' in source[source.index(required_flags) :], name
-        assert '"$IMAGE" serve --help 2>&1' not in source, name
+        assert '"$IMAGE_REF" serve --help 2>&1' not in source, name
 
 
 def test_help_gate_matches_pinned_live_parent_child_distinction():

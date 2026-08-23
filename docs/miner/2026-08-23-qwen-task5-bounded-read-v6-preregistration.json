@@ -1,0 +1,87 @@
+{
+  "schema_version": "qwen38-task5-bounded-read-v6",
+  "status": "fresh_apparatus_revision_before_final_panel",
+  "active_experiment_ids": {
+    "spec_input": "qwen38-task5-alternate-bounded-read-spec-input-v6",
+    "alternate_panel": "qwen38-task5-alternate-bounded-read-3case-v6"
+  },
+  "historical_experiment_ids": [
+    "qwen38-task5-alternate-bounded-read-spec-input-v1",
+    "qwen38-task5-alternate-bounded-read-3case-v1",
+    "qwen38-task5-alternate-bounded-read-spec-input-v2",
+    "qwen38-task5-alternate-bounded-read-3case-v2",
+    "qwen38-task5-alternate-bounded-read-spec-input-v3",
+    "qwen38-task5-alternate-bounded-read-3case-v3",
+    "qwen38-task5-alternate-bounded-read-spec-input-v4",
+    "qwen38-task5-alternate-bounded-read-3case-v4",
+    "qwen38-task5-alternate-bounded-read-spec-input-v5",
+    "qwen38-task5-alternate-bounded-read-3case-v5"
+  ],
+  "frozen_treatment": {
+    "model_repository": "Qwen/Qwen3.8-27B",
+    "model_revision": "1d4bf0f2ff6012fd82039f2fa52739d0dd7c60c0",
+    "served_model_alias": "benchme-qwen3.8-27b-bf16",
+    "precision": "BF16",
+    "thinking": false,
+    "recipe": "miner/recipes/qwen3.8-27b-bf16-nonthinking-single-attempt-v3.json",
+    "recipe_raw_sha256": "5362a3ec31a6e0a1aec1dc5b85a5f52927b1f2403bf17ba64b52538401a1b57e",
+    "recipe_canonical_sha256": "75d7faf34d814551a5005ed89ee742e82d9650f453901b26af5049ab4786d94c",
+    "sampling_unchanged_from_v5": true,
+    "dsh_max_steps": 16,
+    "response_tokens": 8192,
+    "jobs_spec": 2,
+    "jobs_alternate": 4,
+    "timeout_seconds": 900,
+    "retries": 0
+  },
+  "runtime": {
+    "image_tag": "benchme/vllm-gh200:0.27.1-6e448d0",
+    "image_digest": "sha256:a938eb2a050f0965018b4e6647e347572bb8566fa41c36144c0db1f080f624b9",
+    "engine_version": "0.27.1",
+    "engine_commit": "6e448d0ea9bf3d88d898b65449ca6dc2aec170ac",
+    "snapshot_revision": "1d4bf0f2ff6012fd82039f2fa52739d0dd7c60c0",
+    "offline_no_hub_fallback": true,
+    "revision_attestation": "direct_snapshot_command_manifest_and_models_card_null_or_unavailable"
+  },
+  "context": {
+    "version": "bounded-spec-context-v4",
+    "caps": {
+      "regions_per_path": 4,
+      "regions_total": 8,
+      "source_lines": 600,
+      "source_bytes": 24000,
+      "prompt_tokens": 8192
+    },
+    "tokenizer_identity_sha256": "759bd3366ecac4a2e0dcd307ac758476a709f045af4f80201fe9e020823bfc24",
+    "tokenizer_artifact_sha256": "3ae59b9fed1447ef8a98a82f49c18d32485c92057f0aea38611a94d4d1745905",
+    "lint_version": "spec-leak-lint-v2",
+    "lint_sha256": "876358ae3b51cf75c06b283c8e86bbdc5de2c1e8f8aa713064c40321d40a7a3a"
+  },
+  "frozen_selection": {
+    "source": "v5 freeze record copied without outcome reuse; same three capsules/order/prompts/context/token IDs",
+    "order": ["small_single", "large_single", "multi"],
+    "capsule_source": "miner/out/qwen-pipeline-rd/qwen38-task5-v5-tokenizer-sidecar-preflight-v2/freeze-record.json",
+    "source_freeze_sha256": "1e18143664aeb133801b30b335ba01186df98567735228683d7ae494ab7694e0",
+    "outcome_reuse": false
+  },
+  "local_apparatus_hashes": {
+    "prompt_builder": {"path": "miner/prompts.py", "sha256": "8227291a983768f115a8dbe4fd3c71a6eedab3726106b5d74b5968b7fa27ec5c"},
+    "qwen_client": {"path": "miner/qwen.py", "sha256": "5f097a61566cf3b9a20ce17f1e712cc83fac92250ca05b449ab52fc3cd9b4ac6"},
+    "bounded_spec_context": {"path": "miner/qwen_spec_context.py", "sha256": "8aa96075181fddf2004520ebb9dc08fefff4caa025e661f5ba4f3782eb834df8"},
+    "generation_controller": {"path": "miner/generate.py", "sha256": "92c1d82e5f97512042573d38beda28f211e89f287175892f71cbc1a71e88b520"},
+    "bounded_read_controller": {"path": "miner/deepseek_harness.py", "sha256": "b417020642028b531d78f934459de6af7c63d4629c25868195f3965e4b591f99"},
+    "bounded_read_core": {"path": "ops/dsh/benchme-bounded-read-core.mjs", "sha256": "9b33646b5a61cc63d710905380aec61b831b30c17d1153656abb9281f72acfa7"},
+    "budget_plugin": {"path": "ops/dsh/benchme-budget-plugin.mjs", "sha256": "3c79151f89c53c1dc0e7949bc48e3746116bb42092b7b7a0fd203f8763c2c65b"},
+    "profile": {"path": "ops/dsh/benchme.cordis.bounded-read.patch.yml", "sha256": "5db7cbea3e054ffa45b2257a99e5bdd1a7ec8584531de58ba3c56bd8c95b53a4"},
+    "recipe": {"path": "miner/recipes/qwen3.8-27b-bf16-nonthinking-single-attempt-v3.json", "sha256": "5362a3ec31a6e0a1aec1dc5b85a5f52927b1f2403bf17ba64b52538401a1b57e"},
+    "tokenizer_sidecar": {"path": "miner/qwen_tokenizer_sidecar.py", "sha256": "8bfc76daf237f314a7860ccadd65e27e08389d31917dd7b5a07b63409ee851ce"},
+    "tokenizer_sidecar_runner": {"path": "ops/qwen/qwen_tokenizer_sidecar_runner.py", "sha256": "1216fab57d0a78747f2e846bd1d84e8fc863c01ee83065d7aa872cd0c972cd23"},
+    "runtime_attestation_controller": {"path": "miner/qwen_runtime_attestation.py", "sha256": "377bd7faf38a0073b2f591596d0c8e5ffee93db3664c1f7c4e79f3feac3aa169"},
+    "runtime_attestation_remote": {"path": "ops/qwen/qwen_runtime_attestation.py", "sha256": "93ac235f75d124c95c3178ca81dfffc31cf7dae51fd5c7ada6bea7fab873e0fe"},
+    "snapshot_manifest_runner": {"path": "ops/qwen/qwen_snapshot_manifest.py", "sha256": "ada952767497f18032239f32d407c2e711b4b5d092a5f33589ac32897514a50d"},
+    "runtime_launcher": {"path": "ops/qwen/run_vllm_gh200.sh", "sha256": "1fa8b81390d9be5f34d897affe68f5f4a68a22ce0a88adec961c96d615668af4"},
+    "runtime_preflight": {"path": "ops/qwen/preflight_vllm_gh200.sh", "sha256": "1a6ba977b29b1b29fee7acaf03680f3a9d633d8c020248862cc0aef22eb96dc6"},
+    "runtime_attestor": {"path": "ops/qwen/attest_vllm_gh200.sh", "sha256": "e5af504bec152916df8c6a24700d3812d63abc97c4bc4d4db6afa4e44c57872b"},
+    "historical_tokenizer_count_artifact": {"path": "docs/miner/2026-08-20-qwen-tokenizer-counts.json", "sha256": "e3bb41f48809b87db1e237d969aae24299ba937550f0f9a6544181434da2e844"}
+  }
+}

@@ -11,7 +11,9 @@ fi
 umask 077
 
 readonly CONTAINER_NAME="benchme-qwen38"
-readonly IMAGE="benchme/vllm-gh200:0.27.1-6e448d0"
+readonly IMAGE_TAG="benchme/vllm-gh200:0.27.1-6e448d0"
+readonly IMAGE_DIGEST="sha256:a938eb2a050f0965018b4e6647e347572bb8566fa41c36144c0db1f080f624b9"
+readonly IMAGE_REF="benchme/vllm-gh200@$IMAGE_DIGEST"
 readonly VLLM_TAG="v0.27.1"
 readonly VLLM_COMMIT="6e448d0ea9bf3d88d898b65449ca6dc2aec170ac"
 readonly MODEL_REVISION="1d4bf0f2ff6012fd82039f2fa52739d0dd7c60c0"
@@ -61,7 +63,9 @@ trap finish EXIT
 RECIPE_SHA256="$(sha256sum "$0" | awk '{print $1}')"
 record started_at_utc "$STARTED_AT"
 record recipe_sha256 "$RECIPE_SHA256"
-record image "$IMAGE"
+record image "$IMAGE_REF"
+record image_tag "$IMAGE_TAG"
+record image_digest "$IMAGE_DIGEST"
 record source_tag "$VLLM_TAG"
 record source_commit "$VLLM_COMMIT"
 record model_revision "$MODEL_REVISION"
@@ -71,16 +75,16 @@ record driver_version "$(sudo nvidia-smi --query-gpu=driver_version --format=csv
 record cuda_version "$(nvcc --version 2>&1 || printf 'unavailable')"
 record docker_version "$(sudo docker version --format '{{.Server.Version}}')"
 
-sudo docker image inspect "$IMAGE" >/dev/null || die "pinned image is not available: $IMAGE"
-IMAGE_ARCH="$(sudo docker image inspect --format '{{.Architecture}}' "$IMAGE")"
+sudo docker image inspect "$IMAGE_REF" >/dev/null || die "pinned image is not available: $IMAGE_REF"
+IMAGE_ARCH="$(sudo docker image inspect --format '{{.Architecture}}' "$IMAGE_REF")"
 [[ "$IMAGE_ARCH" == "arm64" ]] || die "pinned image architecture is not arm64: $IMAGE_ARCH"
-record image_id "$(sudo docker image inspect --format '{{.Id}}' "$IMAGE")"
-record repo_digest "$(sudo docker image inspect --format '{{join .RepoDigests ","}}' "$IMAGE" 2>/dev/null || printf 'unavailable')"
+record image_id "$(sudo docker image inspect --format '{{.Id}}' "$IMAGE_REF")"
+record repo_digest "$(sudo docker image inspect --format '{{join .RepoDigests ","}}' "$IMAGE_REF" 2>/dev/null || printf 'unavailable')"
 record image_arch "$IMAGE_ARCH"
 
 # This is a read-only CLI compatibility gate; full grouped help is required.
 HELP_OUTPUT="$(
-  sudo docker run --rm --gpus all --platform linux/arm64 --entrypoint vllm "$IMAGE" serve --help=all 2>&1
+  sudo docker run --rm --gpus all --platform linux/arm64 --entrypoint vllm "$IMAGE_REF" serve --help=all 2>&1
 )"
 for REQUIRED_FLAG in \
   "--language-model-only" \
@@ -94,7 +98,7 @@ done
 
 STRUCTURED_OUTPUTS_PROBE="$(
   sudo docker run --rm --pull=never --network none --gpus all \
-    --platform linux/arm64 --entrypoint python3 "$IMAGE" -c '
+    --platform linux/arm64 --entrypoint python3 "$IMAGE_REF" -c '
 from vllm.config.structured_outputs import StructuredOutputsConfig
 from vllm.entrypoints.openai.cli_args import make_arg_parser
 from vllm.utils.argparse_utils import FlexibleArgumentParser
@@ -115,7 +119,7 @@ record structured_outputs_enable_in_reasoning "false"
 
 TOOL_ARGUMENT_PROBE="$(
   sudo docker run --rm --pull=never --network none --gpus all \
-    --platform linux/arm64 --entrypoint python3 "$IMAGE" -c '
+    --platform linux/arm64 --entrypoint python3 "$IMAGE_REF" -c '
 import hashlib
 import json
 
@@ -161,4 +165,4 @@ else
 fi
 
 STATUS="success"
-printf 'preflight passed for %s\n' "$IMAGE"
+printf 'preflight passed for %s\n' "$IMAGE_REF"
