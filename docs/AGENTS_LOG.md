@@ -2704,3 +2704,15 @@ are under the ignored v6 r3 evidence root. Qwen/DSH services and related
 networks were stopped/removed, port 8000 and tunnel port 18000 were clear,
 and the Lambda VM remains running. This is terminal: no v7, rerun, DSH
 alternate, semantic/validator gate, Task 6, push, PR, merge, or quality claim.
+
+Post-stop Council review split on whether the pinned image's bare
+`["vllm","serve"]` entrypoint could be accepted under the same v6 identity.
+Opus approved one exact argv/PATH-resolution correction because no provider or
+model outcome existed. Sol found that the v6 freeze cryptographically binds the
+attestor and that fail-fast had not yet reached two additional Docker
+representation differences (`HostConfig.Mounts` versus `Binds`, and
+`RW=false` with an empty `Mode`), so a valid repair would require a forbidden
+v7 apparatus identity. The conservative intersection is STOP. This is a
+provenance/governance conflict rather than an architecture conflict, so Fable
+was not invoked. Task 5 is reported as terminally blocked and Task 6 remains
+unauthorized.
