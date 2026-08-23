@@ -279,6 +279,17 @@ def audit_workspace_diff(
         if path not in allowed or before_kind.startswith("symlink:") or current.is_symlink():
             forbidden_paths.append(path)
 
+    for path in changed:
+        current = root / Path(path)
+        before_kind = before_manifest.get(path, "")
+        if (path in allowed and path in before_manifest
+                and path not in before_bytes
+                and not before_kind.startswith("symlink:")
+                and not current.is_symlink()):
+            raise ValueError(
+                f"existing manifest entry {path!r} is missing pre-edit bytes"
+            )
+
     diff_parts: list[str] = []
     syntax_valid = True
     for path in changed:

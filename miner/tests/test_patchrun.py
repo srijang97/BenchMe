@@ -277,6 +277,81 @@ def test_run_candidates_blocks_candidate_after_unstable_two_gold_observations(
     assert candidate_rows[0]["reason"] == "apparatus:unstable_test_identity"
 
 
+def test_run_candidates_does_not_trust_single_persisted_gold_observation(
+        tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    root = _task7_repo(tmp_path, monkeypatch)
+    manifest, candidate, capsule, _patch_text = _task7_fixture(root)
+    results = root / "miner" / "out" / "resume-patchruns.jsonl"
+    persisted_gold = {
+        "sha": capsule["sha"],
+        "quarter": capsule["quarter"],
+        "provenance": patchrun.CONTROL_GOLD,
+        "verdict": "survived",
+        "phase_reached": "phase2",
+        "phase2_after_map": {capsule["f2p"][0]: outcomes.PASSED},
+        "phase2_stable_records": [{
+            "nodeid": "historical-raw",
+            "stable_id": "stable::oracle",
+            "status": outcomes.PASSED,
+        }],
+        "gold_observation": 1,
+    }
+    results.write_text(json.dumps(persisted_gold) + "\n", encoding="utf-8")
+    monkeypatch.setattr(patchrun.record, "REPO", root / "source-repo")
+    monkeypatch.setattr(
+        patchrun.quarters,
+        "build_quarter_image",
+        lambda *args: SimpleNamespace(tag="image", reason=None),
+    )
+    monkeypatch.setattr(patchrun.quarters, "start_container", lambda *args: "container")
+    monkeypatch.setattr(patchrun.quarters, "install_reporter", lambda *args: None)
+    monkeypatch.setattr(patchrun.quarters, "stop_container", lambda *args: None)
+    monkeypatch.setattr(
+        patchrun.validate, "split_paths", lambda files: ([files[-1]], [files[0]])
+    )
+    monkeypatch.setattr(patchrun.validate, "make_patch", lambda *args: "gold")
+
+    calls = []
+
+    def fake_run_one(container, cap, provenance, patch_text, logs,
+                     gold_baseline, patch_path=None):
+        calls.append(provenance)
+        if provenance != patchrun.CONTROL_GOLD:
+            assert calls[:2] == [patchrun.CONTROL_GOLD, patchrun.CONTROL_GOLD]
+        return {
+            "sha": cap["sha"],
+            "quarter": cap["quarter"],
+            "provenance": provenance,
+            "oracle_ids": list(cap["f2p"]),
+            "verdict": "survived",
+            "reason": None,
+            "phase_reached": "phase2",
+            "phase2_after_map": {cap["f2p"][0]: outcomes.PASSED},
+            "phase2_stable_records": [{
+                "nodeid": "fresh-raw-{}".format(len(calls)),
+                "stable_id": "stable::oracle",
+                "status": outcomes.PASSED,
+            }],
+            "total_ms": 0,
+        }
+
+    monkeypatch.setattr(patchrun, "run_one", fake_run_one)
+    patchrun.run_candidates(
+        [capsule], patchrun.load_manifest_candidates(manifest),
+        patchruns_path=results,
+    )
+
+    rows = [json.loads(line) for line in results.read_text(encoding="utf-8").splitlines()]
+    assert calls == [patchrun.CONTROL_GOLD, patchrun.CONTROL_GOLD, candidate["provenance"]]
+    assert rows[0] == persisted_gold
+    probe_rows = [row for row in rows if row.get("gold_observation") == 2]
+    assert len(probe_rows) == 1
+    assert probe_rows[0]["gold_stability_evidence"]["observations"] == 2
+    assert any(row.get("patch_path") == candidate["patch_path"] for row in rows)
+
+
 # --------------------------------------------------------------------------
 # Ordering tests -- the pairs that can invert, encoding real risks
 # --------------------------------------------------------------------------

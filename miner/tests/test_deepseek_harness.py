@@ -364,6 +364,20 @@ def test_workspace_audit_rejects_non_utf8_allowlisted_changed_file(tmp_path):
         audit_workspace_diff(before, workspace, ("payload.bin",))
 
 
+def test_workspace_audit_rejects_existing_manifest_without_preimage_bytes(tmp_path):
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    target = workspace / "existing.py"
+    target.write_bytes(b"value = 2\n")
+    before = WorkspaceSnapshot(
+        manifest={"existing.py": hashlib.sha256(b"value = 1\n").hexdigest()},
+        file_bytes={},
+    )
+
+    with pytest.raises(ValueError, match="pre-edit bytes"):
+        audit_workspace_diff(before, workspace, ("existing.py",))
+
+
 def test_parse_dsh_session_requires_terminal_and_reports_null_metrics():
     raw = "\n".join(
         json.dumps(event)

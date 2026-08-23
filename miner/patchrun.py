@@ -840,10 +840,28 @@ def run_candidates(capsules, candidate_records, dry_run=False, limit=None,
             gold_reached[sha] = phase2
             if phase2 and r.get('phase2_after_map'):
                 gold_baselines[sha] = r['phase2_after_map']
-            if phase2 and r.get('phase2_stable_records'):
-                gold_stable_records[sha] = r['phase2_stable_records']
-            if r.get('gold_stability') == 'apparatus:unstable_test_identity':
-                gold_unstable[sha] = r['gold_stability']
+            evidence = r.get('gold_stability_evidence')
+            if not (phase2 and isinstance(evidence, dict)
+                    and evidence.get('observations') == 2):
+                gold_reached[sha] = False
+                gold_stable_records.pop(sha, None)
+                gold_unstable.pop(sha, None)
+                continue
+            if evidence.get('status') != 'stable':
+                gold_reached[sha] = False
+                gold_stable_records.pop(sha, None)
+                gold_unstable[sha] = 'apparatus:unstable_test_identity'
+                continue
+            stable_result = compare_gold_stability(
+                evidence.get('first'), evidence.get('second'))
+            if isinstance(stable_result, str):
+                gold_reached[sha] = False
+                gold_stable_records.pop(sha, None)
+                gold_unstable[sha] = stable_result
+            else:
+                gold_reached[sha] = True
+                gold_unstable.pop(sha, None)
+                gold_stable_records[sha] = evidence.get('first')
 
     written = 0
     written_lock = threading.Lock()
@@ -907,7 +925,8 @@ def run_candidates(capsules, candidate_records, dry_run=False, limit=None,
                 with gold_lock:
                     has_gold = (sha in gold_baselines and sha in gold_reached
                                 and sha in gold_stable_records)
-                if not has_gold:
+                    gold_gate_failed = sha in gold_unstable
+                if not has_gold and not gold_gate_failed:
                     _tests, code_paths = validate.split_paths(cap['files'])
                     gold_text = validate.make_patch(record.REPO, cap['parent'], cap['sha'], code_paths)
                     rec_gold = run_one(cid, cap, CONTROL_GOLD, gold_text,
@@ -943,6 +962,13 @@ def run_candidates(capsules, candidate_records, dry_run=False, limit=None,
                         stable_result = 'apparatus:unstable_test_identity'
                     rec_gold_probe['gold_stability'] = (
                         stable_result if isinstance(stable_result, str) else 'stable')
+                    rec_gold_probe['gold_stability_evidence'] = {
+                        'observations': 2,
+                        'status': (stable_result if isinstance(stable_result, str)
+                                   else 'stable'),
+                        'first': rec_gold.get('phase2_stable_records'),
+                        'second': rec_gold_probe.get('phase2_stable_records'),
+                    }
                     record_append(patchruns, rec_gold_probe)
                     with written_lock:
                         written += 1
