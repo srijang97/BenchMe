@@ -2635,3 +2635,17 @@ occurred.
 Focused GREEN evidence: Python `126 passed, 1 skipped`; Node `32 passed`.
 Pycompile, Node syntax, preregistration JSON, and diff checks passed; raw
 evidence is untouched.
+
+## Codex Agent 9 — 2026-08-23 — v4 live-panel preflight stop
+
+Starting from `96f5731`, proved both exact v4 roots and logical keys absent and
+mechanically resolved the fresh small/large/multi candidates:
+`2e454031dd0d777d2565188555cc9140989f3343`,
+`00b4b4fe9548cdf9195f5909d922b1de8f59850f`, and
+`050972eb42e0d42fa5a7cf0da8cd480506e2af3e`. The strict v4 preflight then
+stopped before freeze because the exact local/cached tokenizer required for
+`apply_chat_template` token IDs was unavailable. No remote tokenizer call,
+Lambda/SSH/model/DSH service, v4 root, freeze, or outcome was created; prior
+evidence remains immutable. The ignored preflight packet is
+`miner/out/qwen-pipeline-rd/preflight-v4-tokenizer-blocked.json`, SHA-256
+`59d2a6d4569bf8cac9e656ea96eefc49027dee94575012ee79ceb4da051cb188`.

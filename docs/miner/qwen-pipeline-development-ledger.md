@@ -348,3 +348,25 @@ the new strict v4 APIs were absent. GREEN focused verification: `134 passed,
 pipeline tests; Node focused DSH/batch/budget tests: `30 passed`. Pycompile and
 diff checks are required before the local commit. No raw evidence or prior
 outcome was changed.
+
+## 2026-08-23 — Task 5 v4 live-panel preflight stop (no model call)
+
+Starting from `96f5731`, the exact v4 experiment roots and logical keys were
+absent under both `miner/out/qwen-pipeline-rd` and `miner/out/inference`.
+Mechanical frozen-30 selection, excluding all twelve prior valid capsule
+identities and v1-v3 experiment identities, resolved to:
+
+| slot | capsule | parent | source bytes | files |
+|---|---|---|---:|---:|
+| small_single | `2e454031dd0d777d2565188555cc9140989f3343` | `372d4e2f51f348bcb6b4f00966872e8efe9e4d13` | 27,312 | `pydantic/type_adapter.py` |
+| large_single | `00b4b4fe9548cdf9195f5909d922b1de8f59850f` | `fc0cb917c9462466661ed5402179ce4687abbb8d` | 105,165 | `pydantic/json_schema.py` |
+| multi | `050972eb42e0d42fa5a7cf0da8cd480506e2af3e` | `eb4110e4b1eff77cb3ea7ed487baa045d4b05890` | 133,136 | 2 |
+
+The preregistered exact local/cached tokenizer required for strict v4
+`apply_chat_template` token IDs was unavailable (`transformers` and pinned
+tokenizer files absent). Only the generic `tokenizers` package and historical
+count artifact were present; no remote tokenizer/model call was permitted.
+The pre-provider apparatus stop therefore occurred before context freeze,
+Lambda startup, spec generation, DSH, or any outcome. Immutable evidence is
+`miner/out/qwen-pipeline-rd/preflight-v4-tokenizer-blocked.json` with SHA-256
+`59d2a6d4569bf8cac9e656ea96eefc49027dee94575012ee79ceb4da051cb188`.
