@@ -233,6 +233,34 @@ def test_live_qwen_preflight_matches_served_snapshot_root(monkeypatch):
     }
 
 
+def test_start_tunnel_waits_for_local_forward_listener(monkeypatch):
+    class FakeProcess:
+        def poll(self):
+            return None
+
+    class FakeSocket:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+    attempts = []
+
+    def fake_connect(address, timeout=None):
+        attempts.append((address, timeout))
+        if len(attempts) == 1:
+            raise ConnectionRefusedError
+        return FakeSocket()
+
+    monkeypatch.setattr(live.subprocess, "Popen", lambda *args, **kwargs: FakeProcess())
+    monkeypatch.setattr(live.socket, "create_connection", fake_connect)
+    monkeypatch.setattr(live.time, "sleep", lambda _seconds: None)
+
+    assert live._start_tunnel("key", "ubuntu@host").poll() is None
+    assert len(attempts) == 2
+
+
 def test_nonrunning_named_qwen_container_is_rechecked_and_removed_before_start(monkeypatch):
     calls = []
 

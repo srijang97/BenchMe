@@ -15,6 +15,7 @@ import json
 import os
 from pathlib import Path, PurePosixPath
 import shlex
+import socket
 import shutil
 import subprocess
 import time
@@ -454,11 +455,18 @@ def _start_tunnel(key: str, host: str) -> subprocess.Popen[str]:
         stderr=subprocess.PIPE,
         text=True,
     )
-    time.sleep(1.0)
-    if process.poll() is not None:
-        stderr = (process.stderr.read() if process.stderr else "").strip()
-        raise RuntimeError(f"Qwen SSH tunnel exited before use: {stderr[:500]}")
-    return process
+    deadline = time.monotonic() + 30
+    while True:
+        if process.poll() is not None:
+            stderr = (process.stderr.read() if process.stderr else "").strip()
+            raise RuntimeError(f"Qwen SSH tunnel exited before use: {stderr[:500]}")
+        try:
+            with socket.create_connection(("127.0.0.1", SSH_FORWARD_PORT), timeout=1):
+                return process
+        except OSError:
+            if time.monotonic() >= deadline:
+                raise RuntimeError("Qwen SSH tunnel did not open its local listener")
+            time.sleep(0.2)
 
 
 def _stop_services(key: str, host: str, network_created: bool, tunnel: subprocess.Popen[str] | None, operations: list[dict[str, Any]]) -> None:
