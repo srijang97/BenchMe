@@ -17,7 +17,7 @@ IMAGE_DIGEST = "sha256:a938eb2a050f0965018b4e6647e347572bb8566fa41c36144c0db1f08
 IMAGE_DIGEST_REF = f"benchme/vllm-gh200@{IMAGE_DIGEST}"
 VLLM_VERSION = "0.27.1"
 SNAPSHOT_CONTAINER_PATH = "/opt/benchme/qwen-snapshot"
-BLOB_CONTAINER_PATH = "/opt/benchme/qwen-blobs"
+BLOB_CONTAINER_PATH = "/opt/blobs"
 _SHA = re.compile(r"^[0-9a-f]{64}$")
 
 

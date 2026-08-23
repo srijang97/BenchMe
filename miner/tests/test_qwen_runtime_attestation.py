@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import posixpath
 
 import pytest
 
@@ -190,6 +191,11 @@ def test_runtime_attestation_requires_direct_snapshot_model_and_read_only_mounts
     tampered["container"]["Mounts"][0]["RW"] = True
     with pytest.raises(attestation.AttestationError, match="read-only"):
         attestation.validate_runtime_inspect(tampered["container"], tampered["image"])
+
+
+def test_blob_mount_matches_huggingface_snapshot_relative_symlink_target():
+    resolved = posixpath.normpath(posixpath.join(attestation.MODEL_CONTAINER_PATH, "../../blobs"))
+    assert resolved == attestation.BLOB_CONTAINER_PATH
 
 
 def test_runtime_attestation_rejects_image_digest_and_offline_drift():

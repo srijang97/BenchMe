@@ -456,7 +456,7 @@ def test_v6_launcher_binds_direct_revision_snapshot_read_only_and_freezes_manife
         'SNAPSHOT_HOST_PATH="/opt/benchme/hf-cache/hub/models--Qwen--Qwen3.8-27B/snapshots/$MODEL_REVISION"',
         'BLOB_HOST_PATH="/opt/benchme/hf-cache/hub/models--Qwen--Qwen3.8-27B/blobs"',
         'SNAPSHOT_CONTAINER_PATH="/opt/benchme/qwen-snapshot"',
-        'BLOB_CONTAINER_PATH="/opt/benchme/qwen-blobs"',
+        'BLOB_CONTAINER_PATH="/opt/blobs"',
         'python3 "$SNAPSHOT_MANIFEST_RUNNER"',
         '--mount type=bind,src="$SNAPSHOT_HOST_PATH",dst="$SNAPSHOT_CONTAINER_PATH",readonly',
         '--mount type=bind,src="$BLOB_HOST_PATH",dst="$BLOB_CONTAINER_PATH",readonly',

@@ -31,7 +31,7 @@ SNAPSHOT_HOST_PATH = (
 )
 BLOB_HOST_PATH = "/opt/benchme/hf-cache/hub/models--Qwen--Qwen3.8-27B/blobs"
 SNAPSHOT_CONTAINER_PATH = "/opt/benchme/qwen-snapshot"
-BLOB_CONTAINER_PATH = "/opt/benchme/qwen-blobs"
+BLOB_CONTAINER_PATH = "/opt/blobs"
 MODEL_CONTAINER_PATH = f"{SNAPSHOT_CONTAINER_PATH}"
 REMOTE_ATTESTATION_SCRIPT = "/opt/benchme/ops/qwen/attest_vllm_gh200.sh"
 CONTAINER_NAME = "benchme-qwen38"
