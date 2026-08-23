@@ -35,6 +35,7 @@ BLOB_CONTAINER_PATH = "/opt/blobs"
 MODEL_CONTAINER_PATH = f"{SNAPSHOT_CONTAINER_PATH}"
 REMOTE_ATTESTATION_SCRIPT = "/opt/benchme/ops/qwen/attest_vllm_gh200.sh"
 CONTAINER_NAME = "benchme-qwen38"
+PINNED_EXECUTABLE = "/usr/local/bin/vllm"
 
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
 _REQUIRED_FILES = frozenset(
@@ -242,22 +243,64 @@ def _expected_model_args() -> list[str]:
     ]
 
 
-def _mounts(container: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
-    mounts = container.get("Mounts")
-    if not isinstance(mounts, list) or len(mounts) != 2 or any(not isinstance(item, dict) for item in mounts):
-        raise AttestationError("exact read-only snapshot/blob mounts are unavailable")
-    by_destination = {item.get("Destination"): item for item in mounts}
-    try:
-        snapshot_mount = by_destination[SNAPSHOT_CONTAINER_PATH]
-        blob_mount = by_destination[BLOB_CONTAINER_PATH]
-    except KeyError as exc:
-        raise AttestationError("snapshot/blob mount destination mismatch") from exc
-    for mount in (snapshot_mount, blob_mount):
-        if mount.get("Type") != "bind" or mount.get("RW") is not False or mount.get("Mode") != "ro":
-            raise AttestationError("snapshot/blob mounts are not read-only")
-    if snapshot_mount.get("Source") != SNAPSHOT_HOST_PATH or blob_mount.get("Source") != BLOB_HOST_PATH:
-        raise AttestationError("snapshot/blob mount source mismatch")
-    return snapshot_mount, blob_mount
+def _mounts(container: Mapping[str, Any], host_config: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    host_mounts = host_config.get("Mounts")
+    legacy_host_mounts = False
+    if host_mounts is None:
+        legacy_binds = [
+            f"{SNAPSHOT_HOST_PATH}:{SNAPSHOT_CONTAINER_PATH}:ro",
+            f"{BLOB_HOST_PATH}:{BLOB_CONTAINER_PATH}:ro",
+        ]
+        if host_config.get("Binds") == legacy_binds:
+            host_mounts = container.get("Mounts")
+            legacy_host_mounts = True
+    if not isinstance(host_mounts, list) or len(host_mounts) != 2:
+        raise AttestationError("exact read-only HostConfig.Mounts are unavailable")
+    host_by_destination: dict[str, dict[str, Any]] = {}
+    for item in host_mounts:
+        if not isinstance(item, dict):
+            raise AttestationError("HostConfig.Mounts are malformed")
+        destination = item.get("Target", item.get("Destination"))
+        if not isinstance(destination, str) or destination in host_by_destination:
+            raise AttestationError("HostConfig mount destination mismatch")
+        host_by_destination[destination] = item
+    expected_host = {
+        SNAPSHOT_CONTAINER_PATH: SNAPSHOT_HOST_PATH,
+        BLOB_CONTAINER_PATH: BLOB_HOST_PATH,
+    }
+    if set(host_by_destination) != set(expected_host):
+        raise AttestationError("HostConfig mount destination mismatch")
+    for destination, source in expected_host.items():
+        item = host_by_destination[destination]
+        read_only = item.get("ReadOnly") is True or (
+            legacy_host_mounts and item.get("RW") is False and item.get("Mode") in ("", "ro")
+        )
+        if item.get("Type") != "bind" or item.get("Source") != source or not read_only:
+            raise AttestationError("HostConfig mounts are not exact read-only binds")
+
+    runtime_mounts = container.get("Mounts")
+    if not isinstance(runtime_mounts, list) or len(runtime_mounts) != 2:
+        raise AttestationError("exact runtime snapshot/blob mounts are unavailable")
+    runtime_by_destination: dict[str, dict[str, Any]] = {}
+    for item in runtime_mounts:
+        if not isinstance(item, dict):
+            raise AttestationError("runtime mounts are malformed")
+        destination = item.get("Destination")
+        if not isinstance(destination, str) or destination in runtime_by_destination:
+            raise AttestationError("runtime mount destination mismatch")
+        runtime_by_destination[destination] = item
+    if set(runtime_by_destination) != set(expected_host):
+        raise AttestationError("runtime mount destination mismatch")
+    for destination, source in expected_host.items():
+        item = runtime_by_destination[destination]
+        if (
+            item.get("Type") != "bind"
+            or item.get("Source") != source
+            or item.get("RW") is not False
+            or item.get("Mode") not in ("", "ro")
+        ):
+            raise AttestationError("runtime mounts are not exact read-only binds")
+    return runtime_by_destination[SNAPSHOT_CONTAINER_PATH], runtime_by_destination[BLOB_CONTAINER_PATH]
 
 
 def validate_runtime_inspect(container: Mapping[str, Any], image: Mapping[str, Any]) -> dict[str, Any]:
@@ -278,7 +321,10 @@ def validate_runtime_inspect(container: Mapping[str, Any], image: Mapping[str, A
     host_config = container.get("HostConfig")
     if not isinstance(config, Mapping) or not isinstance(host_config, Mapping):
         raise AttestationError("container runtime config is incomplete")
-    if config.get("Image") != IMAGE_DIGEST_REF or config.get("Entrypoint") != ["/usr/local/bin/vllm", "serve"]:
+    entrypoint = config.get("Entrypoint")
+    if entrypoint not in (["vllm", "serve"], [PINNED_EXECUTABLE, "serve"]):
+        raise AttestationError("container image/entrypoint mismatch")
+    if config.get("Image") != IMAGE_DIGEST_REF:
         raise AttestationError("container image/entrypoint mismatch")
     args = config.get("Cmd")
     resolved_args = container.get("Args")
@@ -287,8 +333,8 @@ def validate_runtime_inspect(container: Mapping[str, Any], image: Mapping[str, A
             raise AttestationError("model must use the direct snapshot path, not a repository name")
         raise AttestationError("actual vLLM command mismatch")
     path = container.get("Path")
-    if path != "/usr/local/bin/vllm":
-        raise AttestationError("actual vLLM command path mismatch")
+    if path not in ("vllm", PINNED_EXECUTABLE) or path != entrypoint[0]:
+        raise AttestationError("actual vLLM executable path mismatch")
     env = config.get("Env")
     if not isinstance(env, list):
         raise AttestationError("offline environment is unavailable")
@@ -300,12 +346,21 @@ def validate_runtime_inspect(container: Mapping[str, Any], image: Mapping[str, A
         env_map[key] = value
     if any(env_map.get(key) != "1" for key in _OFFLINE_KEYS):
         raise AttestationError("offline/no-Hub-fallback settings are not enabled")
-    snapshot_mount, blob_mount = _mounts(container)
+    resolved_executable = PINNED_EXECUTABLE
+    if path == "vllm":
+        path_value = env_map.get("PATH")
+        if not isinstance(path_value, str) or "/usr/local/bin" not in path_value.split(":"):
+            raise AttestationError("bare vLLM path has no pinned executable resolution")
+    for key in ("ResolvedExecutable", "resolved_executable", "executable_resolution"):
+        if key in container and container[key] != PINNED_EXECUTABLE:
+            raise AttestationError("persisted vLLM executable resolution mismatch")
+    snapshot_mount, blob_mount = _mounts(container, host_config)
     expected_binds = [
         f"{SNAPSHOT_HOST_PATH}:{SNAPSHOT_CONTAINER_PATH}:ro",
         f"{BLOB_HOST_PATH}:{BLOB_CONTAINER_PATH}:ro",
     ]
-    if host_config.get("Binds") != expected_binds:
+    binds = host_config.get("Binds")
+    if binds is not None and binds != expected_binds:
         raise AttestationError("Docker read-only bind identity mismatch")
     if host_config.get("IpcMode") != "host" or host_config.get("PortBindings") != {
         "8000/tcp": [{"HostIp": "127.0.0.1", "HostPort": "8000"}]
@@ -318,6 +373,7 @@ def validate_runtime_inspect(container: Mapping[str, Any], image: Mapping[str, A
         "image_tag": IMAGE_TAG,
         "image_digest": IMAGE_DIGEST_REF,
         "actual_command": [path, *resolved_args],
+        "resolved_executable": resolved_executable,
         "configured_model_args": list(args),
         "model_mount": {
             "host_source": SNAPSHOT_HOST_PATH,
@@ -351,7 +407,8 @@ def validate_http_bodies(version_raw: str, models_raw: str) -> dict[str, Any]:
     if not isinstance(cards, list) or len(cards) != 1 or not isinstance(cards[0], dict):
         raise AttestationError("/v1/models must return exactly one card")
     card = cards[0]
-    if card.get("id") != SERVED_MODEL_ALIAS or card.get("root") != MODEL_REPOSITORY:
+    served_model_root = card.get("root")
+    if card.get("id") != SERVED_MODEL_ALIAS or served_model_root not in (MODEL_REPOSITORY, MODEL_CONTAINER_PATH):
         raise AttestationError("served model alias/repository mismatch")
     revision_keys = [key for key in ("revision", "model_revision") if key in card]
     if not revision_keys:
@@ -375,6 +432,7 @@ def validate_http_bodies(version_raw: str, models_raw: str) -> dict[str, Any]:
         "models_sha256": _sha256_bytes(models_raw.encode("utf-8")),
         "served_model_alias": SERVED_MODEL_ALIAS,
         "model_repository": MODEL_REPOSITORY,
+        "served_model_root": served_model_root,
         "revision_state": revision_state,
         "reported_revision": reported_revision,
     }
@@ -388,6 +446,7 @@ def build_runtime_attestation(
     version_raw: str,
     models_raw: str,
     attestation_code_sha256: str,
+    model_realpath_raw: str | None = None,
 ) -> dict[str, Any]:
     try:
         container = json.loads(container_inspect_raw)
@@ -395,6 +454,12 @@ def build_runtime_attestation(
     except (TypeError, json.JSONDecodeError) as exc:
         raise AttestationError("raw Docker inspect body is invalid JSON") from exc
     runtime = validate_runtime_inspect(container, image)
+    if model_realpath_raw is not None:
+        model_realpath = model_realpath_raw.strip()
+        if model_realpath != MODEL_CONTAINER_PATH:
+            raise AttestationError("container model path realpath proof mismatch")
+        runtime["model_mount"]["container_realpath_proof"] = model_realpath
+        runtime["model_mount"]["model_resolves_inside_mount"] = True
     http = validate_http_bodies(version_raw, models_raw)
     if not isinstance(snapshot_manifest, Mapping):
         raise AttestationError("snapshot manifest is missing")
@@ -461,7 +526,7 @@ def validate_attestation_payload(payload: Mapping[str, Any]) -> dict[str, Any]:
     if runtime["model_mount"].get("model_resolves_inside_mount") is False:
         raise AttestationError("runtime model path resolution proof failed")
     expected_http = validate_http_bodies(http["version_raw"], http["models_raw"])
-    for key in ("version_sha256", "models_sha256", "revision_state", "reported_revision"):
+    for key in ("version_sha256", "models_sha256", "revision_state", "reported_revision", "served_model_root"):
         if http.get(key) != expected_http[key]:
             raise AttestationError(f"runtime HTTP attestation mismatch: {key}")
     manifest_body = dict(manifest)
@@ -469,6 +534,11 @@ def validate_attestation_payload(payload: Mapping[str, Any]) -> dict[str, Any]:
     if manifest_hash != payload.get("snapshot_manifest_sha256") or _sha256_bytes(canonical_json_bytes(manifest_body)) != manifest_hash:
         raise AttestationError("runtime snapshot manifest attestation mismatch")
     _require_sha(payload.get("attestation_code_sha256"), "attestation_code_sha256")
+    proof = runtime["model_mount"].get("container_realpath_proof")
+    if proof is not None and proof != MODEL_CONTAINER_PATH:
+        raise AttestationError("runtime model path realpath proof mismatch")
+    if runtime["model_mount"].get("model_resolves_inside_mount") is False:
+        raise AttestationError("runtime model path resolution proof failed")
     return dict(payload)
 
 

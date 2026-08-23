@@ -91,3 +91,50 @@ the default is the private `run_case.sh` above. All controller artifact paths
 are relative, free of anchors, drive/UNC prefixes, parent traversal, hidden
 components, tests, and credentials, and must remain under their destination
 or declared evidence allowlist.
+
+## Task 2 full-pilot offline gate
+
+The fresh full-pilot family is qwen38-full30-standard-dsh-v1. Its immutable plan
+is 30 direct structured Qwen specifications, two standard full-source DSH
+alternates for each of the 18 frozen callable rows (36), and four standard
+full-source DSH semantic sessions for each of the 30 capsules (120), for 186
+logical outcomes. Every identity has one destination, one terminal-row path,
+raw-session/evidence paths, and an authoritative-diff path. The policy is jobs
+4, one attempt, and zero retries.
+
+Before any operator action, replay the preserved runtime evidence without
+contacting SSH, Lambda, Docker, vLLM, DSH, or a model:
+
+    python -m miner.qwen_full_pilot attest-replay
+
+The replay accepts the preserved bare vllm serve representation only when it
+resolves exactly to /usr/local/bin/vllm, checks the exact digest, configured and
+resolved arguments, read-only HostConfig.Mounts/runtime mounts, offline
+environment, direct snapshot, model revision, all referenced shards, vLLM
+version, and served alias/root. A changed digest, argument, executable
+resolution, mount source/target/permission, snapshot manifest, or shard is a
+fail-closed attestation error.
+
+The pure plan command is the required no-side-effect gate:
+
+    python -m miner.qwen_full_pilot plan --dry-run
+
+It prints the exact capsule order, tripwire identities, logical keys, counts,
+recipe/prompt/schema identities, DSH profile/plugin/image identities, treatment
+hashes, and per-key evidence destinations. It must not create an output root or
+call a provider, store, subprocess, SSH client, Docker client, endpoint, or
+model.
+
+After the plan and runtime gate are separately accepted, prepare may create a
+new local preparation root exactly once:
+
+    python -m miner.qwen_full_pilot prepare --destination <new-preparation-root> --repo <pydantic-checkout>
+
+prepare refuses any existing destination before reading Git trees. It writes
+source-only alternate workspaces from the buggy parent, gold-applied source-only
+semantic workspaces, prompts rendered by miner.dsh_pipeline, allowlists,
+canonical reference patches, immutable manifests, the plan, and the three
+capsule tripwire declaration. It does not launch the standard DSH batch launcher
+or provide a live execution path. Later operator execution must persist exactly
+one terminal row per logical key and stop only on mechanical apparatus failure;
+quality failures never gate continuation.
