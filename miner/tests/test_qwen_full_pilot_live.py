@@ -134,3 +134,20 @@ def test_stale_active_manifest_is_moved_into_the_scoped_attempt_root(monkeypatch
     assert "mv" in calls[0]
     assert "/opt/benchme/runs/qwen38-full30-standard-dsh-v1-r3" in calls[0]
     assert " rm " not in calls[0]
+
+
+def test_qwen_health_wait_retries_transport_until_ready(monkeypatch):
+    calls = []
+    responses = [subprocess.CompletedProcess([], 7, "", "not ready"), subprocess.CompletedProcess([], 0, "ok\n", "")]
+
+    def fake_ssh(key, host, command, **kwargs):
+        calls.append(command)
+        return responses.pop(0)
+
+    monkeypatch.setattr(live, "_run_ssh", fake_ssh)
+    monkeypatch.setattr(live.time, "sleep", lambda seconds: None)
+
+    live._wait_for_qwen_health("key", "ubuntu@host", timeout_seconds=10, poll_seconds=1)
+
+    assert len(calls) == 2
+    assert all("127.0.0.1:8000/health" in command for command in calls)

@@ -272,6 +272,29 @@ def _preserve_stale_active_manifest(key: str, host: str, remote_root: str | Pure
     _require_remote_ok(result, "stale active snapshot manifest preservation")
 
 
+def _wait_for_qwen_health(
+    key: str,
+    host: str,
+    *,
+    timeout_seconds: int = 900,
+    poll_seconds: int = 5,
+) -> None:
+    deadline = time.monotonic() + timeout_seconds
+    while True:
+        result = _run_ssh(
+            key,
+            host,
+            "curl --fail --silent --show-error --max-time 30 http://127.0.0.1:8000/health",
+            timeout=45,
+        )
+        if result.returncode == 0:
+            return
+        if time.monotonic() >= deadline:
+            detail = " ".join((result.stderr or result.stdout or "").split())[:300]
+            raise RuntimeError(f"Qwen health did not become ready: {detail}")
+        time.sleep(min(poll_seconds, max(0, int(deadline - time.monotonic()))))
+
+
 def _remote_root_choice(key: str, host: str) -> PurePosixPath:
     exact = str(REMOTE_LIVE_ROOT)
     candidates = " ".join(str(index) for index in range(2, 100))
@@ -564,6 +587,8 @@ def run_live(
         preserved = qwen_full_pilot.replay_preserved_attestation()
         _write_json_exclusive(local_root / "preserved-attestation-replay.json", preserved)
         network_created = _remote_network_and_qwen(ssh_key, lambda_host, operations, remote_root=remote_root)
+        _wait_for_qwen_health(ssh_key, lambda_host)
+        operations.append({"action": "qwen_health", "returncode": 0})
         remote_attestation = qwen_runtime_attestation.run_remote_attestation(ssh_key=ssh_key, host=_ssh_target(lambda_host))
         _write_json_exclusive(local_root / "remote-runtime-attestation.json", remote_attestation)
         tunnel = _start_tunnel(ssh_key, lambda_host)
