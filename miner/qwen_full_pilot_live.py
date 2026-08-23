@@ -340,6 +340,16 @@ def _collect_remote_runtime_evidence(key: str, host: str, remote_root: str | Pur
     return destination
 
 
+def _remove_nonrunning_qwen_container(key: str, host: str) -> bool:
+    inspect = _run_ssh(key, host, f"sudo -n docker inspect --format '{{{{.State.Status}}}}' {shlex.quote(DSH_CONTAINER)}", timeout=30)
+    if inspect.returncode != 0 or inspect.stdout.strip() in {"running", "restarting", "paused"}:
+        return False
+    _run_ssh(key, host, f"sudo -n docker stop --time 30 {shlex.quote(DSH_CONTAINER)}", timeout=60)
+    remove = _run_ssh(key, host, f"sudo -n docker rm {shlex.quote(DSH_CONTAINER)}", timeout=60)
+    _require_remote_ok(remove, "non-running Qwen container removal")
+    return True
+
+
 def _remote_root_choice(key: str, host: str) -> PurePosixPath:
     exact = str(REMOTE_LIVE_ROOT)
     base = PurePosixPath(exact)
@@ -376,6 +386,7 @@ def _remote_network_and_qwen(
             raise RuntimeError("existing DSH network is not internal")
         operations.append({"action": "network_reused", "returncode": result.returncode})
 
+    _remove_nonrunning_qwen_container(key, host)
     inspect = _run_ssh(key, host, f"sudo -n docker inspect --format '{{{{.State.Status}}}}' {shlex.quote(DSH_CONTAINER)}")
     qwen_running = inspect.returncode == 0 and inspect.stdout.strip() in {"running", "restarting", "paused"}
     if qwen_running:

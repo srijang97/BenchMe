@@ -168,3 +168,19 @@ def test_local_attestation_builder_accepts_preserved_exact_runtime_evidence():
     assert payload["schema_version"] == "qwen-runtime-attestation-v1"
     assert payload["runtime"]["resolved_executable"] == "/usr/local/bin/vllm"
     assert payload["runtime"]["model_mount"]["rw"] is False
+
+
+def test_nonrunning_named_qwen_container_is_rechecked_and_removed_before_start(monkeypatch):
+    calls = []
+
+    def fake_ssh(key, host, command, **kwargs):
+        calls.append(command)
+        if "docker inspect --format" in command:
+            return subprocess.CompletedProcess([], 0, "exited\n", "")
+        return subprocess.CompletedProcess([], 0, "removed\n", "")
+
+    monkeypatch.setattr(live, "_run_ssh", fake_ssh)
+    live._remove_nonrunning_qwen_container("key", "ubuntu@host")
+
+    assert any("docker stop" in command for command in calls)
+    assert any("docker rm" in command for command in calls)
