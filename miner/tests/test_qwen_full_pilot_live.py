@@ -97,7 +97,7 @@ def test_remote_root_selector_uses_a_non_arithmetic_scoped_probe(monkeypatch):
     monkeypatch.setattr(live, "_run_ssh", fake_ssh)
     assert str(live._remote_root_choice("key", "ubuntu@host")) == "/opt/benchme/runs/qwen38-full30-standard-dsh-v1-2"
     assert calls and "$( (" not in calls[0] and "$((" not in calls[0]
-    assert "find " in calls[0]
+    assert "ls -1d" in calls[0]
 
 
 def test_qwen_membership_probe_uses_json_and_does_not_reconnect_attached_container(monkeypatch):

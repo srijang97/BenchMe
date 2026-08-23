@@ -353,10 +353,10 @@ def _remove_nonrunning_qwen_container(key: str, host: str) -> bool:
 def _remote_root_choice(key: str, host: str) -> PurePosixPath:
     exact = str(REMOTE_LIVE_ROOT)
     base = PurePosixPath(exact)
-    script = f"find {shlex.quote(str(base.parent))} -maxdepth 1 -mindepth 1 -name {shlex.quote(base.name + '*')} -printf '%f\\n'"
+    script = f"ls -1d {base.parent}/{base.name}* 2>/dev/null || true"
     result = _run_ssh(key, host, script, timeout=30)
     _require_remote_ok(result, "remote root absence/version check")
-    existing = {line.strip() for line in result.stdout.splitlines() if line.strip()}
+    existing = {PurePosixPath(line.strip()).name for line in result.stdout.splitlines() if line.strip()}
     if base.name not in existing:
         return base
     for index in range(2, 100):
