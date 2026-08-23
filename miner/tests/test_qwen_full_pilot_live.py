@@ -97,3 +97,23 @@ def test_remote_root_selector_uses_a_non_arithmetic_scoped_probe(monkeypatch):
     monkeypatch.setattr(live, "_run_ssh", fake_ssh)
     assert str(live._remote_root_choice("key", "ubuntu@host")) == "/opt/benchme/runs/qwen38-full30-standard-dsh-v1"
     assert calls and "$( (" not in calls[0] and "$((" not in calls[0]
+
+
+def test_qwen_membership_probe_uses_json_and_does_not_reconnect_attached_container(monkeypatch):
+    calls = []
+
+    def fake_ssh(key, host, command, **kwargs):
+        calls.append(command)
+        if "NetworkSettings.Networks" in command:
+            return subprocess.CompletedProcess([], 0, '{"benchme-qwen-private":{}}\n', "")
+        if "network inspect" in command and "--format" in command:
+            return subprocess.CompletedProcess([], 0, "true\n", "")
+        if "docker inspect --format" in command:
+            return subprocess.CompletedProcess([], 0, "running\n", "")
+        raise AssertionError(command)
+
+    monkeypatch.setattr(live, "_run_ssh", fake_ssh)
+    operations = []
+    assert live._remote_network_and_qwen("key", "ubuntu@host", operations) is False
+    assert not any("network connect" in command for command in calls)
+    assert any("{{json .NetworkSettings.Networks}}" in command for command in calls)

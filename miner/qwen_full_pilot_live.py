@@ -279,6 +279,7 @@ def _remote_root_choice(key: str, host: str) -> PurePosixPath:
 def _remote_network_and_qwen(key: str, host: str, operations: list[dict[str, Any]]) -> bool:
     result = _run_ssh(key, host, f"sudo -n docker network inspect {shlex.quote(DSH_NETWORK)} --format '{{{{.Internal}}}}'")
     created = False
+    network_preexisting = result.returncode == 0
     if result.returncode != 0:
         create = _run_ssh(key, host, f"sudo -n docker network create --internal {shlex.quote(DSH_NETWORK)}")
         _require_remote_ok(create, "private DSH network creation")
@@ -290,7 +291,8 @@ def _remote_network_and_qwen(key: str, host: str, operations: list[dict[str, Any
         operations.append({"action": "network_reused", "returncode": result.returncode})
 
     inspect = _run_ssh(key, host, f"sudo -n docker inspect --format '{{{{.State.Status}}}}' {shlex.quote(DSH_CONTAINER)}")
-    if inspect.returncode == 0 and inspect.stdout.strip() in {"running", "restarting", "paused"}:
+    qwen_running = inspect.returncode == 0 and inspect.stdout.strip() in {"running", "restarting", "paused"}
+    if qwen_running:
         operations.append({"action": "qwen_reused_running", "returncode": 0})
     else:
         if inspect.returncode == 0:
@@ -298,6 +300,20 @@ def _remote_network_and_qwen(key: str, host: str, operations: list[dict[str, Any
             remove = _run_ssh(key, host, f"sudo -n docker rm {shlex.quote(DSH_CONTAINER)}")
             _require_remote_ok(stop, "stale Qwen container stop")
             _require_remote_ok(remove, "stale Qwen container removal")
+        if network_preexisting:
+            containers = _run_ssh(key, host, f"sudo -n docker network inspect {shlex.quote(DSH_NETWORK)} --format '{{{{json .Containers}}}}'")
+            if containers.returncode == 0:
+                try:
+                    attached = json.loads(containers.stdout.strip() or "{}")
+                except json.JSONDecodeError as exc:
+                    raise RuntimeError("private DSH network container inventory is not JSON") from exc
+                if not attached:
+                    remove_network = _run_ssh(key, host, f"sudo -n docker network rm {shlex.quote(DSH_NETWORK)}")
+                    _require_remote_ok(remove_network, "stale private DSH network removal")
+                    create_network = _run_ssh(key, host, f"sudo -n docker network create --internal {shlex.quote(DSH_NETWORK)}")
+                    _require_remote_ok(create_network, "private DSH network recreation")
+                    created = True
+                    operations.append({"action": "network_recreate", "returncode": 0})
         preflight = _run_ssh(key, host, "sudo -n bash /opt/benchme/ops/qwen/preflight_vllm_gh200.sh", timeout=1800)
         _require_remote_ok(preflight, "pinned Qwen preflight")
         operations.append({"action": "qwen_preflight", "returncode": preflight.returncode})
@@ -305,9 +321,13 @@ def _remote_network_and_qwen(key: str, host: str, operations: list[dict[str, Any
         _require_remote_ok(start, "pinned Qwen start")
         operations.append({"action": "qwen_start", "returncode": start.returncode})
 
-    membership = _run_ssh(key, host, f"sudo -n docker inspect --format '{{{{range $name, $_ := .NetworkSettings.Networks}}{{$name}}{{\"\\n\"}}{{end}}}}' {shlex.quote(DSH_CONTAINER)}")
+    membership = _run_ssh(key, host, f"sudo -n docker inspect --format '{{{{json .NetworkSettings.Networks}}}}' {shlex.quote(DSH_CONTAINER)}")
     _require_remote_ok(membership, "Qwen network membership inspection")
-    if DSH_NETWORK not in membership.stdout.splitlines():
+    try:
+        memberships = json.loads(membership.stdout.strip() or "{}")
+    except json.JSONDecodeError as exc:
+        raise RuntimeError("Qwen network membership is not JSON") from exc
+    if not isinstance(memberships, Mapping) or DSH_NETWORK not in memberships:
         connect = _run_ssh(key, host, f"sudo -n docker network connect {shlex.quote(DSH_NETWORK)} {shlex.quote(DSH_CONTAINER)}")
         _require_remote_ok(connect, "Qwen private network attachment")
         operations.append({"action": "qwen_network_connect", "returncode": 0})
