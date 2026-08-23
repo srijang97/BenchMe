@@ -210,6 +210,73 @@ def test_gold_identity_probe_returns_apparatus_on_status_change():
     )
 
 
+def test_run_candidates_blocks_candidate_after_unstable_two_gold_observations(
+        tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    root = _task7_repo(tmp_path, monkeypatch)
+    manifest, candidate, capsule, _patch_text = _task7_fixture(root)
+    results = root / "miner" / "out" / "unstable-patchruns.jsonl"
+    monkeypatch.setattr(patchrun.record, "REPO", root / "source-repo")
+    monkeypatch.setattr(
+        patchrun.quarters,
+        "build_quarter_image",
+        lambda *args: SimpleNamespace(tag="image", reason=None),
+    )
+    monkeypatch.setattr(patchrun.quarters, "start_container", lambda *args: "container")
+    monkeypatch.setattr(patchrun.quarters, "install_reporter", lambda *args: None)
+    monkeypatch.setattr(patchrun.quarters, "stop_container", lambda *args: None)
+    monkeypatch.setattr(
+        patchrun.validate, "split_paths", lambda files: ([files[-1]], [files[0]])
+    )
+    monkeypatch.setattr(patchrun.validate, "make_patch", lambda *args: "gold")
+
+    calls = []
+    gold_records = [
+        [
+            {"nodeid": "raw-gold-a", "stable_id": "stable::a", "status": "passed"},
+        ],
+        [
+            {"nodeid": "raw-gold-b", "stable_id": "stable::b", "status": "passed"},
+        ],
+    ]
+
+    def fake_run_one(container, cap, provenance, patch_text, logs,
+                     gold_baseline, patch_path=None):
+        calls.append(provenance)
+        if provenance != patchrun.CONTROL_GOLD:
+            raise AssertionError("candidate execution occurred after unstable GOLD")
+        raw_records = gold_records[len(calls) - 1]
+        return {
+            "sha": cap["sha"],
+            "quarter": cap["quarter"],
+            "provenance": provenance,
+            "oracle_ids": list(cap["f2p"]),
+            "verdict": "survived",
+            "reason": None,
+            "phase_reached": "phase2",
+            "phase2_after_map": {cap["f2p"][0]: outcomes.PASSED},
+            "phase2_stable_records": raw_records,
+            "total_ms": 0,
+        }
+
+    monkeypatch.setattr(patchrun, "run_one", fake_run_one)
+    patchrun.run_candidates(
+        [capsule], patchrun.load_manifest_candidates(manifest),
+        patchruns_path=results,
+    )
+
+    rows = [json.loads(line) for line in results.read_text(encoding="utf-8").splitlines()]
+    candidate_rows = [row for row in rows if row.get("patch_path") == candidate["patch_path"]]
+    gold_rows = [row for row in rows if row.get("provenance") == patchrun.CONTROL_GOLD]
+    assert calls == [patchrun.CONTROL_GOLD, patchrun.CONTROL_GOLD]
+    assert len(gold_rows) == 2
+    assert [row["phase2_stable_records"] for row in gold_rows] == gold_records
+    assert len(candidate_rows) == 1
+    assert candidate_rows[0]["verdict"] == "apparatus"
+    assert candidate_rows[0]["reason"] == "apparatus:unstable_test_identity"
+
+
 # --------------------------------------------------------------------------
 # Ordering tests -- the pairs that can invert, encoding real risks
 # --------------------------------------------------------------------------
@@ -1051,6 +1118,11 @@ def test_candidate_roundtrip_copies_manifest_provenance_without_renaming(
             "phase_reached": "phase2", "phase2_after_map": {
                 cap["f2p"][0]: outcomes.PASSED,
             }, "total_ms": 0,
+            "phase2_stable_records": [{
+                "nodeid": cap["f2p"][0],
+                "stable_id": "stable::oracle",
+                "status": outcomes.PASSED,
+            }],
         }
 
     monkeypatch.setattr(patchrun, "run_one", fake_run_one)
@@ -1122,8 +1194,12 @@ def test_explicit_results_are_independent_resume_domains(tmp_path, monkeypatch):
                    "verdict": "survived", "reason": None,
                    "phase_reached": "phase2", "phase2_after_map": {
                        cap["f2p"][0]: outcomes.PASSED,
-                   }, "total_ms": 0,
-               })
+                   }, "phase2_stable_records": [{
+                       "nodeid": cap["f2p"][0],
+                       "stable_id": "stable::oracle",
+                       "status": outcomes.PASSED,
+                   }], "total_ms": 0,
+                })
     candidates = patchrun.load_manifest_candidates(manifest)
     results_a = root / "miner" / "out" / "inference" / "qwen-arm-a" / "patchruns.jsonl"
     results_b = root / "miner" / "out" / "inference" / "qwen-arm-b" / "patchruns.jsonl"

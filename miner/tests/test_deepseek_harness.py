@@ -10,6 +10,7 @@ import pytest
 from miner.deepseek_harness import (
     DshTelemetry,
     PANEL,
+    WorkspaceSnapshot,
     audit_workspace_diff,
     build_run_plan,
     load_dsh_panel,
@@ -194,7 +195,10 @@ def test_workspace_audit_accepts_only_target_source_edit(tmp_path):
     target = workspace / "pydantic" / "fields.py"
     target.parent.mkdir(parents=True)
     target.write_text("value = 1\n")
-    before = {"pydantic/fields.py": hashlib.sha256(b"value = 1\n").hexdigest()}
+    before = WorkspaceSnapshot(
+        manifest={"pydantic/fields.py": hashlib.sha256(b"value = 1\n").hexdigest()},
+        file_bytes={"pydantic/fields.py": b"value = 1\n"},
+    )
     target.write_text("value = 2\n")
     audit = audit_workspace_diff(before, workspace, ("pydantic/fields.py",))
     assert audit.changed_paths == ("pydantic/fields.py",)
@@ -209,7 +213,10 @@ def test_workspace_audit_rejects_test_and_symlink_changes(tmp_path):
     (workspace / "tests").mkdir()
     (workspace / "pydantic" / "fields.py").write_text("value = 1\n")
     (workspace / "tests" / "test_x.py").write_text("assert True\n")
-    before = {"pydantic/fields.py": hashlib.sha256(b"value = 1\n").hexdigest()}
+    before = WorkspaceSnapshot(
+        manifest={"pydantic/fields.py": hashlib.sha256(b"value = 1\n").hexdigest()},
+        file_bytes={"pydantic/fields.py": b"value = 1\n"},
+    )
     (workspace / "tests" / "test_x.py").write_text("assert False\n")
     try:
         (workspace / "pydantic" / "link.py").symlink_to("fields.py")
@@ -327,6 +334,34 @@ def test_workspace_audit_rejects_forbidden_edit_alongside_allowlisted_edit(tmp_p
     audit = audit_workspace_diff(before, workspace, ("allowed.py",))
 
     assert audit.forbidden_changed_paths == ("tests/test_x.py",)
+
+
+def test_workspace_audit_rejects_hash_only_preimage_before_building_diff(tmp_path):
+    workspace = tmp_path / "workspace"
+    target = workspace / "pydantic" / "fields.py"
+    target.parent.mkdir(parents=True)
+    target.write_bytes(b"value = 2\n")
+
+    with pytest.raises(TypeError, match="WorkspaceSnapshot"):
+        audit_workspace_diff(
+            {"pydantic/fields.py": hashlib.sha256(b"value = 1\n").hexdigest()},
+            workspace,
+            ("pydantic/fields.py",),
+        )
+
+
+def test_workspace_audit_rejects_non_utf8_allowlisted_changed_file(tmp_path):
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    target = workspace / "payload.bin"
+    target.write_bytes(b"\xff\xfe\x00\x01")
+    before = WorkspaceSnapshot(
+        manifest={"payload.bin": hashlib.sha256(b"text\n").hexdigest()},
+        file_bytes={"payload.bin": b"text\n"},
+    )
+
+    with pytest.raises(ValueError, match="UTF-8"):
+        audit_workspace_diff(before, workspace, ("payload.bin",))
 
 
 def test_parse_dsh_session_requires_terminal_and_reports_null_metrics():

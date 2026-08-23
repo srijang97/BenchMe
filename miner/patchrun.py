@@ -239,6 +239,8 @@ def compare_gold_stability(first, second):
     determine whether the two GOLD observations are comparable.
     """
     try:
+        if not first or not second:
+            return "apparatus:unstable_test_identity"
         first_map = (first if isinstance(first, StableStatusMap)
                      else stable_status_map(first))
         second_map = (second if isinstance(second, StableStatusMap)
@@ -253,8 +255,38 @@ def compare_gold_stability(first, second):
             raise UnstableTestIdentity(
                 "stable identity multiplicity changed between GOLD runs")
         return first_map
-    except UnstableTestIdentity:
+    except (UnstableTestIdentity, TypeError, ValueError):
         return "apparatus:unstable_test_identity"
+
+
+def _stable_report_records(container, workdir, phase, status_map):
+    """Preserve reporter evidence and attach stable IDs to collapsed statuses."""
+    report_path = "/tmp/benchme-{}-{}.jsonl".format(
+        phase, workdir.rsplit("/", 1)[-1])
+    raw_result = quarters.exec_in(container, ["cat", report_path])
+    if raw_result.returncode != 0:
+        return [], []
+    raw_records = []
+    try:
+        for line in raw_result.stdout.splitlines():
+            if line.strip():
+                value = json.loads(line)
+                if not isinstance(value, dict):
+                    return [], []
+                raw_records.append(value)
+    except (json.JSONDecodeError, TypeError):
+        return [], []
+    stable_by_nodeid = {
+        row.get("nodeid"): row.get("stable_id")
+        for row in raw_records
+        if row.get("kind") == "test" and isinstance(row.get("nodeid"), str)
+    }
+    stable_records = [
+        {"nodeid": nodeid, "stable_id": stable_by_nodeid.get(nodeid),
+         "status": status}
+        for nodeid, status in status_map.items()
+    ]
+    return stable_records, raw_records
 
 
 def record_append(path, rec):
@@ -624,6 +656,10 @@ def run_one(container, cap, provenance, patch_text, logs, gold_baseline,
                 container, workdir, _oracle_args(oracle_ids),
                 logs / (tag + '.phase1.log'), 'phase1')[0]
             m['phase1_oracle'] = {n: status1.get(n) for n in oracle_ids}
+            stable1, raw1 = _stable_report_records(
+                container, workdir, 'phase1', m['phase1_oracle'])
+            out['phase1_stable_records'] = stable1
+            out['phase1_raw_report_records'] = raw1
             out['phase1_ms'] = int((time.monotonic() - t1) * 1000)
 
             if all(m['phase1_oracle'].get(n) == outcomes.PASSED
@@ -634,8 +670,12 @@ def run_one(container, cap, provenance, patch_text, logs, gold_baseline,
                     logs / (tag + '.phase2.log'), 'phase2', timeout=900)[0]
                 m['phase2_oracle'] = {n: status2.get(n) for n in oracle_ids}
                 m['phase2_after'] = status2
+                stable2, raw2 = _stable_report_records(
+                    container, workdir, 'phase2', status2)
                 out['phase2_ms'] = int((time.monotonic() - t2) * 1000)
                 out['phase2_after_map'] = status2
+                out['phase2_stable_records'] = stable2
+                out['phase2_raw_report_records'] = raw2
 
         verdict = decide(PatchMeasurements(**m))
         out.update(verdict=verdict.verdict, reason=verdict.reason)
@@ -791,6 +831,8 @@ def run_candidates(capsules, candidate_records, dry_run=False, limit=None,
     done_candidate_paths = set(r['patch_path'] for r in existing_records if r.get('patch_path'))
     gold_baselines = {}
     gold_reached = {}
+    gold_stable_records = {}
+    gold_unstable = {}
     for r in existing_records:
         if r.get('provenance') == CONTROL_GOLD:
             sha = r['sha']
@@ -798,6 +840,10 @@ def run_candidates(capsules, candidate_records, dry_run=False, limit=None,
             gold_reached[sha] = phase2
             if phase2 and r.get('phase2_after_map'):
                 gold_baselines[sha] = r['phase2_after_map']
+            if phase2 and r.get('phase2_stable_records'):
+                gold_stable_records[sha] = r['phase2_stable_records']
+            if r.get('gold_stability') == 'apparatus:unstable_test_identity':
+                gold_unstable[sha] = r['gold_stability']
 
     written = 0
     written_lock = threading.Lock()
@@ -859,32 +905,59 @@ def run_candidates(capsules, candidate_records, dry_run=False, limit=None,
 
                 # Ensure GOLD baseline is established
                 with gold_lock:
-                    has_gold = (sha in gold_baselines and sha in gold_reached)
+                    has_gold = (sha in gold_baselines and sha in gold_reached
+                                and sha in gold_stable_records)
                 if not has_gold:
                     _tests, code_paths = validate.split_paths(cap['files'])
                     gold_text = validate.make_patch(record.REPO, cap['parent'], cap['sha'], code_paths)
                     rec_gold = run_one(cid, cap, CONTROL_GOLD, gold_text,
                                        logs, gold_baseline={})
+                    rec_gold['gold_observation'] = 1
                     rec_gold['required_verdict'] = 'survived'
                     rec_gold['deviation'] = (rec_gold.get('verdict') != 'survived')
                     phase2 = (rec_gold.get('phase_reached') == 'phase2')
-                    with gold_lock:
-                        gold_reached[sha] = phase2
-                        if phase2:
-                            gold_baselines[sha] = rec_gold.get('phase2_after_map') or {}
-
+                    record_append(patchruns, rec_gold)
                     with record_lock:
-                        needs_append = ((sha, CONTROL_GOLD) not in done_controls)
-                    if needs_append:
-                        record_append(patchruns, rec_gold)
-                        with record_lock:
-                            done_controls.add((sha, CONTROL_GOLD))
-                        with written_lock:
-                            written += 1
-                        flag = '  <-- DEVIATION' if rec_gold['deviation'] else ''
-                        print('    [%s] %s %-14s %-18s %sms%s' % (
-                            q, sha[:12], CONTROL_GOLD, rec_gold.get('verdict'),
-                            rec_gold.get('total_ms'), flag), flush=True)
+                        done_controls.add((sha, CONTROL_GOLD))
+                    with written_lock:
+                        written += 1
+                    flag = '  <-- DEVIATION' if rec_gold['deviation'] else ''
+                    print('    [%s] %s %-14s %-18s %sms%s' % (
+                        q, sha[:12], CONTROL_GOLD, rec_gold.get('verdict'),
+                        rec_gold.get('total_ms'), flag), flush=True)
+
+                    rec_gold_probe = run_one(
+                        cid, cap, CONTROL_GOLD, gold_text, logs,
+                        gold_baseline={})
+                    rec_gold_probe['gold_observation'] = 2
+                    rec_gold_probe['required_verdict'] = 'survived'
+                    rec_gold_probe['deviation'] = (
+                        rec_gold_probe.get('verdict') != 'survived')
+
+                    stable_result = None
+                    if phase2 and rec_gold_probe.get('phase_reached') == 'phase2':
+                        stable_result = compare_gold_stability(
+                            rec_gold.get('phase2_stable_records'),
+                            rec_gold_probe.get('phase2_stable_records'))
+                    if not phase2 or rec_gold_probe.get('phase_reached') != 'phase2':
+                        stable_result = 'apparatus:unstable_test_identity'
+                    rec_gold_probe['gold_stability'] = (
+                        stable_result if isinstance(stable_result, str) else 'stable')
+                    record_append(patchruns, rec_gold_probe)
+                    with written_lock:
+                        written += 1
+                    with gold_lock:
+                        if isinstance(stable_result, str):
+                            gold_unstable[sha] = stable_result
+                            gold_reached[sha] = False
+                            gold_baselines.pop(sha, None)
+                            gold_stable_records.pop(sha, None)
+                        else:
+                            gold_unstable.pop(sha, None)
+                            gold_reached[sha] = True
+                            gold_baselines[sha] = rec_gold.get('phase2_after_map') or {}
+                            gold_stable_records[sha] = rec_gold.get(
+                                'phase2_stable_records')
 
                 for cand in cands_for_cap:
                     cand_prov = cand['provenance']
@@ -894,6 +967,39 @@ def run_candidates(capsules, candidate_records, dry_run=False, limit=None,
                         with record_lock:
                             if cand_patch_path in done_candidate_paths:
                                 continue
+
+                    with gold_lock:
+                        g_reached = gold_reached.get(sha, False)
+                        g_base = gold_baselines.get(sha, {})
+                        g_unstable = gold_unstable.get(sha)
+
+                    if g_unstable:
+                        rec = _copy_candidate_provenance({
+                            'sha': sha,
+                            'quarter': q,
+                            'family': cand['family'],
+                            'provenance': cand_prov,
+                            'angle': cand.get('angle'),
+                            'patch_sha256': cand['patch_sha256'],
+                            'patch_path': cand_patch_path,
+                            'oracle_ids': list(cap['f2p']),
+                            'timestamp': datetime.now(timezone.utc).isoformat(timespec='seconds'),
+                            'verdict': 'apparatus',
+                            'reason': g_unstable,
+                            'gold_stability': g_unstable,
+                            'regressions': [],
+                            'phase_reached': 'none',
+                            'total_ms': 0,
+                        }, cand)
+                        record_append(patchruns, rec)
+                        with record_lock:
+                            done_candidate_paths.add(cand_patch_path)
+                        with written_lock:
+                            written += 1
+                        print('    [%s] %s %-14s %-16s %-18s %sms' % (
+                            q, sha[:12], cand_prov[:14], patch_name,
+                            'apparatus', 0), flush=True)
+                        continue
 
                     ok, text_or_err = verify_patch_file(cand_patch_path, cand['patch_sha256'])
                     if not ok:
@@ -926,6 +1032,36 @@ def run_candidates(capsules, candidate_records, dry_run=False, limit=None,
                     with gold_lock:
                         g_reached = gold_reached.get(sha, False)
                         g_base = gold_baselines.get(sha, {})
+                        g_unstable = gold_unstable.get(sha)
+
+                    if g_unstable:
+                        rec = _copy_candidate_provenance({
+                            'sha': sha,
+                            'quarter': q,
+                            'family': cand['family'],
+                            'provenance': cand_prov,
+                            'angle': cand.get('angle'),
+                            'patch_sha256': cand['patch_sha256'],
+                            'patch_path': cand_patch_path,
+                            'oracle_ids': list(cap['f2p']),
+                            'timestamp': datetime.now(timezone.utc).isoformat(timespec='seconds'),
+                            'verdict': 'apparatus',
+                            'reason': g_unstable,
+                            'gold_stability': g_unstable,
+                            'regressions': [],
+                            'n_regressions': 0,
+                            'phase_reached': 'none',
+                            'total_ms': 0,
+                        }, cand)
+                        record_append(patchruns, rec)
+                        with record_lock:
+                            done_candidate_paths.add(cand_patch_path)
+                        with written_lock:
+                            written += 1
+                        print('    [%s] %s %-14s %-16s %-18s %sms' % (
+                            q, sha[:12], cand_prov[:14], patch_name,
+                            'apparatus', 0), flush=True)
+                        continue
 
                     if not g_reached:
                         rec = _copy_candidate_provenance({

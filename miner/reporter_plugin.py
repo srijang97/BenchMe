@@ -38,23 +38,56 @@ records AND the terminator. `runner._pytest` gates on the recorded status
 """
 import json
 import os
+from collections.abc import Mapping
 from pathlib import Path
+
+
+def _standalone_stable_test_identity(path, class_chain, function_name,
+                                     callspec_indices):
+    if not isinstance(path, str) or not path:
+        raise ValueError("test path must be a non-empty string")
+    normalized = path.replace("\\", "/")
+    if normalized.startswith("/") or any(
+            part == ".." for part in normalized.split("/")):
+        raise ValueError("test path must be repository-relative")
+    parts = [part for part in normalized.split("/")
+             if part not in ("", ".")]
+    if not parts:
+        raise ValueError("test path must be a non-empty relative path")
+    if not isinstance(function_name, str) or not function_name:
+        raise ValueError("test function name must be a non-empty string")
+    if not isinstance(class_chain, (tuple, list)):
+        raise ValueError("class chain must be a tuple or list")
+    classes = []
+    for name in class_chain:
+        if not isinstance(name, str) or not name:
+            raise ValueError("class names must be non-empty strings")
+        classes.append(name)
+    if callspec_indices is None:
+        callspec_indices = {}
+    if not isinstance(callspec_indices, Mapping):
+        raise ValueError("callspec indices must be a mapping")
+
+    identity = "::".join(["/".join(parts), *classes, function_name])
+    if callspec_indices:
+        rendered = []
+        for name, index in sorted(callspec_indices.items(),
+                                  key=lambda pair: str(pair[0])):
+            if not isinstance(name, str) or not name:
+                raise ValueError(
+                    "callspec parameter names must be non-empty strings")
+            if isinstance(index, bool) or not isinstance(index, int) or index < 0:
+                raise ValueError(
+                    "callspec indices must be non-negative integers")
+            rendered.append(f"{name}={index}")
+        identity += "[" + ",".join(rendered) + "]"
+    return identity
+
 
 try:
     from miner.pytest_identity import stable_test_identity
 except ImportError:  # pragma: no cover - the installed container plugin is standalone
-    def stable_test_identity(path, class_chain, function_name, callspec_indices):
-        normalized = str(path).replace("\\", "/")
-        normalized = "/".join(
-            part for part in normalized.split("/") if part not in ("", ".")
-        )
-        identity = "::".join([normalized, *class_chain, function_name])
-        if callspec_indices:
-            identity += "[" + ",".join(
-                f"{name}={index}"
-                for name, index in sorted(callspec_indices.items())
-            ) + "]"
-        return identity
+    stable_test_identity = _standalone_stable_test_identity
 
 _OUT = os.environ.get("BENCHME_REPORT", "/tmp/benchme-report.jsonl")
 _STABLE_BY_NODEID = {}

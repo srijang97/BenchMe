@@ -16,7 +16,6 @@ import stat
 import sys
 from types import MappingProxyType
 from typing import Any
-from collections.abc import Mapping
 
 from miner.experiment import validate_experiment_id
 from miner.inference import canonical_sha256
@@ -258,20 +257,18 @@ def stage_parent_workspace(
 
 
 def audit_workspace_diff(
-    before: WorkspaceSnapshot | Mapping[str, str],
+    before: WorkspaceSnapshot,
     workspace: Path | str,
     allowed_write_paths: tuple[str, ...],
 ) -> WorkspaceAudit:
+    if not isinstance(before, WorkspaceSnapshot):
+        raise TypeError(
+            "authoritative audit requires a WorkspaceSnapshot with pre-edit bytes"
+        )
     root = Path(workspace)
     after = _manifest(root)
-    if isinstance(before, WorkspaceSnapshot):
-        before_manifest = before.manifest
-        before_bytes = before.file_bytes
-    else:
-        # Keep old callers fail-closed while they migrate to the byte-preserving
-        # snapshot. Hash-only input cannot produce a truthful preimage diff.
-        before_manifest = before
-        before_bytes = {}
+    before_manifest = before.manifest
+    before_bytes = before.file_bytes
     changed = tuple(sorted(set(before_manifest) | set(after)))
     changed = tuple(path for path in changed if before_manifest.get(path) != after.get(path))
     allowed = set(allowed_write_paths)
@@ -297,19 +294,18 @@ def audit_workspace_diff(
 
         if path not in allowed or current.is_symlink() or before_manifest.get(path, "").startswith("symlink:"):
             continue
-        if path in before_bytes:
-            old = before_bytes[path]
-        elif path in before_manifest:
-            # Hash-only snapshots cannot reconstruct a preimage. This branch is
-            # retained only for backward-compatible callers and deliberately
-            # emits an addition rather than inventing source bytes.
-            old = b""
-        else:
-            old = b""
+        old = before_bytes.get(path, b"")
         new = current.read_bytes() if current.is_file() else b""
+        try:
+            old_text = old.decode("utf-8")
+            new_text = new.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise ValueError(
+                f"allowlisted changed file {path!r} is not valid UTF-8"
+            ) from exc
         diff_parts.append("".join(difflib.unified_diff(
-            old.decode("utf-8", errors="replace").splitlines(keepends=True),
-            new.decode("utf-8", errors="replace").splitlines(keepends=True),
+            old_text.splitlines(keepends=True),
+            new_text.splitlines(keepends=True),
             fromfile=path, tofile=path,
         )))
 
