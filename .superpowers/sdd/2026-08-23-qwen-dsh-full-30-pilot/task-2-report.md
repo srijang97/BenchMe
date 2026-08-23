@@ -10,7 +10,7 @@ launcher, full-suite, push, PR, or merge action was performed.
 
 - Approved Task1 base preserved: f651fdc (Fix canonical DSH evidence finalization).
 - Implementation: 390c73e (Implement Qwen full-pilot attestation driver).
-- Report commit: recorded in the following local report-only commit.
+- Report commit: 8edd409 (Record Task 2 full-pilot driver report).
 
 ## RED evidence
 
