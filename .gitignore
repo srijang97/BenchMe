@@ -13,6 +13,9 @@ env/
 .cache/
 .worktrees/
 
+# Local SDD reports and packages
+.superpowers/sdd/
+
 # OS
 .DS_Store
 Thumbs.db

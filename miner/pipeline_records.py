@@ -19,17 +19,78 @@ except ImportError:  # pragma: no cover
 
 _CAPSULE_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+_KEY_SEPARATOR_RE = re.compile(r"[^a-z0-9]+")
 _CREDENTIAL_URL_RE = re.compile(
-    r"(?i)^[a-z][a-z0-9+.-]*://[^/\s@]+@"
+    r"(?i)[a-z][a-z0-9+.-]*://[^/\s@]+@"
     r"|[?&](?:token|password|passwd|secret|api[_-]?key|access[_-]?key)=[^&\s]+"
 )
-_RAW_CONTENT_FIELDS = {
-    "raw_response",
-    "raw_response_text",
+_AUTHORIZATION_VALUE_RE = re.compile(r"(?i)\b(?:bearer|basic)\s+\S+")
+_PEM_PRIVATE_KEY_RE = re.compile(r"-----BEGIN [^-]*PRIVATE KEY-----")
+_RAW_CONTENT_KEYS = {
+    "rawrequest",
+    "rawrequestbody",
+    "rawrequestcontent",
+    "rawrequesttext",
+    "rawresponse",
+    "rawresponsebody",
+    "rawresponsecontent",
+    "rawresponsetext",
+    "requestbody",
+    "requestbodycontent",
+    "requestbodytext",
+    "responsebody",
+    "responsebodycontent",
+    "responsebodytext",
     "transcript",
-    "transcript_text",
+    "transcriptbody",
+    "transcriptcontent",
+    "transcripttext",
 }
-_HASH_REFERENCE_FIELDS = {"raw_response_sha256", "transcript_sha256"}
+_BODY_PARENT_KEYS = {"rawrequest", "rawresponse", "request", "response", "transcript"}
+_HASH_REFERENCE_KEYS = {"rawresponsesha256", "transcriptsha256"}
+_SECRET_KEY_EXACT = {
+    "accesskey",
+    "apikey",
+    "auth",
+    "authheader",
+    "authorization",
+    "basicauthorization",
+    "credential",
+    "credentials",
+    "password",
+    "passwd",
+    "privatekey",
+    "secret",
+    "sshkey",
+    "token",
+}
+_SECRET_KEY_PREFIXES = (
+    "accesskey",
+    "apikey",
+    "authheader",
+    "authorization",
+    "basicauthorization",
+    "credential",
+    "password",
+    "passwd",
+    "privatekey",
+    "secret",
+    "sshkey",
+    "accesstoken",
+    "apitoken",
+    "authtoken",
+    "bearertoken",
+    "clientsecret",
+    "refreshtoken",
+)
+_COMPOSITE_STATUS_KEYS = {"status", "overallstatus", "compositestatus", "outcomestatus"}
+_OUTCOME_STATUS_KEYS = (
+    "apparatus_status",
+    "structural_status",
+    "substantive_status",
+    "hidden_status",
+)
+_OUTCOME_TELEMETRY_KEYS = ("queue_ms", "request_id", "seed")
 
 
 @dataclass(frozen=True, slots=True)
@@ -70,29 +131,86 @@ class LogicalOutcomeKey:
         }
 
 
-def _validate_record_data(value: Any, *, field_name: str = "record") -> None:
-    if isinstance(value, Mapping):
+def _normalize_key(key: str) -> str:
+    return _KEY_SEPARATOR_RE.sub("", key.casefold())
+
+
+def _is_secret_key(normalized_key: str) -> bool:
+    return normalized_key in _SECRET_KEY_EXACT or normalized_key.startswith(_SECRET_KEY_PREFIXES)
+
+
+def _is_secret_value(value: str) -> bool:
+    return bool(
+        _AUTHORIZATION_VALUE_RE.search(value)
+        or _PEM_PRIVATE_KEY_RE.search(value)
+        or _CREDENTIAL_URL_RE.search(value)
+    )
+
+
+def _validate_record_data(
+    value: Any,
+    *,
+    field_name: str = "record",
+    parent_key: str | None = None,
+) -> None:
+    if isinstance(value, str):
+        if _is_secret_value(value):
+            raise ValueError(f"{field_name} contains a secret-bearing or credential-bearing value")
+    elif isinstance(value, Mapping):
         for key, child in value.items():
             if not isinstance(key, str):
                 raise TypeError(f"{field_name} mapping keys must be strings")
-            lowered = key.lower()
-            if lowered in _RAW_CONTENT_FIELDS and child is not None:
+            normalized_key = _normalize_key(key)
+            if (
+                normalized_key in _RAW_CONTENT_KEYS
+                or (normalized_key == "body" and parent_key in _BODY_PARENT_KEYS)
+            ) and child is not None:
                 raise ValueError(f"{field_name} must keep raw content hash-addressed")
-            if isinstance(child, str) and _CREDENTIAL_URL_RE.search(child):
-                raise ValueError(f"{field_name} contains a credential-bearing endpoint")
-            if lowered in _HASH_REFERENCE_FIELDS and child is not None:
+            if _is_secret_key(normalized_key) and child is not None:
+                raise ValueError(f"{field_name}.{key} contains a non-null secret-bearing key")
+            if isinstance(child, str) and _is_secret_value(child):
+                raise ValueError(
+                    f"{field_name}.{key} contains a secret-bearing or credential-bearing value"
+                )
+            if normalized_key in _HASH_REFERENCE_KEYS and child is not None:
                 if not isinstance(child, str) or not _SHA256_RE.fullmatch(child):
                     raise ValueError(f"{field_name}.{key} must be a lowercase SHA-256 reference")
-            _validate_record_data(child, field_name=f"{field_name}.{key}")
+            _validate_record_data(
+                child,
+                field_name=f"{field_name}.{key}",
+                parent_key=normalized_key,
+            )
     elif isinstance(value, (list, tuple)):
         for index, child in enumerate(value):
-            _validate_record_data(child, field_name=f"{field_name}[{index}]")
+            _validate_record_data(
+                child,
+                field_name=f"{field_name}[{index}]",
+                parent_key=parent_key,
+            )
 
 
 def _validate_record(value: Mapping[str, Any]) -> dict[str, Any]:
     if not isinstance(value, Mapping):
         raise TypeError("outcome/event must be a mapping")
     record = dict(value)
+    _validate_record_data(record)
+    canonical_json_bytes(record)
+    return record
+
+
+def _validate_outcome(value: Mapping[str, Any]) -> dict[str, Any]:
+    if not isinstance(value, Mapping):
+        raise TypeError("outcome must be a mapping")
+    record = dict(value)
+    normalized_top_level = {_normalize_key(key) for key in record if isinstance(key, str)}
+    if normalized_top_level & _COMPOSITE_STATUS_KEYS:
+        raise ValueError("outcome cannot contain a composite status field")
+    required = (*_OUTCOME_STATUS_KEYS, *_OUTCOME_TELEMETRY_KEYS)
+    missing = [field for field in required if field not in record]
+    if missing:
+        raise ValueError(f"outcome is missing required fields: {missing}")
+    for field in _OUTCOME_STATUS_KEYS:
+        _validate_status(field, record[field])
     _validate_record_data(record)
     canonical_json_bytes(record)
     return record
@@ -174,7 +292,7 @@ class OutcomeStore:
     def create(self, outcome: Mapping[str, Any]) -> Path:
         """Create one canonical logical record without permitting replacement."""
 
-        record = _validate_record(outcome)
+        record = _validate_outcome(outcome)
         key = LogicalOutcomeKey.from_mapping(record)
         path = self._outcome_path(key)
         self._ensure_directory_tree(path.parent, experiment_root(key.experiment_id, output_root=self.root))
