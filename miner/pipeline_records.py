@@ -22,10 +22,15 @@ _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 _KEY_SEPARATOR_RE = re.compile(r"[^a-z0-9]+")
 _CREDENTIAL_URL_RE = re.compile(
     r"(?i)[a-z][a-z0-9+.-]*://[^/\s@]+@"
-    r"|[?&](?:token|password|passwd|secret|api[_-]?key|access[_-]?key)=[^&\s]+"
+    r"|[?&](?:token|password|passwd|secret|api[_-]?key|access[_-]?key|authorization)=[^&\s]+"
 )
-_AUTHORIZATION_VALUE_RE = re.compile(r"(?i)\b(?:bearer|basic)\s+\S+")
-_PEM_PRIVATE_KEY_RE = re.compile(r"-----BEGIN [^-]*PRIVATE KEY-----")
+_AUTHORIZATION_HEADER_VALUE_RE = re.compile(
+    r"(?i)\b(?:authorization|auth[ _-]*header)\s*[:=]\s*(?:bearer|basic)\s+\S+"
+)
+_AUTHORIZATION_SCHEME_VALUE_RE = re.compile(
+    r"(?i)\b(?:bearer|basic)\s+(?=\S*[0-9._~+/=-])\S+"
+)
+_PEM_PRIVATE_KEY_RE = re.compile(r"(?i)-----BEGIN [^-]*PRIVATE KEY-----")
 _RAW_CONTENT_KEYS = {
     "rawrequest",
     "rawrequestbody",
@@ -48,12 +53,13 @@ _RAW_CONTENT_KEYS = {
 }
 _BODY_PARENT_KEYS = {"rawrequest", "rawresponse", "request", "response", "transcript"}
 _HASH_REFERENCE_KEYS = {"rawresponsesha256", "transcriptsha256"}
-_SECRET_KEY_EXACT = {
+_SECRET_KEY_NAMES = {
     "accesskey",
     "apikey",
     "auth",
     "authheader",
     "authorization",
+    "authorizationheader",
     "basicauthorization",
     "credential",
     "credentials",
@@ -61,28 +67,16 @@ _SECRET_KEY_EXACT = {
     "passwd",
     "privatekey",
     "secret",
+    "secretkey",
     "sshkey",
     "token",
-}
-_SECRET_KEY_PREFIXES = (
-    "accesskey",
-    "apikey",
-    "authheader",
-    "authorization",
-    "basicauthorization",
-    "credential",
-    "password",
-    "passwd",
-    "privatekey",
-    "secret",
-    "sshkey",
     "accesstoken",
     "apitoken",
     "authtoken",
     "bearertoken",
     "clientsecret",
     "refreshtoken",
-)
+}
 _COMPOSITE_STATUS_KEYS = {"status", "overallstatus", "compositestatus", "outcomestatus"}
 _OUTCOME_STATUS_KEYS = (
     "apparatus_status",
@@ -136,12 +130,13 @@ def _normalize_key(key: str) -> str:
 
 
 def _is_secret_key(normalized_key: str) -> bool:
-    return normalized_key in _SECRET_KEY_EXACT or normalized_key.startswith(_SECRET_KEY_PREFIXES)
+    return normalized_key in _SECRET_KEY_NAMES
 
 
 def _is_secret_value(value: str) -> bool:
     return bool(
-        _AUTHORIZATION_VALUE_RE.search(value)
+        _AUTHORIZATION_HEADER_VALUE_RE.search(value)
+        or _AUTHORIZATION_SCHEME_VALUE_RE.search(value)
         or _PEM_PRIVATE_KEY_RE.search(value)
         or _CREDENTIAL_URL_RE.search(value)
     )

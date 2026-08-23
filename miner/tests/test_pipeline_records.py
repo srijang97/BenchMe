@@ -235,6 +235,23 @@ def test_create_rejects_nested_secret_value_patterns(tmp_path, value):
         OutcomeStore(tmp_path / "inference").create(outcome)
 
 
+def test_create_allows_boundary_metadata_names_and_basic_prose(tmp_path):
+    outcome = _outcome(
+        metadata=[
+            {
+                "secretary": "Ada Lovelace",
+                "credential_type": "experiment label",
+                "authorization_mode": "basic example",
+                "notes": ["ordinary prose", "basic example"],
+            }
+        ]
+    )
+
+    path = OutcomeStore(tmp_path / "inference").create(outcome)
+
+    assert json.loads(path.read_text(encoding="utf-8"))["metadata"][0]["secretary"] == "Ada Lovelace"
+
+
 def test_create_allows_null_sensitive_fields_and_legitimate_identity_hashes(tmp_path):
     outcome = _outcome(
         **{
