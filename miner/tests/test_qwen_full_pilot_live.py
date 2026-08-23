@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import shutil
 import subprocess
 from types import SimpleNamespace
 
@@ -168,6 +169,23 @@ def test_local_attestation_builder_accepts_preserved_exact_runtime_evidence():
     assert payload["schema_version"] == "qwen-runtime-attestation-v1"
     assert payload["runtime"]["resolved_executable"] == "/usr/local/bin/vllm"
     assert payload["runtime"]["model_mount"]["rw"] is False
+
+
+def test_local_attestation_builder_accepts_scp_nested_runtime_evidence(tmp_path):
+    source = (
+        Path(__file__).resolve().parents[1]
+        / "out"
+        / "qwen-pipeline-rd"
+        / "qwen38-task5-v6-revision-attestation-r3"
+        / "remote-evidence"
+    )
+    nested = tmp_path / "remote-runtime-evidence" / "attestation"
+    shutil.copytree(source, nested)
+
+    payload = live.build_attestation_from_evidence(nested.parent)
+
+    assert payload["schema_version"] == "qwen-runtime-attestation-v1"
+    assert payload["runtime"]["resolved_executable"] == "/usr/local/bin/vllm"
 
 
 def test_nonrunning_named_qwen_container_is_rechecked_and_removed_before_start(monkeypatch):

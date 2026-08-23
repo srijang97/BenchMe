@@ -79,6 +79,10 @@ def _latest_evidence_file(root: Path, pattern: str) -> Path:
 
 def build_attestation_from_evidence(evidence_root: str | Path) -> dict[str, Any]:
     root = Path(evidence_root)
+    # scp copies a remote directory beneath an existing destination, so the
+    # first live attempt may arrive as ``remote-runtime-evidence/attestation``.
+    if not any(root.glob("container-inspect-*.json")) and (root / "attestation").is_dir():
+        root = root / "attestation"
     snapshot_candidates = sorted(
         [*root.glob("active-snapshot-manifest.json"), *root.glob("*active-snapshot-manifest*.json"), *root.glob("snapshot-manifest.json")],
         key=lambda path: path.name,
