@@ -865,6 +865,33 @@ def test_qwen_spec_persistence_is_exclusive_for_a_new_pipeline_run(tmp_path, mon
     assert spec_path.read_bytes() == original
 
 
+def test_pipeline_mode_routes_qwen_through_coordinator_entrypoint(tmp_path, monkeypatch):
+    caps_file, _sha = _prepare_qwen_capsule(tmp_path, monkeypatch)
+    captured = {}
+
+    def coordinator(*args, **kwargs):
+        captured.update(kwargs)
+        return "pipeline-result"
+
+    monkeypatch.setattr(generate, "_run_qwen_pipeline_generation", coordinator)
+    monkeypatch.setattr(generate, "load_pilot_capsules", lambda _path: [{"sha": "a" * 40}])
+    monkeypatch.setattr(generate.record, "read_all", lambda _kind: {"a" * 40: {"sha": "a" * 40}})
+
+    result = generate.run_generation(
+        pilot=False,
+        family=None,
+        capsules_path=str(caps_file),
+        provider="qwen",
+        recipe=str(_qwen_recipe_path()),
+        experiment_id="qwen-pipeline-routing",
+        pipeline=True,
+    )
+
+    assert result == "pipeline-result"
+    assert captured["family"] is None
+    assert captured["jobs"] == 1
+
+
 def _exact_parent_region_response():
     from regions import Region, render_region
 
@@ -2277,6 +2304,8 @@ def test_qwen_jobs_one_and_four_have_the_same_deterministic_artifact_snapshot(
             for path in (experiment_root / "patches").rglob("*.patch")
         }
         for key in ("run_id", "request_id", "timestamp"):
+            spec.pop(key, None)
+        for key in ("raw_attempt_path", "run_evidence_root"):
             spec.pop(key, None)
         return spec, manifest, patches
 

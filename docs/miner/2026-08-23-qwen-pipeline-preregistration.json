@@ -44,11 +44,11 @@
     },
     "generate": {
       "path": "miner/generate.py",
-      "sha256": "f3a142ee4e0ff9cb6ffc52dfb240c8bd4394f1ab2ed02d21cec063073a94417b"
+      "sha256": "aa743c729fe4655f7af13bb3f64afa03043e990a99891d117828503a3e0be733"
     },
     "qwen_pipeline": {
       "path": "miner/qwen_pipeline.py",
-      "sha256": "8986ff002e880c624735886850eddf2d0fceb4eb051326610cecb54e7db5b586"
+      "sha256": "08c68ecc6c3e6b48c27477c808944d74cf3a3169242f549637e9a316db5e94f3"
     }
   },
   "dsh_runtime": {
@@ -66,19 +66,25 @@
     "wall_timeout_seconds": 900
   },
   "expected_counts": {
-    "alternate_calls": 36,
     "alternates_per_callable_specification": 2,
-    "callable_specifications": 18,
-    "loader_eligible_specifications": 20,
+    "production_alternate_calls": "2 * callable_specifications_after_production_freeze",
+    "production_specifications": 30,
+    "production_semantics": 120,
+    "specifications": 30,
     "semantic_angles_per_capsule": 4,
     "semantics": 120,
-    "specifications": 30
+    "historical_comparison_projection": {
+      "alternate_calls": 36,
+      "callable_specifications": 18,
+      "loader_eligible_specifications": 20,
+      "source_mode": "comparison"
+    }
   },
   "gates": {
-    "alternate": "zero forbidden writes; 35/36 apparatus-clean target is reported only after callable set is frozen; two independent samples per callable specification",
-    "pipeline": "specification freeze before alternates; alternates before semantics; every logical outcome is terminal and write-once",
+    "alternate": "production alternates are scheduled only after the Qwen handoff is durably frozen; count is exactly two independent samples per callable fresh Qwen specification",
+    "pipeline": "specification -> production freeze -> alternates -> semantics; every logical outcome is terminal, durable, matched, and write-once",
     "semantic": "four independent fixed-angle sessions per capsule; zero drift, unchanged-parent, or reference-equivalent outputs",
-    "specification": "30 terminal structural records; eligible, unclear, leaked, and apparatus denominators remain separate"
+    "specification": "30 fresh Qwen terminal structural records; eligible, unclear, leaked, and apparatus denominators remain separate"
   },
   "historical_spec_source": {
     "path": "docs/miner/2026-08-19-qwen-paired-alternate-specs.json",
@@ -88,6 +94,7 @@
   },
   "immutable_rules": [
     "historical import is read-only",
+    "Claude historical rows are comparison-only and cannot enter production scheduling",
     "no retry, regeneration, selective repair, or silent overwrite of consumed outcomes",
     "ineligible specifications remain visible in denominators and schedule zero alternates",
     "plan and dry-run perform zero provider, store, SSH, or output writes",
@@ -102,6 +109,10 @@
     "alternates": null,
     "semantics": null,
     "specifications": null
+  },
+  "source_modes": {
+    "comparison": "docs/miner/2026-08-19-qwen-paired-alternate-specs.json; Claude historical projection only; never schedulable",
+    "production": "fresh Qwen 30-row authoritative handoff with exact identity, one attempt, terminal provenance, and source hashes"
   },
   "model": {
     "precision": "BF16",
@@ -141,6 +152,15 @@
     "docs/miner/qwen-inference-records.md"
   ],
   "status": "frozen-specification-handoff",
+  "task5_spec_canary": {
+    "capsule_selection": "same mechanically selected three capsules from the registered source",
+    "development_only": true,
+    "jobs": 2,
+    "minimum_substantive": "2/3",
+    "requirements": "3/3 durable, schema-valid, provenance-valid, single-attempt records and at least 2/3 substantive outputs",
+    "single_attempt": true,
+    "task6_import": "never import canary outputs into the fresh 30-row production handoff"
+  },
   "validator": {
     "path": "miner/validate_response.py",
     "sha256": "9e3b689ec32d98b8c42ddc9d71ca3753ad891135e92941d55d8257f3fe3dc801"
