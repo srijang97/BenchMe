@@ -10,8 +10,9 @@ from datetime import datetime, timezone
 import hashlib
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import re
+import stat
 import uuid
 
 
@@ -48,6 +49,7 @@ _DEVICE_NAMES = {
     *(f"COM{index}" for index in range(1, 10)),
     *(f"LPT{index}" for index in range(1, 10)),
 }
+_WINDOWS_REPARSE_POINT = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
 _REDACTED = "[REDACTED]"
 
 
@@ -304,15 +306,66 @@ def _raw_digest(value: str | bytes) -> bytes:
     raise TypeError("raw output must be text or UTF-8 bytes")
 
 
-def _filesystem_path(path: Path) -> str | Path:
-    """Use the Windows extended path form for long evidence filenames."""
+def _filesystem_path(path: Path | str) -> str | Path:
+    """Canonicalize a filesystem path, using Windows extended syntax when long."""
 
     if os.name != "nt":
-        return path
-    candidate = os.path.abspath(os.fspath(path))
-    if candidate.startswith("\\\\?\\") or len(candidate) < 248:
+        return Path(os.path.abspath(os.fspath(path)))
+    raw = os.fspath(path)
+    if raw.startswith("\\\\?\\"):
+        return raw
+    candidate = os.path.abspath(raw)
+    if candidate.startswith("\\\\?\\"):
         return candidate
+    if len(candidate) < 248:
+        return candidate
+    if candidate.startswith("\\\\"):
+        return "\\\\?\\UNC\\" + candidate[2:]
     return "\\\\?\\" + candidate
+
+
+def _reject_reparse_stat(stat_result: object, display_path: object) -> None:
+    """Reject symlinks and Windows reparse points from an lstat result."""
+
+    if stat.S_ISLNK(getattr(stat_result, "st_mode", 0)):
+        raise ValueError(f"path must not be a symlink: {display_path}")
+    attributes = getattr(stat_result, "st_file_attributes", 0)
+    if os.name == "nt" and attributes & _WINDOWS_REPARSE_POINT:
+        raise ValueError(f"path must not be a reparse point: {display_path}")
+
+
+def _windows_path_components(path: Path | str) -> Iterable[Path]:
+    native = _filesystem_path(path)
+    if os.name == "nt":
+        pure = PureWindowsPath(os.fspath(native))
+        parts = pure.parts
+        current = PureWindowsPath(parts[0])
+        yield Path(str(current))
+        for part in parts[1:]:
+            current /= part
+            yield Path(str(current))
+        return
+    candidate = Path(native)
+    parts = candidate.parts
+    current = Path(parts[0])
+    yield current
+    for part in parts[1:]:
+        current /= part
+        yield current
+
+
+def _reject_reparse_points(path: Path | str) -> None:
+    """lstat every existing component and fail closed on link/reparse paths."""
+
+    for component in _windows_path_components(path):
+        native = _filesystem_path(component)
+        try:
+            stat_result = os.lstat(native)
+        except FileNotFoundError:
+            break
+        except OSError as exc:
+            raise ValueError(f"cannot inspect path component: {component}") from exc
+        _reject_reparse_stat(stat_result, component)
 
 
 def _validate_attempt(row: Mapping[str, object]) -> dict[str, object]:
@@ -391,19 +444,17 @@ def store_raw(
     data = _raw_digest(value)
     digest = hashlib.sha256(data).hexdigest()
     root = Path(raw_root)
-    if root.exists() and root.is_symlink():
-        raise ValueError("raw storage root must not be a symlink")
-    root.mkdir(parents=True, exist_ok=True)
+    _reject_reparse_points(root)
+    os.makedirs(_filesystem_path(root), exist_ok=True)
+    _reject_reparse_points(root)
     target = root / f"{digest}.txt"
-    if target.is_symlink():
-        raise ValueError("raw storage target must not be a symlink")
+    _reject_reparse_points(target)
     try:
         with open(_filesystem_path(target), "xb") as handle:
             handle.write(data)
             handle.flush()
     except FileExistsError:
-        if target.is_symlink():
-            raise ValueError("raw storage target must not be a symlink")
+        _reject_reparse_points(target)
         try:
             with open(_filesystem_path(target), "rb") as handle:
                 existing = handle.read()

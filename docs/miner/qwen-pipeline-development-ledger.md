@@ -161,3 +161,28 @@ Lambda ran for 1,302.692519 seconds, approximately `$0.828657` at
 `$2.29/GPU-hour`; provider call-cost fields were `$0.00`. The model was
 stopped by the pinned stop script, the local forwarder and internal network
 were removed, the SSH tunnel was stopped, and the Lambda VM remains running.
+
+## 2026-08-23 — Task 5 bounded-read Phase 2 apparatus fix round 1
+
+Base commit: `c9430e9`. This was a tests-first, implementation-only repair
+after review found that the prior Windows long-path fix prefixed only the
+final raw file open. No SSH, Lambda, model, council, alternate panel, or
+Task 6 action occurred.
+
+`miner/experiment.py` now canonicalizes relative paths with `abspath`, keeps
+existing `\\?\\` paths unchanged, maps long local paths to
+`\\?\\C:\\...`, and maps long UNC paths to `\\?\\UNC\\server\\share\\...`.
+Parent creation uses the same extended path. Before mkdir, after mkdir, and
+before raw open/read, the controller lstat-validates every existing component
+and the target. It rejects POSIX symlinks plus Windows
+`FILE_ATTRIBUTE_REPARSE_POINT` entries, covering junctions and other reparse
+points. Exclusive `xb`, flush, deduplication, and collision behavior remain
+unchanged.
+
+Tests were first made RED for the actual >260-character parent root, UNC
+canonicalization, and reparse-attribute rejection. Final verification:
+`python -m pytest -q miner/tests/test_experiment.py` -> `47 passed, 2
+skipped`; the skips are only permission-dependent real Windows symlink
+creation tests, while the direct mocked reparse-attribute test passes.
+`python -m py_compile miner/experiment.py` and `git diff --check` passed.
+No live evidence or prior outcome was changed or retried.

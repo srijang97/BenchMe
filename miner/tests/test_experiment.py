@@ -4,7 +4,9 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import stat
 import sys
+from types import SimpleNamespace
 import uuid
 
 import pytest
@@ -325,15 +327,83 @@ def test_store_raw_deduplicates_identical_bytes_and_verifies_collisions(tmp_path
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows path-length regression")
 def test_store_raw_supports_phase2_evidence_paths_over_260_characters(tmp_path):
-    raw_root = tmp_path / ("e" * 150)
+    raw_root = tmp_path / ("e" * 220)
     target = raw_root / (hashlib.sha256(b"long-path").hexdigest() + ".txt")
+    assert len(str(raw_root)) > 260
     assert len(str(target)) > 260
 
-    relative_path = experiment.store_raw(raw_root, "long-path")
+    first = experiment.store_raw(raw_root, "long-path")
+    second = experiment.store_raw(raw_root, "long-path")
 
     with open(experiment._filesystem_path(target), "rb") as handle:
         assert handle.read() == b"long-path"
-    assert relative_path.endswith(target.name)
+    assert first == second
+
+    with open(experiment._filesystem_path(target), "wb") as handle:
+        handle.write(b"different")
+        handle.flush()
+    with pytest.raises(ValueError, match="collision"):
+        experiment.store_raw(raw_root, "long-path")
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows path canonicalization")
+def test_filesystem_path_canonicalizes_long_local_unc_and_relative_paths():
+    backslash = "\\"
+    local = "C:" + backslash + ("l" * 260)
+    unc = backslash * 2 + "server" + backslash + "share" + backslash + ("u" * 250)
+    relative = "relative" + backslash + ("r" * 260)
+    extended_local = "\\\\?\\C:" + backslash + "already-extended"
+
+    assert experiment._filesystem_path(extended_local) == extended_local
+    assert experiment._filesystem_path(local).startswith("\\\\?\\C:" + backslash)
+    assert experiment._filesystem_path(unc).startswith(
+        "\\\\?\\UNC" + backslash + "server" + backslash + "share" + backslash
+    )
+    assert experiment._filesystem_path(relative).startswith("\\\\?\\")
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows reparse-point attributes")
+def test_reparse_attribute_helper_rejects_windows_reparse_points():
+    reparse = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+    fake_stat = SimpleNamespace(st_mode=stat.S_IFREG, st_file_attributes=reparse)
+
+    with pytest.raises(ValueError, match="reparse"):
+        experiment._reject_reparse_stat(fake_stat, "mocked-reparse")
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows reparse-point paths")
+def test_store_raw_rejects_long_parent_symlink_when_supported(tmp_path):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    link = tmp_path / "reparse-parent"
+    try:
+        os.symlink(outside, link, target_is_directory=True)
+    except OSError:
+        pytest.skip("creating Windows symlinks is unavailable")
+
+    raw_root = link / ("r" * 220)
+    assert len(str(raw_root)) > 260
+    with pytest.raises(ValueError, match="symlink|reparse"):
+        experiment.store_raw(raw_root, "parent-reparse")
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows reparse-point paths")
+def test_store_raw_rejects_long_target_symlink_when_supported(tmp_path):
+    raw_root = tmp_path / ("r" * 220)
+    os.makedirs(experiment._filesystem_path(raw_root), exist_ok=True)
+    target = raw_root / (hashlib.sha256(b"target-reparse").hexdigest() + ".txt")
+    outside = tmp_path / "target-outside.txt"
+    outside.write_bytes(b"outside")
+    try:
+        os.symlink(outside, experiment._filesystem_path(target))
+    except OSError:
+        pytest.skip("creating long Windows symlinks is unavailable")
+
+    try:
+        with pytest.raises(ValueError, match="symlink|reparse"):
+            experiment.store_raw(raw_root, "target-reparse")
+    finally:
+        os.unlink(experiment._filesystem_path(target))
 
 
 def test_two_runs_under_one_experiment_have_separate_calls_and_raw_directories(tmp_path):
