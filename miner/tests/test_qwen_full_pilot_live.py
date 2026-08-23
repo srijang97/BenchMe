@@ -198,3 +198,5 @@ def test_remote_runtime_evidence_directory_is_owned_before_shell_redirection(mon
 
     command = calls[0]
     assert command.index("chown ubuntu:ubuntu") < command.index("docker container inspect")
+    assert live.qwen_runtime_attestation.IMAGE_DIGEST_REF in command
+    assert live.DSH_IMAGE not in command
