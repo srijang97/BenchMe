@@ -92,11 +92,12 @@ def test_remote_root_selector_uses_a_non_arithmetic_scoped_probe(monkeypatch):
 
     def fake_ssh(key, host, command, **kwargs):
         calls.append(command)
-        return subprocess.CompletedProcess([], 0, "/opt/benchme/runs/qwen38-full30-standard-dsh-v1\n", "")
+        return subprocess.CompletedProcess([], 0, "qwen38-full30-standard-dsh-v1\n", "")
 
     monkeypatch.setattr(live, "_run_ssh", fake_ssh)
-    assert str(live._remote_root_choice("key", "ubuntu@host")) == "/opt/benchme/runs/qwen38-full30-standard-dsh-v1"
+    assert str(live._remote_root_choice("key", "ubuntu@host")) == "/opt/benchme/runs/qwen38-full30-standard-dsh-v1-2"
     assert calls and "$( (" not in calls[0] and "$((" not in calls[0]
+    assert "find " in calls[0]
 
 
 def test_qwen_membership_probe_uses_json_and_does_not_reconnect_attached_container(monkeypatch):

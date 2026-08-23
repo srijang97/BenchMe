@@ -297,18 +297,18 @@ def _wait_for_qwen_health(
 
 def _remote_root_choice(key: str, host: str) -> PurePosixPath:
     exact = str(REMOTE_LIVE_ROOT)
-    candidates = " ".join(str(index) for index in range(2, 100))
-    script = (
-        f"if [ ! -e {shlex.quote(exact)} ]; then printf '%s\\n' {shlex.quote(exact)}; "
-        f"else for n in {candidates}; do candidate={shlex.quote(exact)}-$n; "
-        f"if [ ! -e \"$candidate\" ]; then printf '%s\\n' \"$candidate\"; exit 0; fi; done; exit 12; fi"
-    )
+    base = PurePosixPath(exact)
+    script = f"find {shlex.quote(str(base.parent))} -maxdepth 1 -mindepth 1 -name {shlex.quote(base.name + '*')} -printf '%f\\n'"
     result = _run_ssh(key, host, script, timeout=30)
     _require_remote_ok(result, "remote root absence/version check")
-    selected = result.stdout.strip()
-    if not selected.startswith(str(REMOTE_RUNS_ROOT) + "/"):
-        raise RuntimeError("remote root selection escaped /opt/benchme/runs")
-    return PurePosixPath(selected)
+    existing = {line.strip() for line in result.stdout.splitlines() if line.strip()}
+    if base.name not in existing:
+        return base
+    for index in range(2, 100):
+        candidate = f"{base.name}-{index}"
+        if candidate not in existing:
+            return base.parent / candidate
+    raise RuntimeError("no fresh versioned remote root is available below /opt/benchme/runs")
 
 
 def _remote_network_and_qwen(
