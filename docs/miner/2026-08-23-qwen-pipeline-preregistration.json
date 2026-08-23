@@ -58,7 +58,7 @@
     "max_response_tokens": 8192,
     "package": "@deepseek-ai/dsh",
     "plugin_path": "ops/dsh/benchme-budget-plugin.mjs",
-    "plugin_sha256": "ccf9154036f399f4d108d98f7ef5750c8fa06034208225cb1c7603778c07a332",
+    "plugin_sha256": "3c79151f89c53c1dc0e7949bc48e3746116bb42092b7b7a0fd203f8763c2c65b",
     "profile_path": "ops/dsh/benchme.cordis.patch.yml",
     "profile_sha256": "88c08b05b4c765c000797fd8a6971b31f4dcff9dc738e5f08eb167da815d4b69",
     "retries": 0,

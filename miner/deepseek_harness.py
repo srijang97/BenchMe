@@ -20,6 +20,7 @@ from typing import Any, Mapping
 
 from miner.experiment import validate_experiment_id
 from miner.inference import canonical_sha256
+from miner import prompts
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -68,8 +69,9 @@ _BOUNDED_READ_IDENTITY_KEYS = {
     "parent_sha256", "profile_sha256", "prompt_sha256", "slot", "spec_sha256",
 }
 _BOUNDED_READ_V4_CONTRACT_KEYS = _BOUNDED_READ_CONTRACT_KEYS | {"v4_spec_context"}
-_BOUNDED_READ_V4_IDENTITY_KEYS = _BOUNDED_READ_IDENTITY_KEYS | {
+_BOUNDED_READ_V4_IDENTITY_KEYS = (_BOUNDED_READ_IDENTITY_KEYS - {"prompt_sha256"}) | {
     "child_sha256", "source_diff_sha256", "context_sha256", "provenance_sha256", "freeze_sha256",
+    "spec_prompt_sha256", "dsh_task_prompt_sha256",
 }
 _BOUNDED_READ_PATH_FORBIDDEN = {
     ".env", ".git", ".hg", ".svn", "__pycache__", "credential", "credentials",
@@ -112,13 +114,14 @@ class BoundedReadRunPlan:
     case_id: str
     dsh_task_prompt: str
     dsh_task_prompt_sha256: str
-    prompt_sha256: str
+    prompt_sha256: str | None
     contract: Mapping[str, Any]
     contract_sha256: str
     allowed_write_paths: tuple[str, ...]
     wall_timeout_seconds: int
     max_model_steps: int
     max_response_tokens: int
+    spec_prompt_sha256: str | None = None
 
 
 @dataclass(frozen=True)
@@ -271,6 +274,18 @@ def bounded_read_contract_sha256(contract: Mapping[str, Any]) -> str:
     return canonical_sha256(value)
 
 
+def bounded_read_v4_case_id(identity: Mapping[str, Any]) -> str:
+    return ":".join(
+        [
+            identity["experiment_id"], identity["slot"], identity["capsule_sha256"],
+            identity["parent_sha256"], identity["child_sha256"],
+            identity["spec_prompt_sha256"], identity["dsh_task_prompt_sha256"],
+            identity["spec_sha256"], identity["contract_sha256"],
+            identity["controller_sha256"], identity["profile_sha256"],
+        ]
+    )
+
+
 def _bounded_hash(value: object, field: str, length: int = 64) -> str:
     if not isinstance(value, str) or len(value) != length or set(value) - _SHA256:
         raise ValueError(f"{field} must be lowercase hexadecimal")
@@ -281,7 +296,8 @@ def validate_v4_spec_handoff(
     handoff: Mapping[str, Any],
     *,
     expected_context_sha256: str | None = None,
-    expected_prompt_sha256: str | None = None,
+    expected_spec_prompt_sha256: str | None = None,
+    expected_dsh_task_prompt_sha256: str | None = None,
     expected_provenance_sha256: str | None = None,
 ) -> dict[str, Any]:
     """Validate the durable v4 Qwen handoff required by the alternate gate.
@@ -296,10 +312,11 @@ def validate_v4_spec_handoff(
     required = (
         "provider", "task6_importable", "spec", "unclear", "leaked",
         "leak_lint_version", "leak_lint_sha256", "context_version",
-        "context_sha256", "prompt_sha256", "spec_sha256",
+        "context_sha256", "spec_prompt_sha256", "dsh_task_prompt_sha256", "spec_sha256",
         "source_diff_sha256", "freeze_sha256",
         "capsule_sha256", "parent_sha256", "child_sha256",
-        "provenance_sha256", "terminal", "attempt_count", "retry_count",
+        "provenance_sha256", "raw_attempt_sha256", "source_paths", "parent_file_sha256", "child_file_sha256",
+        "terminal", "attempt_count", "retry_count",
     )
     missing = [field for field in required if field not in handoff]
     if missing:
@@ -311,23 +328,37 @@ def validate_v4_spec_handoff(
     if handoff["leaked"] is not False or handoff["leak_lint_version"] != "spec-leak-lint-v2":
         raise ValueError("v4 handoff is not lint-v2 clean")
     _bounded_hash(handoff["leak_lint_sha256"], "leak_lint_sha256")
+    if handoff["leak_lint_sha256"] != prompts.SPEC_LEAK_LINT_V2_SHA256:
+        raise ValueError("v4 handoff lint-v2 hash is not the active algorithm")
     if handoff["context_version"] != "bounded-spec-context-v4":
         raise ValueError("v4 handoff context version mismatch")
     for field in (
-        "context_sha256", "prompt_sha256", "spec_sha256", "provenance_sha256",
-        "source_diff_sha256", "freeze_sha256",
+        "context_sha256", "spec_prompt_sha256", "dsh_task_prompt_sha256", "spec_sha256",
+        "provenance_sha256", "raw_attempt_sha256", "source_diff_sha256", "freeze_sha256",
     ):
         _bounded_hash(handoff[field], field)
     for field in ("capsule_sha256", "parent_sha256", "child_sha256"):
         _git_sha(handoff[field], field)
     if handoff["child_sha256"] != handoff["capsule_sha256"]:
         raise ValueError("v4 handoff child/capsule mismatch")
+    if not isinstance(handoff["source_paths"], list) or not handoff["source_paths"]:
+        raise ValueError("v4 handoff source paths are missing")
+    for path in handoff["source_paths"]:
+        validate_bounded_read_path(path, "v4 handoff source_paths[]")
+    for field in ("parent_file_sha256", "child_file_sha256"):
+        values = handoff[field]
+        if not isinstance(values, Mapping) or set(values) != set(handoff["source_paths"]):
+            raise ValueError(f"v4 handoff {field} keys mismatch")
+        for path, digest in values.items():
+            _bounded_hash(digest, f"v4 handoff {field}[{path}]")
     if hashlib.sha256(handoff["spec"].encode("utf-8")).hexdigest() != handoff["spec_sha256"]:
         raise ValueError("v4 handoff specification hash mismatch")
     if expected_context_sha256 is not None and handoff["context_sha256"] != expected_context_sha256:
         raise ValueError("v4 handoff context hash mismatch")
-    if expected_prompt_sha256 is not None and handoff["prompt_sha256"] != expected_prompt_sha256:
-        raise ValueError("v4 handoff prompt hash mismatch")
+    if expected_spec_prompt_sha256 is not None and handoff["spec_prompt_sha256"] != expected_spec_prompt_sha256:
+        raise ValueError("v4 handoff direct specification prompt hash mismatch")
+    if expected_dsh_task_prompt_sha256 is not None and handoff["dsh_task_prompt_sha256"] != expected_dsh_task_prompt_sha256:
+        raise ValueError("v4 handoff DSH task prompt hash mismatch")
     if expected_provenance_sha256 is not None and handoff["provenance_sha256"] != expected_provenance_sha256:
         raise ValueError("v4 handoff provenance hash mismatch")
     if handoff["terminal"] is not True or handoff["attempt_count"] != 1 or handoff["retry_count"] != 0:
@@ -396,20 +427,28 @@ def build_bounded_read_contract(
             "handoff": validated_v4,
             "context_version": validated_v4["context_version"],
             "context_sha256": validated_v4["context_sha256"],
-            "prompt_sha256": validated_v4["prompt_sha256"],
+            "spec_prompt_sha256": validated_v4["spec_prompt_sha256"],
+            "dsh_task_prompt_sha256": validated_v4["dsh_task_prompt_sha256"],
             "provenance_sha256": validated_v4["provenance_sha256"],
             "source_diff_sha256": validated_v4["source_diff_sha256"],
             "freeze_sha256": validated_v4["freeze_sha256"],
+            "source_paths": list(validated_v4["source_paths"]),
+            "parent_file_sha256": dict(validated_v4["parent_file_sha256"]),
+            "child_file_sha256": dict(validated_v4["child_file_sha256"]),
             "lint_version": validated_v4["leak_lint_version"],
             "lint_sha256": validated_v4["leak_lint_sha256"],
         }
     identity_value = {
             "case_id": "pending", "capsule_sha256": capsule, "contract_sha256": "0" * 64,
             "controller_sha256": controller, "experiment_id": "pending", "parent_sha256": parent,
-            "profile_sha256": profile, "prompt_sha256": "0" * 64, "slot": identity["slot"], "spec_sha256": spec_hash,
+            "profile_sha256": profile, "slot": identity["slot"], "spec_sha256": spec_hash,
         }
+    if v4 is None:
+        identity_value["prompt_sha256"] = "0" * 64
     if v4 is not None:
         identity_value.update({
+            "spec_prompt_sha256": validated_v4["spec_prompt_sha256"],
+            "dsh_task_prompt_sha256": validated_v4["dsh_task_prompt_sha256"],
             "child_sha256": validated_v4["child_sha256"],
             "source_diff_sha256": validated_v4["source_diff_sha256"],
             "context_sha256": validated_v4["context_sha256"],
@@ -450,7 +489,10 @@ def validate_bounded_read_contract(contract: Mapping[str, Any], *, require_final
         _git_sha(identity["child_sha256"], "identity.child_sha256")
         if identity["child_sha256"] != identity["capsule_sha256"]:
             raise ValueError("v4 child/capsule identity mismatch")
-    for field in ("prompt_sha256", "spec_sha256", "contract_sha256", "controller_sha256", "profile_sha256"):
+    common_identity_fields = (
+        ("spec_prompt_sha256", "dsh_task_prompt_sha256") if is_v4 else ("prompt_sha256",)
+    )
+    for field in (*common_identity_fields, "spec_sha256", "contract_sha256", "controller_sha256", "profile_sha256"):
         _bounded_hash(identity[field], f"identity.{field}")
     if is_v4:
         for field in ("source_diff_sha256", "context_sha256", "provenance_sha256", "freeze_sha256"):
@@ -480,32 +522,47 @@ def validate_bounded_read_contract(contract: Mapping[str, Any], *, require_final
         raise ValueError("spec provenance is not a fresh Qwen handoff")
     if is_v4:
         context = contract["v4_spec_context"]
-        if set(context) != {"handoff", "context_version", "context_sha256", "prompt_sha256", "provenance_sha256", "source_diff_sha256", "freeze_sha256", "lint_version", "lint_sha256"}:
+        if set(context) != {"handoff", "context_version", "context_sha256", "spec_prompt_sha256", "dsh_task_prompt_sha256", "provenance_sha256", "source_diff_sha256", "freeze_sha256", "source_paths", "parent_file_sha256", "child_file_sha256", "lint_version", "lint_sha256"}:
             raise ValueError("v4 spec context schema mismatch")
         validated_handoff = validate_v4_spec_handoff(
             context["handoff"],
             expected_context_sha256=context["context_sha256"],
-            expected_prompt_sha256=context["prompt_sha256"],
+            expected_spec_prompt_sha256=context["spec_prompt_sha256"],
+            expected_dsh_task_prompt_sha256=context["dsh_task_prompt_sha256"],
             expected_provenance_sha256=context["provenance_sha256"],
         )
         if context["context_version"] != "bounded-spec-context-v4" or context["lint_version"] != "spec-leak-lint-v2":
             raise ValueError("v4 spec context version mismatch")
         _bounded_hash(context["context_sha256"], "v4_spec_context.context_sha256")
-        _bounded_hash(context["prompt_sha256"], "v4_spec_context.prompt_sha256")
+        _bounded_hash(context["spec_prompt_sha256"], "v4_spec_context.spec_prompt_sha256")
+        _bounded_hash(context["dsh_task_prompt_sha256"], "v4_spec_context.dsh_task_prompt_sha256")
         _bounded_hash(context["provenance_sha256"], "v4_spec_context.provenance_sha256")
         _bounded_hash(context["source_diff_sha256"], "v4_spec_context.source_diff_sha256")
         _bounded_hash(context["freeze_sha256"], "v4_spec_context.freeze_sha256")
         _bounded_hash(context["lint_sha256"], "v4_spec_context.lint_sha256")
         if identity["context_sha256"] != context["context_sha256"] or identity["provenance_sha256"] != context["provenance_sha256"]:
             raise ValueError("v4 contract/context identity mismatch")
-        if identity["prompt_sha256"] != context["prompt_sha256"]:
+        if identity["spec_prompt_sha256"] != context["spec_prompt_sha256"] or identity["dsh_task_prompt_sha256"] != context["dsh_task_prompt_sha256"]:
             raise ValueError("v4 contract/prompt identity mismatch")
+        provenance = contract["accepted_spec"]["provenance"]
+        if provenance["handoff_sha256"] != context["handoff"]["raw_attempt_sha256"]:
+            raise ValueError("v4 handoff raw/provenance hash mismatch")
+        if (
+            context["source_paths"] != context["handoff"]["source_paths"]
+            or context["parent_file_sha256"] != context["handoff"]["parent_file_sha256"]
+            or context["child_file_sha256"] != context["handoff"]["child_file_sha256"]
+        ):
+            raise ValueError("v4 handoff/source hash binding mismatch")
         if identity["source_diff_sha256"] != context["source_diff_sha256"] or identity["freeze_sha256"] != context["freeze_sha256"]:
             raise ValueError("v4 contract/source freeze identity mismatch")
     source = [validate_bounded_read_path(path, "source_paths[]") for path in contract["source_paths"]]
     target = [validate_bounded_read_path(path, "target_paths[]") for path in contract["target_paths"]]
     if not source or len(source) != len(set(source)) or not target or len(target) != len(set(target)) or any(path not in source for path in target):
         raise ValueError("source/target path allowlist mismatch")
+    if is_v4:
+        context = contract["v4_spec_context"]
+        if context["source_paths"] != source or context["parent_file_sha256"] != contract["source_file_sha256"]:
+            raise ValueError("v4 contract/source path hash binding mismatch")
     if set(contract["target_line_counts"]) != set(source) or set(contract["source_file_sha256"]) != set(source):
         raise ValueError("source metadata keys mismatch")
     for path in source:
@@ -526,15 +583,25 @@ def validate_bounded_read_contract(contract: Mapping[str, Any], *, require_final
     if require_final_identity:
         if identity["experiment_id"] not in _BOUNDED_READ_ALTERNATE_EXPERIMENTS or identity["contract_sha256"] == "0" * 64 or identity["case_id"] == "pending":
             raise ValueError("final alternate case identity is required")
-        expected = ":".join([identity["experiment_id"], identity["slot"], identity["capsule_sha256"], identity["parent_sha256"], identity["prompt_sha256"], identity["spec_sha256"], identity["contract_sha256"], identity["controller_sha256"], identity["profile_sha256"]])
+        expected = (
+            bounded_read_v4_case_id(identity)
+            if is_v4
+            else ":".join([identity["experiment_id"], identity["slot"], identity["capsule_sha256"], identity["parent_sha256"], identity["prompt_sha256"], identity["spec_sha256"], identity["contract_sha256"], identity["controller_sha256"], identity["profile_sha256"]])
+        )
         if identity["case_id"] != expected:
             raise ValueError("case logical identity mismatch")
     return json.loads(json.dumps(contract))
 
 
 def render_bounded_read_task(contract: Mapping[str, Any], source_files: Mapping[str, bytes | str]) -> str:
-    if set(contract) != _BOUNDED_READ_CONTRACT_KEYS:
-        raise ValueError("bounded-read contract schema mismatch")
+    if contract.get("schema_version") == 3:
+        if contract.get("identity", {}).get("experiment_id") not in BOUNDED_READ_V4_EXPERIMENTS:
+            raise ValueError("v4 spec context is restricted to active v4 IDs")
+    elif contract.get("schema_version") == 2:
+        if set(contract) != _BOUNDED_READ_CONTRACT_KEYS:
+            raise ValueError("bounded-read contract schema mismatch")
+    else:
+        raise ValueError("bounded-read contract schema version is not supported")
     normalized = validate_bounded_read_contract(contract)
     for path in normalized["source_paths"]:
         raw = source_files.get(path)
@@ -598,34 +665,47 @@ def build_bounded_read_plan(experiment_id: str, contract: Mapping[str, Any], sou
     if experiment_id not in _BOUNDED_READ_ALTERNATE_EXPERIMENTS:
         raise ValueError("bounded-read alternate plan requires the exact preregistered alternate experiment ID")
     normalized = validate_bounded_read_contract(contract)
+    is_v4 = normalized.get("schema_version") == 3
     if experiment_id == BOUNDED_READ_V4_EXPERIMENTS[1]:
-        if normalized.get("schema_version") != 3:
+        if not is_v4:
             raise ValueError("v4 bounded-read alternate requires the v4 spec-context contract")
         validate_v4_spec_handoff(normalized["v4_spec_context"]["handoff"])
+    elif is_v4:
+        raise ValueError("v4 spec context is not accepted by a historical alternate plan")
     if normalized["identity"]["experiment_id"] not in {"pending", experiment_id}:
         raise ValueError("contract experiment identity mismatch")
     normalized["identity"]["experiment_id"] = experiment_id
     prompt = render_bounded_read_task(normalized, source_files)
     prompt_sha = hashlib.sha256(prompt.encode("utf-8")).hexdigest()
-    normalized["identity"]["prompt_sha256"] = prompt_sha
+    if is_v4:
+        normalized["identity"]["dsh_task_prompt_sha256"] = prompt_sha
+        normalized["v4_spec_context"]["dsh_task_prompt_sha256"] = prompt_sha
+        normalized["v4_spec_context"]["handoff"]["dsh_task_prompt_sha256"] = prompt_sha
+    else:
+        normalized["identity"]["prompt_sha256"] = prompt_sha
     contract_sha = bounded_read_contract_sha256(normalized)
     normalized["identity"]["contract_sha256"] = contract_sha
-    normalized["identity"]["case_id"] = ":".join([
-        experiment_id, normalized["identity"]["slot"], normalized["identity"]["capsule_sha256"], normalized["identity"]["parent_sha256"], prompt_sha, normalized["identity"]["spec_sha256"], contract_sha, normalized["identity"]["controller_sha256"], normalized["identity"]["profile_sha256"],
-    ])
+    normalized["identity"]["case_id"] = (
+        bounded_read_v4_case_id(normalized["identity"])
+        if is_v4
+        else ":".join([
+            experiment_id, normalized["identity"]["slot"], normalized["identity"]["capsule_sha256"], normalized["identity"]["parent_sha256"], prompt_sha, normalized["identity"]["spec_sha256"], contract_sha, normalized["identity"]["controller_sha256"], normalized["identity"]["profile_sha256"],
+        ])
+    )
     normalized = validate_bounded_read_contract(normalized, require_final_identity=True)
     return BoundedReadRunPlan(
         experiment_id=experiment_id,
         case_id=normalized["identity"]["case_id"],
         dsh_task_prompt=prompt,
         dsh_task_prompt_sha256=prompt_sha,
-        prompt_sha256=prompt_sha,
+        prompt_sha256=(None if is_v4 else prompt_sha),
         contract=normalized,
         contract_sha256=contract_sha,
         allowed_write_paths=tuple(normalized["target_paths"]),
         wall_timeout_seconds=900,
         max_model_steps=16,
         max_response_tokens=8192,
+        spec_prompt_sha256=(normalized["identity"]["spec_prompt_sha256"] if is_v4 else None),
     )
 
 
@@ -816,6 +896,8 @@ def parse_dsh_session(
     require_bounded_read: bool = False,
     expected_contract_sha256: str | None = None,
     expected_case_id: str | None = None,
+    expected_spec_prompt_sha256: str | None = None,
+    expected_dsh_task_prompt_sha256: str | None = None,
 ) -> DshTelemetry:
     if not isinstance(raw, str) or "gzip" in raw[:32].lower():
         raise ValueError("session must be raw uncompressed JSONL")
@@ -878,6 +960,10 @@ def parse_dsh_session(
             raise ValueError("bounded-read snapshot case mismatch")
         if expected_contract_sha256 is not None and snapshot.get("contract_sha256") != expected_contract_sha256:
             raise ValueError("bounded-read snapshot contract mismatch")
+        if expected_spec_prompt_sha256 is not None and snapshot.get("spec_prompt_sha256") != expected_spec_prompt_sha256:
+            raise ValueError("bounded-read snapshot direct specification prompt mismatch")
+        if expected_dsh_task_prompt_sha256 is not None and snapshot.get("dsh_task_prompt_sha256") != expected_dsh_task_prompt_sha256:
+            raise ValueError("bounded-read snapshot DSH task prompt mismatch")
         if snapshot.get("snapshot_sha256") != bounded_read_snapshot_sha256(snapshot):
             raise ValueError("bounded-read snapshot hash mismatch")
         counters = snapshot.get("counters")

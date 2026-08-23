@@ -44,6 +44,16 @@ PRIOR_VALID_CAPSULES = frozenset(
         "0ca1cf2649fc2f0d7fa795a65d9c84aef62ef462",
     }
 )
+PRIOR_VALID_EXPERIMENTS = frozenset(
+    {
+        "qwen38-task5-alternate-bounded-read-spec-input-v1",
+        "qwen38-task5-alternate-bounded-read-3case-v1",
+        "qwen38-task5-alternate-bounded-read-spec-input-v2",
+        "qwen38-task5-alternate-bounded-read-3case-v2",
+        "qwen38-task5-alternate-bounded-read-spec-input-v3",
+        "qwen38-task5-alternate-bounded-read-3case-v3",
+    }
+)
 TOKENIZER_IDENTITY = MappingProxyType(
     {
         "model_repository": "Qwen/Qwen3.8-27B",
@@ -126,6 +136,7 @@ class BoundedSpecContext:
     represented_paths: tuple[str, ...]
     selected_regions: tuple[tuple[str, int, int, str, str], ...]
     truncated: bool
+    spec_prompt_sha256: str | None = None
     # These fields are populated only by the controller-bound v4 builder.
     capsule_sha256: str | None = None
     parent_sha256: str | None = None
@@ -446,6 +457,7 @@ def build_bounded_spec_context(
         context_text=text,
         prompt=prompt,
         prompt_sha256=prompt_sha256,
+        spec_prompt_sha256=prompt_sha256,
         prompt_tokens=tokens,
         source_lines=lines,
         source_bytes=byte_count,
@@ -517,12 +529,55 @@ def freeze_fresh_capsules(
     return tuple(selected)
 
 
+_V4_APPARATUS_FILES = {
+    "prompt_builder": "miner/prompts.py",
+    "bounded_spec_context": "miner/qwen_spec_context.py",
+    "generation_controller": "miner/generate.py",
+    "bounded_read_controller": "miner/deepseek_harness.py",
+    "bounded_read_core": "ops/dsh/benchme-bounded-read-core.mjs",
+    "budget_plugin": "ops/dsh/benchme-budget-plugin.mjs",
+    "profile": "ops/dsh/benchme.cordis.bounded-read.patch.yml",
+    "recipe": "miner/recipes/qwen3.8-27b-bf16-nonthinking-single-attempt-v3.json",
+    "tokenizer_artifact": "docs/miner/2026-08-20-qwen-tokenizer-counts.json",
+}
+_V4_PREREGISTRATION = Path(__file__).resolve().parents[1] / "docs/miner/2026-08-23-qwen-task5-bounded-read-v4-preregistration.json"
+
+
+def current_v4_apparatus_hashes() -> tuple[dict[str, str], str]:
+    """Recompute every active v4 apparatus identity from disk and prereg."""
+
+    try:
+        prereg = json.loads(_V4_PREREGISTRATION.read_text(encoding="utf-8"))
+        expected = {
+            key: prereg["local_apparatus_hashes"][key]["sha256"]
+            for key in _V4_APPARATUS_FILES
+        }
+        image_digest = prereg["runtime"]["image_digest"]
+    except (OSError, UnicodeError, ValueError, KeyError, TypeError) as exc:
+        raise SpecContextError("v4 preregistration apparatus identity is unavailable") from exc
+    root = _V4_PREREGISTRATION.parents[2]
+    actual = {}
+    for key, relative in _V4_APPARATUS_FILES.items():
+        target = root / relative
+        try:
+            digest = hashlib.sha256(target.read_bytes()).hexdigest()
+        except OSError as exc:
+            raise SpecContextError(f"v4 apparatus file is unavailable: {relative}") from exc
+        actual[key] = digest
+        if digest != expected[key]:
+            raise SpecContextError(f"current v4 apparatus hash differs from preregistration: {relative}")
+    if not isinstance(image_digest, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", image_digest):
+        raise SpecContextError("v4 image digest is not pinned")
+    return actual, image_digest
+
+
 def build_v4_freeze_record(
     selected_capsules: tuple[Mapping[str, Any], ...],
     contexts: Mapping[str, BoundedSpecContext],
     *,
     controller_sha256: str,
     profile_sha256: str,
+    excluded_experiments: tuple[str, ...] = (),
 ) -> dict[str, Any]:
     """Freeze selection and every context identity before a provider call."""
     if len(selected_capsules) != 3:
@@ -536,6 +591,14 @@ def build_v4_freeze_record(
     for digest, label in ((controller_sha256, "controller_sha256"), (profile_sha256, "profile_sha256")):
         if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
             raise SpecContextError(f"{label} must be a lowercase SHA-256")
+    bound_contexts = all(
+        contexts.get(row.get("sha")) is not None
+        and contexts[row.get("sha")].source_diff_sha256 is not None
+        for row in selected_capsules
+    )
+    apparatus_hashes, image_digest = current_v4_apparatus_hashes() if bound_contexts else ({}, None)
+    if bound_contexts and (controller_sha256 != apparatus_hashes["generation_controller"] or profile_sha256 != apparatus_hashes["profile"]):
+        raise SpecContextError("freeze controller/profile hashes do not match current apparatus")
     cases = []
     for row in selected_capsules:
         sha = row["sha"]
@@ -568,8 +631,9 @@ def build_v4_freeze_record(
                 "source_diff_sha256": context.source_diff_sha256,
                 "canonical_reference_diff": context.canonical_reference_diff,
                 "context_text": context.context_text,
-                "prompt": context.prompt,
-                "prompt_sha256": context.prompt_sha256,
+                "spec_prompt": context.prompt,
+                "spec_prompt_sha256": context.spec_prompt_sha256 or context.prompt_sha256,
+                "dsh_task_prompt_sha256": "0" * 64,
                 "context_sha256": context.context_sha256 or hashlib.sha256(context.context_text.encode("utf-8")).hexdigest(),
                 "tokenizer_sha256": context.tokenizer_sha256,
                 "token_ids_sha256": context.token_ids_sha256,
@@ -582,6 +646,8 @@ def build_v4_freeze_record(
                 "prompt_tokens": context.prompt_tokens,
                 "source_lines": context.source_lines,
                 "source_bytes": context.source_bytes,
+                "selected_regions": [list(region) for region in context.selected_regions],
+                "represented_paths": list(context.represented_paths),
                 "truncated": context.truncated,
             }
         )
@@ -595,6 +661,13 @@ def build_v4_freeze_record(
         "tokenizer_identity": dict(TOKENIZER_IDENTITY),
         "tokenizer_sha256": TOKENIZER_SHA256,
         "tokenizer_artifact_sha256": TOKENIZER_ARTIFACT_SHA256,
+        "apparatus_hashes": apparatus_hashes,
+        "image_digest": image_digest,
+        "fresh_selection": {
+            "excluded_capsules": sorted(PRIOR_VALID_CAPSULES),
+            "excluded_experiments": sorted(PRIOR_VALID_EXPERIMENTS | set(excluded_experiments)),
+            "prior_outcome_identities": [],
+        },
         "caps": dict(CONTEXT_LIMITS),
         "cases": cases,
     }
@@ -764,6 +837,35 @@ def _canonical_strict_diff(paths: tuple[str, ...], hunks: tuple[_StrictHunk, ...
     return "".join(rendered)
 
 
+def _validate_unified_three(
+    parent_sources: Mapping[str, bytes], hunks: tuple[_StrictHunk, ...]
+) -> None:
+    """Require canonical unified=3 context, except at exact file boundaries."""
+
+    for hunk in hunks:
+        parent_lines = parent_sources.get(hunk.path)
+        if parent_lines is None:
+            raise SpecContextError(f"source diff path is absent from the parent: {hunk.path}")
+        lines = hunk.lines
+        changed_indices = [index for index, line in enumerate(lines) if line[:1] in {"+", "-"}]
+        if not changed_indices:
+            raise SpecContextError("source diff hunk contains no changed line")
+        leading = changed_indices[0]
+        trailing = len(lines) - changed_indices[-1] - 1
+        if any(line[:1] != " " for line in lines[:leading]) or any(line[:1] != " " for line in lines[len(lines) - trailing:] if trailing):
+            raise SpecContextError("source diff hunk context is malformed")
+        old_before = sum(1 for line in lines[:leading] if line[:1] in {" ", "-"})
+        old_through_last_change = sum(
+            1 for line in lines[: len(lines) - trailing] if line[:1] in {" ", "-"}
+        )
+        changed_old_start = hunk.old_start + old_before
+        changed_old_end = hunk.old_start + old_through_last_change - 1
+        available_before = max(0, changed_old_start - 1)
+        available_after = max(0, len(parent_lines.splitlines(keepends=True)) - changed_old_end)
+        if leading != min(3, available_before) or trailing != min(3, available_after):
+            raise SpecContextError("source diff is not canonical unified=3 context")
+
+
 def _replay_strict_diff(
     parent_sources: Mapping[str, bytes],
     source_diff: str,
@@ -772,6 +874,7 @@ def _replay_strict_diff(
     paths, hunks = _strict_diff_parts(source_diff)
     if expected_paths is not None and set(paths) != set(expected_paths):
         raise SpecContextError("source diff paths do not match the frozen capsule")
+    _validate_unified_three(parent_sources, hunks)
     output: dict[str, bytes] = {}
     for path in paths:
         if path not in parent_sources:
@@ -781,8 +884,12 @@ def _replay_strict_diff(
         new_cursor = 0
         rebuilt: list[bytes] = []
         for hunk in (item for item in hunks if item.path == path):
-            if hunk.old_start != cursor + 1:
-                raise SpecContextError("source diff hunk start does not apply to the parent")
+            if hunk.old_start <= cursor:
+                raise SpecContextError("source diff hunks overlap or are out of order")
+            gap = parent_lines[cursor : hunk.old_start - 1]
+            rebuilt.extend(gap)
+            cursor = hunk.old_start - 1
+            new_cursor += len(gap)
             if hunk.new_start != new_cursor + 1:
                 raise SpecContextError("source diff new hunk start does not apply to the output")
             for raw in hunk.lines:
@@ -1056,6 +1163,7 @@ def build_bounded_spec_context_from_bundle(
         context_text=text,
         prompt=prompt,
         prompt_sha256=hashlib.sha256(prompt.encode("utf-8")).hexdigest(),
+        spec_prompt_sha256=hashlib.sha256(prompt.encode("utf-8")).hexdigest(),
         prompt_tokens=tokenized.token_count,
         source_lines=lines,
         source_bytes=byte_count,
@@ -1252,8 +1360,8 @@ def load_verified_v4_freeze(
         record = json.loads(target.read_text(encoding="utf-8"))
     except (OSError, UnicodeError, ValueError) as exc:
         raise SpecContextError("persisted v4 freeze record is unreadable") from exc
-    if not isinstance(record, dict) or record.get("schema_version") not in {1, 2}:
-        raise SpecContextError("persisted v4 freeze schema mismatch")
+    if not isinstance(record, dict) or record.get("schema_version") != 2:
+        raise SpecContextError("active v4 freeze requires schema 2")
     expected = record.get("freeze_sha256")
     body = dict(record)
     body.pop("freeze_sha256", None)
@@ -1270,6 +1378,20 @@ def load_verified_v4_freeze(
         or record.get("caps") != CONTEXT_LIMITS
     ):
         raise SpecContextError("persisted v4 context/tokenizer identity mismatch")
+    apparatus_hashes, image_digest = current_v4_apparatus_hashes()
+    if record.get("apparatus_hashes") != apparatus_hashes or record.get("image_digest") != image_digest:
+        raise SpecContextError("persisted v4 apparatus/image identity is stale")
+    if record.get("controller_sha256") != apparatus_hashes["generation_controller"] or record.get("profile_sha256") != apparatus_hashes["profile"]:
+        raise SpecContextError("persisted v4 controller/profile identity is stale")
+    fresh_selection = record.get("fresh_selection")
+    if not isinstance(fresh_selection, dict):
+        raise SpecContextError("persisted v4 fresh-selection provenance is missing")
+    if not set(PRIOR_VALID_CAPSULES).issubset(set(fresh_selection.get("excluded_capsules", ()) or ())):
+        raise SpecContextError("persisted v4 exclusion set is incomplete")
+    if not set(PRIOR_VALID_EXPERIMENTS).issubset(set(fresh_selection.get("excluded_experiments", ()) or ())):
+        raise SpecContextError("persisted v4 experiment exclusion set is incomplete")
+    if fresh_selection.get("prior_outcome_identities") != []:
+        raise SpecContextError("persisted v4 selection contains prior outcome identities")
     if expected_controller_sha256 is not None and record.get("controller_sha256") != expected_controller_sha256:
         raise SpecContextError("persisted v4 controller identity mismatch")
     if expected_profile_sha256 is not None and record.get("profile_sha256") != expected_profile_sha256:
@@ -1277,6 +1399,9 @@ def load_verified_v4_freeze(
     cases = record.get("cases")
     if not isinstance(cases, list) or len(cases) != 3:
         raise SpecContextError("persisted v4 freeze must contain exactly three cases")
+    capsule_ids = [case.get("capsule_sha") for case in cases if isinstance(case, dict)]
+    if len(capsule_ids) != 3 or len(set(capsule_ids)) != 3 or any(item in PRIOR_VALID_CAPSULES for item in capsule_ids):
+        raise SpecContextError("persisted v4 freeze has reused or prior capsule identities")
     if experiment_id == SPEC_INPUT_EXPERIMENT_ID and record.get("spec_input_experiment_id") != experiment_id:
         raise SpecContextError("persisted v4 spec freeze identity mismatch")
     if experiment_id == ALTERNATE_EXPERIMENT_ID and record.get("alternate_experiment_id") != experiment_id:
@@ -1284,7 +1409,7 @@ def load_verified_v4_freeze(
     for index, case in enumerate(cases):
         if not isinstance(case, dict):
             raise SpecContextError("persisted v4 case is malformed")
-        for field in ("capsule_sha", "parent_sha", "child_sha", "prompt_sha256", "context_sha256", "source_diff_sha256"):
+        for field in ("capsule_sha", "parent_sha", "child_sha", "spec_prompt_sha256", "dsh_task_prompt_sha256", "context_sha256", "source_diff_sha256"):
             if field.endswith("sha"):
                 _require_git_sha(case.get(field), f"case.{field}")
             elif not isinstance(case.get(field), str) or not re.fullmatch(r"[0-9a-f]{64}", case[field]):
@@ -1295,16 +1420,34 @@ def load_verified_v4_freeze(
             raise SpecContextError("persisted v4 case order/stratum mismatch")
         if len(case.get("source_paths", ())) > CONTEXT_LIMITS["regions_total"]:
             raise SpecContextError("persisted v4 case exceeds changed-path cap")
+        if case.get("represented_paths") != case.get("source_paths"):
+            raise SpecContextError("persisted v4 context does not represent every source path")
+        if isinstance(case.get("source_lines"), bool) or not isinstance(case.get("source_lines"), int) or case["source_lines"] < 0 or case["source_lines"] > CONTEXT_LIMITS["source_lines"]:
+            raise SpecContextError("persisted v4 source line cap mismatch")
+        if isinstance(case.get("source_bytes"), bool) or not isinstance(case.get("source_bytes"), int) or case["source_bytes"] < 0 or case["source_bytes"] > CONTEXT_LIMITS["source_bytes"]:
+            raise SpecContextError("persisted v4 source byte cap mismatch")
+        regions = case.get("selected_regions")
+        if not isinstance(regions, list) or len(regions) > CONTEXT_LIMITS["regions_total"]:
+            raise SpecContextError("persisted v4 total region cap mismatch")
+        region_counts = {}
+        for region in regions:
+            if not isinstance(region, list) or len(region) != 5 or region[0] not in case["source_paths"]:
+                raise SpecContextError("persisted v4 region schema mismatch")
+            if any(isinstance(region[index], bool) or not isinstance(region[index], int) for index in (1, 2)) or region[1] < 1 or region[2] < region[1] or region[2] - region[1] + 1 > 200:
+                raise SpecContextError("persisted v4 region coordinates are invalid")
+            region_counts[region[0]] = region_counts.get(region[0], 0) + 1
+        if any(count > CONTEXT_LIMITS["regions_per_path"] for count in region_counts.values()):
+            raise SpecContextError("persisted v4 per-path region cap mismatch")
         if isinstance(case.get("prompt_tokens"), bool) or not isinstance(case.get("prompt_tokens"), int) or case["prompt_tokens"] > CONTEXT_LIMITS["prompt_tokens"]:
             raise SpecContextError("persisted v4 prompt token cap mismatch")
         for field in ("subject_sha256", "source_diff_sha256", "exact_messages_sha256", "chat_template_sha256", "provenance_sha256"):
             if not isinstance(case.get(field), str) or not re.fullmatch(r"[0-9a-f]{64}", case[field]):
                 raise SpecContextError(f"case.{field} is not a SHA-256")
-        if not isinstance(case.get("context_text"), str) or not isinstance(case.get("prompt"), str):
+        if not isinstance(case.get("context_text"), str) or not isinstance(case.get("spec_prompt"), str):
             raise SpecContextError("persisted v4 rendered context/prompt is missing")
         if hashlib.sha256(case["context_text"].encode("utf-8")).hexdigest() != case["context_sha256"]:
             raise SpecContextError("persisted v4 context hash mismatch")
-        if hashlib.sha256(case["prompt"].encode("utf-8")).hexdigest() != case["prompt_sha256"]:
+        if hashlib.sha256(case["spec_prompt"].encode("utf-8")).hexdigest() != case["spec_prompt_sha256"]:
             raise SpecContextError("persisted v4 prompt hash mismatch")
         if not isinstance(case.get("canonical_reference_diff"), str) or hashlib.sha256(case["canonical_reference_diff"].encode("utf-8")).hexdigest() != case["source_diff_sha256"]:
             raise SpecContextError("persisted v4 source diff hash mismatch")
@@ -1321,6 +1464,11 @@ def load_verified_v4_freeze(
                     raise SpecContextError(f"persisted v4 {map_name} digest mismatch: {path_name}")
         if isinstance(case.get("token_ids_count"), bool) or not isinstance(case.get("token_ids_count"), int) or case["token_ids_count"] < 0:
             raise SpecContextError("persisted v4 token ID count is invalid")
+        for field in ("token_ids_sha256", "exact_messages_sha256", "chat_template_sha256"):
+            if not isinstance(case.get(field), str) or not re.fullmatch(r"[0-9a-f]{64}", case[field]):
+                raise SpecContextError(f"persisted v4 {field} is invalid")
+        if case.get("tokenizer_sha256") != TOKENIZER_SHA256:
+            raise SpecContextError("persisted v4 case tokenizer identity mismatch")
         if case.get("lint_version") != LINT_V2_VERSION or case.get("lint_sha256") != prompts.SPEC_LEAK_LINT_V2_SHA256:
             raise SpecContextError("persisted v4 lint identity mismatch")
     return record

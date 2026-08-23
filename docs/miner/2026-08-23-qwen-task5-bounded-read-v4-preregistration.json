@@ -54,7 +54,7 @@
     "version": "bounded-spec-context-v4",
     "allowed": ["commit_subject", "source_only_reference_diff_hunks", "buggy_parent_source_around_hunks"],
     "forbidden": ["tests", "oracle", "test_patch", "hidden_ids", "history", "model_outputs"],
-    "diff": "canonical unified=3 hunks",
+    "diff": "canonical unified=3 hunks; require three context lines when available; copy parent gaps between distant hunks; reject overlap/order/count/context/child mismatch",
     "module_window_lines_each_side": 10,
     "oversized_definition_window_lines_each_side": 40,
     "function_class_region_max_lines": 200,
@@ -68,9 +68,12 @@
     "split_and_concatenate": false
   },
   "v4_dispatch": {
-    "required_persisted_record": "BoundedSpecContext freeze with exact rendered prompt/context and freeze_sha256",
+    "required_persisted_record": "schema-2 BoundedSpecContext freeze with exact rendered prompt/context and freeze_sha256",
     "provider_start_order": "verify freeze, exact git parent/child source bytes, replay canonical source diff, then construct provider",
     "source_binding": ["capsule_sha256", "parent_sha256", "child_sha256", "parent_file_sha256", "child_file_sha256", "source_diff_sha256"],
+    "prompt_identity": {"direct_qwen": "spec_prompt_sha256", "bounded_dsh": "dsh_task_prompt_sha256", "same_field_reuse": false},
+    "contract_schema": {"historical": 2, "active_v4": 3, "v4_context_exact": true},
+    "terminal_snapshot": ["spec_prompt_sha256", "dsh_task_prompt_sha256", "contract_sha256", "snapshot_sha256"],
     "tokenizer_call": "pinned Qwen messages through apply_chat_template(tokenize=true, add_generation_prompt=true, enable_thinking=false), sequence[int] only",
     "lint_post_output_only": true,
     "v1_v3_handoffs_accepted": false
@@ -88,10 +91,11 @@
   },
   "local_apparatus_hashes": {
     "prompt_builder": {"path": "miner/prompts.py", "sha256": "8227291a983768f115a8dbe4fd3c71a6eedab3726106b5d74b5968b7fa27ec5c"},
-    "bounded_spec_context": {"path": "miner/qwen_spec_context.py", "sha256": "8dc5cd3bb261d32d71add861233b0a7430d5ab110c519866b65bb9e732f7825c"},
-    "generation_controller": {"path": "miner/generate.py", "sha256": "05e89bdabb92915d1316585304f7adb508853b94b02a16da134dded32e817a4f"},
-    "bounded_read_controller": {"path": "miner/deepseek_harness.py", "sha256": "b0bf1d1fbcdd49cd842c5b02606d0b5e517917c499a45d5009b8aed37c738da8"},
-    "bounded_read_core": {"path": "ops/dsh/benchme-bounded-read-core.mjs", "sha256": "e0daacac5010dcf0e68378cec7a2dd245fbd990dae5d0a472813f7112c2e4b67"},
+    "bounded_spec_context": {"path": "miner/qwen_spec_context.py", "sha256": "e49e63d71fb1c3369bd3deeea3fe1cd43f29c4ca75bc39370675f56da7c3be33"},
+    "generation_controller": {"path": "miner/generate.py", "sha256": "e6050f7774d876cd832e252ca34cb2526dc6cb49e81dc7eee775c86b061c2d53"},
+    "bounded_read_controller": {"path": "miner/deepseek_harness.py", "sha256": "7d29ad0e18b5a07e926a5f3e64b126d9791a799bcbde52235c25e5c47f2e26ad"},
+    "bounded_read_core": {"path": "ops/dsh/benchme-bounded-read-core.mjs", "sha256": "e3c4d95f843f0acd4675b566639980301b4aaa6e86dbd7672ced60bd09931126"},
+    "budget_plugin": {"path": "ops/dsh/benchme-budget-plugin.mjs", "sha256": "3c79151f89c53c1dc0e7949bc48e3746116bb42092b7b7a0fd203f8763c2c65b"},
     "profile": {"path": "ops/dsh/benchme.cordis.bounded-read.patch.yml", "sha256": "5db7cbea3e054ffa45b2257a99e5bdd1a7ec8584531de58ba3c56bd8c95b53a4"},
     "recipe": {"path": "miner/recipes/qwen3.8-27b-bf16-nonthinking-single-attempt-v3.json", "sha256": "5362a3ec31a6e0a1aec1dc5b85a5f52927b1f2403bf17ba64b52538401a1b57e"},
     "tokenizer_artifact": {"path": "docs/miner/2026-08-20-qwen-tokenizer-counts.json", "sha256": "e3bb41f48809b87db1e237d969aae24299ba937550f0f9a6544181434da2e844"}

@@ -285,6 +285,37 @@ tests, followed by `12 passed, 79 deselected` for the selected context,
 generation, and bounded-read identity union. Full suite and live calls were not
 run.
 
+## 2026-08-23 — Task 5 v4 spec-context review fix round 2 (local only)
+
+Starting from `e6625d3`, this tests-first wave kept all v4/v1-v3 evidence
+immutable and made no model, SSH, Lambda, full-suite, Task 6, or live-root
+operation. The active v4 IDs remain unchanged.
+
+The active bounded-read contract now separates `spec_prompt_sha256` for the
+direct Qwen specification prompt from `dsh_task_prompt_sha256` for the later
+bounded-read task. Historical schema-2 contracts retain their old generic
+`prompt_sha256` path; active v4 uses exact schema 3 and an exact
+`v4_spec_context` object. Both prompt identities are independently carried
+through handoff, contract, plan, case identity, and terminal snapshot.
+
+Canonical source replay now enforces unified=3 context except at exact file
+boundaries, validates old/new hunk counts and parent context, copies unchanged
+gaps between distant hunks, and rejects overlap, order, tamper, and child
+reproduction failures. Freeze loading is schema-2-only for active v4, checks
+fresh-selection exclusion/provenance, all caps and hashes, and recomputes the
+current Python/Node/profile/recipe/tokenizer/image apparatus against the v4
+preregistration before provider construction. Python and Node validate the
+same v4 handoff/source/raw-hash bindings; terminal parsing binds both prompt
+hashes.
+
+RED: the new round-2 Python tests initially failed on distant replay, the old
+v4 identity schema, and stale/apparatus-free freeze records; Node initially
+rejected the wished-for active v4 identity schema. GREEN: focused Python
+verification `126 passed, 1 skipped`; focused Node verification `32 passed`.
+Compile, Node syntax, prereg JSON, and diff checks passed. The shared budget
+plugin hash was updated in its two owning historical preregistrations after
+the terminal schema addition; no prior outcome was altered.
+
 ## 2026-08-23 — Task 5 v4 spec-context review fix round 1 (local only)
 
 Starting from `a14096b`, this tests-first review wave preserved all v1-v3

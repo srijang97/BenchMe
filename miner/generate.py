@@ -1013,8 +1013,8 @@ def _prepare_qwen_contexts(capsules, validated_records, frozen_source, family, v
             if v4_case is not None and v4_bundle is not None:
                 spec_ref_diff = v4_bundle.source_diff
                 spec_regions_text = v4_case["context_text"]
-                spec_prompt = v4_case["prompt"]
-                if hashlib.sha256(spec_prompt.encode("utf-8")).hexdigest() != v4_case["prompt_sha256"]:
+                spec_prompt = v4_case["spec_prompt"]
+                if hashlib.sha256(spec_prompt.encode("utf-8")).hexdigest() != v4_case["spec_prompt_sha256"]:
                     raise ValueError("v4 freeze prompt hash mismatch")
             else:
                 spec_ref_diff = validate.make_patch(record.REPO, parent, sha, code_paths)
@@ -1327,9 +1327,14 @@ def _persist_qwen_spec_outcome(outcome, context, metadata, run, specs_root):
                 "task6_importable": False,
                 "context_version": qwen_spec_context.CONTEXT_VERSION,
                 "context_sha256": context.v4_case["context_sha256"],
+                "spec_prompt_sha256": context.v4_case["spec_prompt_sha256"],
+                "dsh_task_prompt_sha256": "0" * 64,
                 "provenance_sha256": context.v4_case["provenance_sha256"],
                 "source_diff_sha256": context.v4_case["source_diff_sha256"],
                 "freeze_sha256": context.v4_case["freeze_sha256"],
+                "source_paths": list(context.v4_case["source_paths"]),
+                "parent_file_sha256": dict(context.v4_case["parent_file_sha256"]),
+                "child_file_sha256": dict(context.v4_case["child_file_sha256"]),
                 "spec_sha256": hashlib.sha256(
                     str(spec_data.get("spec") or "").encode("utf-8")
                 ).hexdigest(),

@@ -132,6 +132,8 @@ export function apply(ctx, config) {
                 schema_version: { type: 'integer' },
                 session_id: { type: 'string' },
                 contract_sha256: { type: 'string' },
+                spec_prompt_sha256: { type: 'string' },
+                dsh_task_prompt_sha256: { type: 'string' },
                 snapshot_sha256: { type: 'string' },
                 counters: {
                   type: 'object',

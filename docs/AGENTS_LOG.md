@@ -2614,3 +2614,24 @@ rejects generic/non-durable handoffs.
 Focused GREEN evidence: Python `134 passed, 1 skipped` across review,
 context, generation, and DSH contract/pipeline tests; Node `30 passed` across
 bounded-read, batch, and budget tests. Raw evidence is untouched.
+
+## Codex Agent 9 — 2026-08-23 — v4 spec-context review fix round 2
+
+Starting from `e6625d3`, implemented the tests-first identity, strict replay,
+freeze, and handoff cross-binding wave. Active v4 now carries independent
+`spec_prompt_sha256` and `dsh_task_prompt_sha256` identities through the
+handoff, schema-3 contract, plan, case identity, and terminal snapshot;
+historical schema-2 behavior remains separate. Canonical unified=3 replay
+validates counts/context, copies distant unchanged parent gaps, and rejects
+overlap, order, unified-0, tampering, and non-reproducing child output.
+
+The active freeze loader is schema-2-only, requires fresh-selection exclusions,
+all persisted cap/hash identities, and recomputed current Python/Node/profile/
+recipe/tokenizer/image hashes before provider construction. Python and Node
+validate the same durable v4 handoff and source/raw-hash bindings. No live
+call, SSH/Lambda activity, full suite, Task 6, or historical outcome rewrite
+occurred.
+
+Focused GREEN evidence: Python `126 passed, 1 skipped`; Node `32 passed`.
+Pycompile, Node syntax, preregistration JSON, and diff checks passed; raw
+evidence is untouched.

@@ -94,7 +94,10 @@ legitimate prose containing those words is not scanned or rejected.
 
 For the active v4 alternate, the DSH contract is schema 3 and adds a
 `v4_spec_context` object plus child/source-diff/context/provenance/freeze
-identities. Its durable handoff must be Qwen, clear, lint-v2-clean,
+identities. It separates `spec_prompt_sha256` (the persisted direct-Qwen
+prompt) from `dsh_task_prompt_sha256` (the rendered bounded-read task); both
+are independently bound in the handoff, contract, plan, and terminal
+snapshot. Its durable handoff must be Qwen, clear, lint-v2-clean,
 single-attempt, terminal, and `task6_importable=false`; a generic nonempty
 specification or any v1-v3 handoff is rejected before DSH startup.
 
@@ -168,12 +171,23 @@ Secondary omissions have explicit deterministic markers. A required path or
 token budget that cannot fit is `context_overflow` before the provider and
 makes that capsule ineligible with zero calls.
 
+The persisted v4 freeze is schema 2 only. Its loader recomputes the active
+lint, tokenizer, Python/Node controller, profile, recipe, tokenizer-artifact,
+and pinned image identities from disk/preregistration before provider
+construction; schema 1, stale hashes, incomplete exclusion provenance, and
+prior outcome identities fail closed.
+
 The controller obtains both parent and child bytes from the exact frozen Git
 objects named by the capsule, recomputes every per-path hash, and replays the
 Git diff against the parent before freezing it. Header paths, hunk starts,
 counts, body lines, and complete child bytes must all match. The v4 dispatch
 loader requires this persisted freeze record and passes its exact rendered
 prompt; the legacy arbitrary-text builder is not a dispatch fallback.
+
+Canonical unified=3 requires three context lines on each side whenever the
+parent has them; exact file boundaries may naturally provide fewer. Distant
+hunks copy unchanged parent gaps, while overlap, reordering, count, context,
+or child-reproduction mismatches are rejected.
 
 The tokenizer identity is pinned to Qwen/Qwen3.8-27B revision
 `1d4bf0f2ff6012fd82039f2fa52739d0dd7c60c0`, vLLM `0.27.1` commit

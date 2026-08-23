@@ -99,7 +99,7 @@
   },
   "local_apparatus_hashes": {
     "dockerfile": {"path": "ops/dsh/Dockerfile", "sha256": "54bc3d10a0574d51ec06950f9ad1b17582b0ec05816474cd54726d4f9235f96a"},
-    "plugin": {"path": "ops/dsh/benchme-budget-plugin.mjs", "sha256": "ccf9154036f399f4d108d98f7ef5750c8fa06034208225cb1c7603778c07a332"},
+    "plugin": {"path": "ops/dsh/benchme-budget-plugin.mjs", "sha256": "3c79151f89c53c1dc0e7949bc48e3746116bb42092b7b7a0fd203f8763c2c65b"},
     "bounded_read_core": {"path": "ops/dsh/benchme-bounded-read-core.mjs", "sha256": "817f3027a4618128cb1ed1622212f9614b7f65ebc2420db45642fd551f0ab7af"},
     "profile": {"path": "ops/dsh/benchme.cordis.bounded-read.patch.yml", "sha256": "5db7cbea3e054ffa45b2257a99e5bdd1a7ec8584531de58ba3c56bd8c95b53a4"},
     "controller": {"path": "miner/deepseek_harness.py", "sha256": "59e44f6e4f655b4ba1f9eb96a90468755259d94ce7876662491835abd97155ff"},
