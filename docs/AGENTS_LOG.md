@@ -41,6 +41,17 @@ model-independent.
 
 ## Session register
 
+### codex agent 9 - 2026-08-23 (Task 5 Qwen specification/DSH/semantic gate)
+
+- **Model / surface**: GPT-5 via Codex desktop.
+- **Scope**: Execute the fresh three-case Task 5 Qwen spec canary, validator controls, jobs=4 DSH alternate gate, matched semantic treatments, audit, shutdown, and decision handoff.
+- **Inputs read**: applicable design/plan/brief/preregistration, Qwen/DSH controllers and runbooks, prior DSH/custom-agentic evidence, validator records, and the frozen three-case source metadata.
+- **Artifacts produced**: `docs/miner/qwen-pipeline-development-ledger.md`, ignored Task 5 raw evidence under `miner/out/qwen-pipeline-rd/`, DSH host-Node portability fixes in `ops/dsh/run_case.sh` and `ops/dsh/run_batch.sh` with focused tests, and the ignored council decision request.
+- **Decisions made**: preserve validator instability and the semantic DSH case-id deviation as apparatus contamination; accept the 3/3 spec canary; fail the alternate gate at structural 1/3/source-level 1/3 and latency p95 197.115 s; select direct semantic treatment by valid plausible-wrong count 2 vs 1 but fail its 2/3 structural gate; block Task 6; stop live tuning.
+- **Conclusions overturned**: none; the fresh evidence did not support the preregistered quality gates.
+- **Open questions left**: Opus/Sol must rule on whether the large/multi-file DSH failures require a task-contract/runtime redesign or a new fresh panel. The current tool surface did not expose thread-message dispatch, so no external council message was sent.
+- **Cost / effort**: Lambda estimate approximately `$2.00` at `$2.29/GPU-hour`; Qwen call cost fields `$0.00`. Focused DSH launcher tests: `9 passed`; no full suite, push, PR, merge, or Task 6.
+
 ### codex agent 8 - 2026-08-22 (Task 4 Qwen launcher contract reconciliation)
 
 - **Model / surface**: GPT-5 via Codex desktop.

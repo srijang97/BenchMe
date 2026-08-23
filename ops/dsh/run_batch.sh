@@ -7,6 +7,38 @@ output_root=${3:?usage: run_batch.sh JOBS MANIFEST OUTPUT_ROOT}
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 run_case_command=${RUN_CASE_COMMAND:-"$script_dir/run_case.sh"}
 
+run_node() {
+  if command -v node >/dev/null 2>&1 && node --version >/dev/null 2>&1; then
+    node --input-type=module
+    return
+  fi
+  : "${DSH_IMAGE:?DSH_IMAGE must be supplied when host node is unavailable}"
+  local path_hint=${MANIFEST_PATH:-${AGGREGATE_PATH:-$output_root}}
+  local mount_root
+  mount_root=$(cd -- "$(dirname -- "$path_hint")" && pwd -P)
+  local env_args=()
+  local name
+  for name in MANIFEST_PATH NORMALIZED_PATH AGGREGATE_PATH CASES_PATH BATCH_JOBS CASE_RESULT CASE_ID EXIT_CODE WORKSPACE_ROOT EVIDENCE_ROOT; do
+    if [[ -n "${!name+x}" ]]; then
+      env_args+=("-e" "$name=${!name}")
+    fi
+  done
+  local script_path
+  script_path=$(mktemp "$mount_root/.benchme-node-XXXXXX.mjs")
+  cat > "$script_path"
+  local status
+  if docker run --rm --network none --read-only --user 0:0 \
+    -v "$mount_root:$mount_root:rw" \
+    "${env_args[@]}" \
+    --entrypoint node "$DSH_IMAGE" "$script_path"; then
+    status=0
+  else
+    status=$?
+  fi
+  rm -f -- "$script_path"
+  return "$status"
+}
+
 case "$jobs" in
   1|2|4) ;;
   *) echo 'jobs must be one of 1, 2, or 4' >&2; exit 2 ;;
@@ -24,7 +56,7 @@ trap 'rm -rf -- "$tmp_root"' EXIT
 
 # Normalize JSONL once, preserving input order and avoiding jq as an extra
 # operator dependency. Every case is validated before any case is launched.
-MANIFEST_PATH="$manifest" NORMALIZED_PATH="$tmp_root/manifest.tsv" node --input-type=module <<'NODE'
+MANIFEST_PATH="$manifest" NORMALIZED_PATH="$tmp_root/manifest.tsv" run_node <<'NODE'
 import { readFileSync, writeFileSync } from 'node:fs'
 
 const input = readFileSync(process.env.MANIFEST_PATH, 'utf8')
@@ -78,7 +110,7 @@ run_one() {
     exit_code=$?
     set -e
   fi
-  CASE_RESULT="$case_root/result.json" CASE_ID="$case_id" EXIT_CODE="$exit_code" WORKSPACE_ROOT="$staged_workspace" EVIDENCE_ROOT="$evidence_root" node --input-type=module <<'NODE'
+  CASE_RESULT="$case_root/result.json" CASE_ID="$case_id" EXIT_CODE="$exit_code" WORKSPACE_ROOT="$staged_workspace" EVIDENCE_ROOT="$evidence_root" run_node <<'NODE'
 import { readFileSync, statSync, writeFileSync } from 'node:fs'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 
@@ -148,7 +180,7 @@ for pid in "${pids[@]}"; do
 done
 
 set +e
-AGGREGATE_PATH="$output_root/aggregate.json" NORMALIZED_PATH="$tmp_root/manifest.tsv" CASES_PATH="$output_root/cases" BATCH_JOBS="$jobs" node --input-type=module <<'NODE'
+AGGREGATE_PATH="$output_root/aggregate.json" NORMALIZED_PATH="$tmp_root/manifest.tsv" CASES_PATH="$output_root/cases" BATCH_JOBS="$jobs" run_node <<'NODE'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 const rows = readFileSync(process.env.NORMALIZED_PATH, 'utf8').trim().split(/\r?\n/)

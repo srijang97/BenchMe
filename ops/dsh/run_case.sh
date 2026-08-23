@@ -75,7 +75,28 @@ mkdir -p "$raw_dir"
 if test -d "$output_dir/dsh-home/sessions"; then
   cp -a -- "$output_dir/dsh-home/sessions"/. "$raw_dir"/
 fi
-OUTPUT_DIR="$output_dir" EXIT_CODE="$status" DSH_RUN_FAMILY="$DSH_FAMILY" node --input-type=module <<'NODE'
+run_terminal_finalizer() {
+  if command -v node >/dev/null 2>&1 && node --version >/dev/null 2>&1; then
+    node --input-type=module
+  else
+    local script_path
+    script_path=$(mktemp "$output_dir/.benchme-node-XXXXXX.mjs")
+    cat > "$script_path"
+    local finalizer_status
+    if docker run --rm --network none --read-only \
+      -v "$output_dir:/evidence:rw" \
+      -v "$script_path:/script.mjs:ro" \
+      -e OUTPUT_DIR=/evidence -e "EXIT_CODE=$status" -e "DSH_RUN_FAMILY=$DSH_FAMILY" \
+      --entrypoint node "$DSH_IMAGE" /script.mjs; then
+      finalizer_status=0
+    else
+      finalizer_status=$?
+    fi
+    rm -f -- "$script_path"
+    return "$finalizer_status"
+  fi
+}
+OUTPUT_DIR="$output_dir" EXIT_CODE="$status" DSH_RUN_FAMILY="$DSH_FAMILY" run_terminal_finalizer <<'NODE'
 import { readdir, stat, writeFile } from 'node:fs/promises'
 import { join, relative } from 'node:path'
 

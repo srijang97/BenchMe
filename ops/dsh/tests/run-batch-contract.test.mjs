@@ -167,3 +167,106 @@ test('run_case records apparatus when the zero-exit container has no raw session
   assert.deepEqual(terminal.raw_session_files, [])
   assert.doesNotMatch(await readFile(calls, 'utf8'), /docker run/)
 })
+
+test('run_case uses the pinned image for terminal finalization when host node is unavailable', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'benchme-node-fallback-'))
+  const workspace = join(root, 'workspace')
+  const output = join(root, 'output')
+  const prompt = join(root, 'prompt')
+  await mkdir(workspace)
+  await mkdir(output)
+  await writeFile(prompt, 'tripwire')
+  const fakeBin = join(root, 'bin')
+  await mkdir(fakeBin)
+  const fakeDocker = join(fakeBin, 'docker')
+  await writeFile(fakeDocker, `#!/usr/bin/env bash
+set -euo pipefail
+if [[ "$1 $2" == "network inspect" ]]; then printf 'true\\n'; exit 0; fi
+if [[ "$1" == "inspect" ]]; then printf 'private-net\\n'; exit 0; fi
+if [[ "$1" == "run" ]]; then
+  host_evidence="$FAKE_EVIDENCE"
+  host_sessions="$FAKE_EVIDENCE/dsh-home"
+  host_script=''
+  has_node=false
+  previous=''
+  for arg in "$@"; do
+    if [[ "$previous" == '-v' && "$arg" == *':/script.mjs:ro' ]]; then host_script="\${arg%%:/script.mjs:ro}"; fi
+    if [[ "$arg" == '--entrypoint' ]]; then previous='--entrypoint'; continue; fi
+    if [[ "$arg" == 'OUTPUT_DIR=/evidence' ]]; then has_node=true; fi
+    previous="$arg"
+  done
+  if [[ "$has_node" == true ]]; then
+    if [[ "\${!#}" == '--input-type=module' ]]; then exit 1; fi
+    OUTPUT_DIR="$host_evidence" "$REAL_NODE" "$host_script"; exit $?
+  fi
+  mkdir -p "$host_sessions/sessions"
+  printf '{"session":true}\\n' > "$host_sessions/sessions/session.jsonl"
+  exit 0
+fi
+exit 2
+`)
+  const fakeNode = join(fakeBin, 'node')
+  await writeFile(fakeNode, '#!/usr/bin/env bash\nexit 127\n')
+  const fakeChown = join(fakeBin, 'chown')
+  await writeFile(fakeChown, '#!/usr/bin/env bash\nexit 0\n')
+  await chmod(fakeDocker, 0o755)
+  await chmod(fakeNode, 0o755)
+  await chmod(fakeChown, 0o755)
+  const env = {
+    ...process.env,
+    PATH: `${bashPath(fakeBin)}:${process.env.PATH}`,
+    REAL_NODE: bashPath(process.execPath),
+    FAKE_EVIDENCE: bashPath(output),
+    DSH_IMAGE: 'pinned-image',
+    DSH_PROFILE: bashPath(prompt),
+    VLLM_CONTAINER: 'benchme-qwen38',
+  }
+  const result = await run(BASH, [bashPath(join(ROOT, 'run_case.sh')), bashPath(workspace), bashPath(prompt), bashPath(output), 'unused-image', 'private-net'], { env })
+  assert.equal(result.code, 0, result.stderr + result.stdout)
+  const terminal = JSON.parse(await readFile(join(output, 'terminal.json'), 'utf8'))
+  assert.equal(terminal.status, 'complete', JSON.stringify(terminal))
+  assert.equal(terminal.terminal, true)
+  assert.deepEqual(terminal.raw_session_files, ['raw-sessions/session.jsonl'])
+})
+
+test('batch launcher uses the pinned image for JSON processing when host node is unavailable', async () => {
+  const { root, manifest } = await fixture()
+  const fakeBin = join(root, 'bin')
+  await mkdir(fakeBin)
+  const fakeNode = join(fakeBin, 'node')
+  await writeFile(fakeNode, '#!/usr/bin/env bash\nexit 127\n')
+  const fakeDocker = join(fakeBin, 'docker')
+  await writeFile(fakeDocker, `#!/usr/bin/env bash
+set -euo pipefail
+if [[ "$1" == "run" ]]; then
+  has_node=false
+  previous=''
+  for arg in "$@"; do
+    if [[ "$arg" == '--entrypoint' ]]; then previous='--entrypoint'; continue; fi
+    if [[ "$previous" == '--entrypoint' && "$arg" == 'node' ]]; then has_node=true; fi
+    previous="$arg"
+  done
+  if [[ "$has_node" == true ]]; then "$REAL_NODE" "\${!#}"; exit $?; fi
+fi
+exit 2
+`)
+  const fakeRunCase = join(root, 'fake-run-case.sh')
+  await writeFile(fakeRunCase, '#!/usr/bin/env bash\nset -euo pipefail\nmkdir -p "$3/raw-sessions"\nprintf \'{"session":true}\\n\' > "$3/raw-sessions/session.jsonl"\nprintf \'{"schema_version":1,"status":"complete","terminal":true,"exit_code":0,"family":"alternate","raw_session_files":["raw-sessions/session.jsonl"]}\\n\' > "$3/terminal.json"\n')
+  await chmod(fakeNode, 0o755)
+  await chmod(fakeDocker, 0o755)
+  await chmod(fakeRunCase, 0o755)
+  const output = join(root, 'out')
+  const result = await run(BASH, [bashPath(RUN_BATCH), '2', bashPath(manifest), bashPath(output)], {
+    env: {
+      ...process.env,
+      PATH: `${bashPath(fakeBin)}:${process.env.PATH}`,
+      REAL_NODE: bashPath(process.execPath),
+      DSH_IMAGE: 'pinned-image',
+      RUN_CASE_COMMAND: bashPath(fakeRunCase),
+    },
+  })
+  assert.equal(result.code, 0, result.stderr + result.stdout)
+  const aggregate = JSON.parse(await readFile(join(output, 'aggregate.json'), 'utf8'))
+  assert.equal(aggregate.all_terminal_records, true)
+  assert.equal(aggregate.cases.length, 3)
+})
