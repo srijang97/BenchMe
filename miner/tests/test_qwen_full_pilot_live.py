@@ -55,6 +55,16 @@ def test_live_root_must_be_absent_before_creation(tmp_path: Path):
         live.require_absent_root(root)
 
 
+def test_attempted_empty_root_gets_a_fresh_versioned_physical_root(tmp_path: Path):
+    root = tmp_path / "qwen38-full30-standard-dsh-v1"
+    root.mkdir()
+
+    fresh = live.choose_local_root(root)
+
+    assert fresh == tmp_path / "qwen38-full30-standard-dsh-v1-r2"
+    assert not fresh.exists()
+
+
 def test_terminal_accounting_requires_all_186_unique_logical_keys():
     plan = pilot.build_full_pilot_plan()
     rows = [key.as_mapping() | {"terminal": True} for key in plan.logical_keys]

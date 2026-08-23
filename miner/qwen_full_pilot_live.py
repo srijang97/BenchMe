@@ -80,6 +80,21 @@ def require_absent_root(path: str | Path) -> Path:
     return root
 
 
+def choose_local_root(path: str | Path) -> Path:
+    """Preserve an empty pre-outcome attempt and choose the next physical root."""
+
+    root = Path(path)
+    if not root.exists() and not root.is_symlink():
+        return require_absent_root(root)
+    if not root.is_dir() or any(root.iterdir()):
+        raise FileExistsError(f"refusing existing live root: {root}")
+    for index in range(2, 100):
+        candidate = root.parent / f"{root.name}-r{index}"
+        if not candidate.exists() and not candidate.is_symlink():
+            return require_absent_root(candidate)
+    raise FileExistsError(f"no fresh versioned live root is available below: {root.parent}")
+
+
 def select_fresh_callable_specs(
     plan: qwen_full_pilot.FullPilotPlan,
     fresh_source: Any,
@@ -490,7 +505,7 @@ def run_live(
 ) -> dict[str, Any]:
     """Execute the frozen sequence once and always perform service cleanup."""
 
-    local_root = require_absent_root(config.local_root)
+    local_root = choose_local_root(config.local_root)
     inference_root = qwen_pipeline.ROOT / "out" / "inference" / EXPERIMENT_ID
     if inference_root.exists():
         raise FileExistsError(f"refusing existing Qwen inference root: {inference_root}")
@@ -653,6 +668,7 @@ __all__ = [
     "LiveConfig",
     "REMOTE_LIVE_ROOT",
     "audit_terminal_accounting",
+    "choose_local_root",
     "main",
     "partition_tripwire",
     "render_remote_manifest",
