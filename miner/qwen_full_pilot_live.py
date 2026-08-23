@@ -381,6 +381,19 @@ def _remote_root_choice(key: str, host: str) -> PurePosixPath:
     raise RuntimeError("no fresh versioned remote root is available below /opt/benchme/runs")
 
 
+def _inspect_qwen_network_membership(key: str, host: str) -> subprocess.CompletedProcess[str]:
+    command = f"sudo -n docker inspect --format '{{{{json .NetworkSettings.Networks}}}}' {shlex.quote(DSH_CONTAINER)}"
+    for attempt in range(2):
+        result = _run_ssh(key, host, command, timeout=120)
+        if result.returncode == 0:
+            return result
+        detail = " ".join((result.stderr or result.stdout or "").split()).lower()
+        if attempt == 1 or "timed out" not in detail:
+            return result
+        time.sleep(5)
+    raise AssertionError("unreachable")
+
+
 def _remote_network_and_qwen(
     key: str,
     host: str,
@@ -435,7 +448,7 @@ def _remote_network_and_qwen(
         _require_remote_ok(start, "pinned Qwen start")
         operations.append({"action": "qwen_start", "returncode": start.returncode})
 
-    membership = _run_ssh(key, host, f"sudo -n docker inspect --format '{{{{json .NetworkSettings.Networks}}}}' {shlex.quote(DSH_CONTAINER)}")
+    membership = _inspect_qwen_network_membership(key, host)
     _require_remote_ok(membership, "Qwen network membership inspection")
     try:
         memberships = json.loads(membership.stdout.strip() or "{}")

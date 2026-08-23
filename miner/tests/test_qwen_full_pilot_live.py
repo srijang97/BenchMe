@@ -261,6 +261,27 @@ def test_start_tunnel_waits_for_local_forward_listener(monkeypatch):
     assert len(attempts) == 2
 
 
+def test_qwen_network_membership_probe_retries_ssh_transport_timeout(monkeypatch):
+    calls = []
+    responses = [
+        subprocess.CompletedProcess([], 255, "", "ssh: connect to host timed out"),
+        subprocess.CompletedProcess([], 0, '{"benchme-qwen-private": {}}', ""),
+    ]
+
+    def fake_ssh(key, host, command, **kwargs):
+        calls.append((key, host, command, kwargs))
+        return responses.pop(0)
+
+    monkeypatch.setattr(live, "_run_ssh", fake_ssh)
+    monkeypatch.setattr(live.time, "sleep", lambda _seconds: None)
+
+    result = live._inspect_qwen_network_membership("key", "ubuntu@host")
+
+    assert result.returncode == 0
+    assert len(calls) == 2
+    assert all(call[3]["timeout"] == 120 for call in calls)
+
+
 def test_nonrunning_named_qwen_container_is_rechecked_and_removed_before_start(monkeypatch):
     calls = []
 
