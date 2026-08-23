@@ -32,6 +32,13 @@
             reasoningEfforts: false
 - id: llm-retry
   disabled: true
+- id: session-telemetry-otel
+  disabled: true
+- id: session-persistence-jsonl
+  config:
+    root: !!js dshHomePath('sessions')
+    compression: none
+    packChunks: false
 - id: tool-subagent
   disabled: true
 - id: tool-subagent-fork
@@ -44,6 +51,10 @@
   disabled: false
 - id: tool-str-replace-editor
   disabled: false
+- id: tool-fs
+  disabled: true
+- id: tool-fs-search
+  disabled: true
 - id: tool-pwsh
   disabled: true
 - id: tool-web

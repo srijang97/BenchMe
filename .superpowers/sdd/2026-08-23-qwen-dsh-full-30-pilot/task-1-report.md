@@ -41,3 +41,21 @@ IMPLEMENTED — local, offline-only Task 1 changes. No SSH, Lambda, Docker servi
 
 - The standard launcher is contract-tested only; it was not executed against Docker or a model, per the explicit boundary.
 - `miner/deepseek_harness.py` required no production edit for the focused Task 1 contracts and was compile-checked only.
+
+## Review-fix report
+
+Status: REVIEW FINDINGS ADDRESSED locally; no live Docker/model/SSH/Lambda actions.
+
+Fixes: standard launch now requires the preregistered image digest, verifies an internal network and vLLM membership, persists before/after manifests, copies raw sessions, enforces the write allowlist, and emits terminal evidence. Batch validation now rejects malformed/duplicate/unsafe/empty JSONL cases, stages per-case roots, associates result records with IDs, and emits `aggregate.json`. The full profile restores uncompressed JSONL session persistence, disabled OTEL telemetry, Bash/editor exposure, disabled retries/jobs/subagents, and the family terminal plugin. Full-source requests now optionally bind canonical source-tree hashes; unknown treatment names are rejected.
+
+Focused RED: new behavior tests failed on unknown treatment and absent source-hash validation before the fixes.
+
+Focused GREEN:
+
+- `python -m pytest miner/tests/test_dsh_full_pilot.py -q` — 6 passed.
+- `node --test ops/dsh/tests/full-pilot-contract.test.mjs` — 2 passed, 0 failed.
+- `git diff --check` — passed.
+
+Head after this fix commit: `96fc858`.
+
+Remaining concern: launchers were not run against Docker or a model, per the explicit prohibition; the tests exercise contract content and controller-side validation only.

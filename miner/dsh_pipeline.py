@@ -155,6 +155,8 @@ class FullSourceSemanticRequest:
     buggy_parent_source: Mapping[str, bytes]
     gold_applied_source: Mapping[str, bytes]
     allowed_write_paths: tuple[str, ...]
+    buggy_parent_source_sha256: str | None = None
+    gold_applied_source_sha256: str | None = None
 
     def __post_init__(self) -> None:
         _git_sha(self.capsule_sha, "capsule_sha")
@@ -176,6 +178,12 @@ class FullSourceSemanticRequest:
         touched = tuple(sorted(path for path in gold if buggy[path] != gold[path]))
         if not touched or tuple(sorted(self.allowed_write_paths)) != touched:
             raise ValueError("allowed_write_paths must equal gold-touched source paths")
+        def tree_hash(tree: Mapping[str, bytes]) -> str:
+            payload = b"".join(path.encode() + b"\0" + tree[path] for path in sorted(tree))
+            return hashlib.sha256(payload).hexdigest()
+        for value, tree, field in ((self.buggy_parent_source_sha256, buggy, "buggy_parent_source_sha256"), (self.gold_applied_source_sha256, gold, "gold_applied_source_sha256")):
+            if value is not None and value != tree_hash(tree):
+                raise ValueError(f"{field} does not match source tree")
         object.__setattr__(self, "buggy_parent_source", MappingProxyType(dict(sorted(buggy.items()))))
         object.__setattr__(self, "gold_applied_source", MappingProxyType(dict(sorted(gold.items()))))
         object.__setattr__(self, "allowed_write_paths", touched)
@@ -281,6 +289,8 @@ class DshTreatmentPlan:
     def __post_init__(self) -> None:
         if self.family not in {"alternate", "semantic"}:
             raise ValueError("family must be alternate or semantic")
+        if self.treatment_name not in {"legacy", "full-pilot-standard"}:
+            raise ValueError("unknown treatment_name")
         if not isinstance(self.immutable_key, str) or not self.immutable_key.strip():
             raise ValueError("immutable_key must be nonempty")
         for field in ("prompt_sha256", "profile_sha256", "plugin_sha256", "source_tree_sha256"):

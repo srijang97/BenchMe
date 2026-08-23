@@ -8,7 +8,11 @@ from miner.dsh_pipeline import (
     DshTreatmentPlan,
     render_full_source_semantic_prompt,
     stage_full_source_semantic_workspace,
+    SemanticRequest,
+    SemanticValidationError,
+    finalize_semantic,
 )
+from miner.regions import Region
 
 
 def _sha(text):
@@ -45,6 +49,11 @@ def test_full_source_request_rejects_allowlist_mismatch():
         FullSourceSemanticRequest("a" * 40, "b" * 40, "fix parser", "invert the guard", "diff", {"src/a.py": b"reference\n", "src/b.py": b"b\n"}, {"src/a.py": b"other\n", "src/b.py": b"b\n"}, ("src/b.py",))
 
 
+def test_full_source_request_rejects_source_hash_mismatch():
+    with pytest.raises(ValueError, match="source tree"):
+        FullSourceSemanticRequest("a" * 40, "b" * 40, "s", "a", "diff", {"src/a.py": b"a"}, {"src/a.py": b"b"}, ("src/a.py",), "0" * 64)
+
+
 def test_full_pilot_treatment_accepts_only_named_envelope():
     common = dict(
         family="semantic", immutable_key="case", prompt_sha256="a" * 64,
@@ -57,3 +66,22 @@ def test_full_pilot_treatment_accepts_only_named_envelope():
     assert plan.max_model_steps == 32
     with pytest.raises(ValueError):
         DshTreatmentPlan(**common, treatment_name="full-pilot-standard", max_model_steps=31, max_response_tokens=16384, wall_timeout_seconds=1800)
+
+
+def test_full_source_request_rejects_forbidden_paths_and_unknown_treatment():
+    with pytest.raises(ValueError, match="forbidden"):
+        FullSourceSemanticRequest("a" * 40, "b" * 40, "s", "a", "diff", {"tests/x.py": b"a"}, {"tests/x.py": b"b"}, ("tests/x.py",))
+    common = dict(family="alternate", immutable_key="case", prompt_sha256="a" * 64, profile_sha256="b" * 64, plugin_sha256="c" * 64, image_digest="sha256:" + "d" * 64, source_tree_sha256="e" * 64, allowed_evidence_paths=("e.json",), allowed_write_paths=("src/a.py",), required_terminal_artifacts=("e.json",))
+    with pytest.raises(ValueError, match="treatment"):
+        DshTreatmentPlan(**common, treatment_name="other")
+
+
+def test_semantic_finalization_rejects_no_change_reference_equivalent_and_forbidden_virtual_path():
+    request = SemanticRequest("a" * 40, "b" * 40, "s", "angle", "diff --git a/src/a.py b/src/a.py\n--- a/src/a.py\n+++ b/src/a.py\n@@ -1 +1 @@\n-old\n+gold\n", {"src/a.py": (Region(1, 1, "line", "line"),)}, {"src/a.py": "old\n"}, {"src/a.py": _sha("old\n")})
+    claim = {"why_wrong": "bad", "distinguishing_input": "x", "confidence": "low"}
+    with pytest.raises(SemanticValidationError, match="no_change"):
+        finalize_semantic(request, {"src/a.py": "old\n"}, {"src/a.py": "old\n"}, claim=claim)
+    with pytest.raises(SemanticValidationError, match="reference_equivalent"):
+        finalize_semantic(request, {"src/a.py": "old\n"}, {"src/a.py": "gold\n"}, claim=claim)
+    with pytest.raises(SemanticValidationError, match="forbidden_path"):
+        finalize_semantic(request, {"src/a.py": "old\n"}, {"src/other.py": "bad\n"}, claim=claim)
