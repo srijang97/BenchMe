@@ -17,6 +17,7 @@ from miner.qwen_spec_context import (
     TokenizerMismatch,
     build_bounded_spec_context_from_bundle,
     build_git_bound_source_bundle,
+    GitBoundSourceBundle,
     count_pinned_qwen_tokens,
     introduced_symbols_v2_from_sources,
     load_verified_v4_freeze,
@@ -109,6 +110,50 @@ def test_context_rejects_more_than_eight_changed_paths_before_tokenization(tmp_p
             tokenizer_attestation=_tokenizer_attestation(tokenizer),
         )
     assert tokenizer.calls == []
+
+
+def test_bundle_context_preserves_exact_bound_source_diff_hash(tmp_path):
+    repo, capsule = _git_fixture(tmp_path)
+    bundle = build_git_bound_source_bundle(repo, capsule)
+    tokenizer = StrictTokenizer()
+    context = build_bounded_spec_context_from_bundle(
+        bundle,
+        tokenizer=tokenizer,
+        tokenizer_attestation=_tokenizer_attestation(tokenizer),
+    )
+    assert hashlib.sha256(context.canonical_reference_diff.encode("utf-8")).hexdigest() == bundle.source_diff_sha256
+
+
+def test_bundle_context_preserves_hunk_function_header_in_bound_diff_hash():
+    parent = b"def target():\n    return 1\n"
+    child = b"def target():\n    return 2\n"
+    diff = """--- a/pkg/target.py
++++ b/pkg/target.py
+@@ -1,2 +1,2 @@ def target():
+ def target():
+-    return 1
++    return 2
+"""
+    bundle = GitBoundSourceBundle(
+        capsule_sha256="a" * 40,
+        parent_sha256="b" * 40,
+        child_sha256="a" * 40,
+        subject="Frozen source behavior change",
+        source_paths=("pkg/target.py",),
+        parent_sources={"pkg/target.py": parent},
+        child_sources={"pkg/target.py": child},
+        parent_file_sha256={"pkg/target.py": hashlib.sha256(parent).hexdigest()},
+        child_file_sha256={"pkg/target.py": hashlib.sha256(child).hexdigest()},
+        source_diff=diff,
+        source_diff_sha256=hashlib.sha256(diff.encode("utf-8")).hexdigest(),
+    )
+    tokenizer = StrictTokenizer()
+    context = build_bounded_spec_context_from_bundle(
+        bundle,
+        tokenizer=tokenizer,
+        tokenizer_attestation=_tokenizer_attestation(tokenizer),
+    )
+    assert context.canonical_reference_diff == diff
 
 
 def test_strict_tokenizer_uses_exact_provider_messages_and_rejects_api_fallbacks():

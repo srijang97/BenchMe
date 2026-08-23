@@ -370,3 +370,57 @@ The pre-provider apparatus stop therefore occurred before context freeze,
 Lambda startup, spec generation, DSH, or any outcome. Immutable evidence is
 `miner/out/qwen-pipeline-rd/preflight-v4-tokenizer-blocked.json` with SHA-256
 `59d2a6d4569bf8cac9e656ea96eefc49027dee94575012ee79ceb4da051cb188`.
+
+## 2026-08-23 — Task 5 v4 attested tokenizer sidecar and live spec apparatus stop
+
+Starting from `5c9e7c5`, the exact pinned Lambda image was inspected read-only:
+`benchme/vllm-gh200@sha256:a938eb2a050f0965018b4e6647e347572bb8566fa41c36144c0db1f080f624b9`,
+Qwen revision `1d4bf0f2ff6012fd82039f2fa52739d0dd7c60c0`, Python `3.12.13`,
+transformers `5.15.1`, tokenizers `0.22.2`, and vLLM `0.27.1`. The fixed
+offline sidecar contract was added test-first in
+`miner/qwen_tokenizer_sidecar.py` and
+`ops/qwen/qwen_tokenizer_sidecar_runner.py`. It accepts canonical messages and
+frozen options only, mounts the exact snapshot and blob targets read-only under
+`--network none`, requires `return_dict=false` for sequence-of-int output, and
+attests the image, runtime, artifact manifest
+`3ae59b9fed1447ef8a98a82f49c18d32485c92057f0aea38611a94d4d1745905`, and
+chat-template hash
+`c3cf9e34abf4f9e36c2d72165aa9c132d3e2a725b6c2586aaa3a8af9d7a81041`.
+Focused sidecar contracts were `13 passed`; the real offline canary returned
+30 IDs and passed the complete attestation.
+
+The first controller-only v4 context freeze selected the same mechanical fresh
+strata after reading the exact local pydantic source store, but exposed a
+pre-provider hash defect: parser-normalized hunk function headers were not the
+strict Git-bound diff text. The focused regression was RED then the smallest
+fix preserved the bundle's authoritative diff; the invalid v1 preflight packet
+remains immutable. Fresh v2 preflight evidence then passed independently:
+freeze SHA `f4fa6c87dccd5e427f57d2475cec56c45236bf2a3ebd0730afee09a8270851f8`,
+context packet SHA `688e5bd3dcb7f11cce9d1810094202045e45500855537a3bdea33589eff7a92e`,
+and freeze-record SHA `7fb97ccc1a672e3daeba42d30cd8c650b85597a2093a918d244f507f2e622306`.
+The fresh cases were `2e454031dd0d777d2565188555cc9140989f3343` (small,
+27,418 bytes, one file), `00b4b4fe9548cdf9195f5909d922b1de8f59850f` (large,
+105,237 bytes, one file), and `050972eb42e0d42fa5a7cf0da8cd480506e2af3e`
+(multi, 133,426 bytes, two files), in that order. Both active v4 roots were
+absent before freeze; six sidecar responses were persisted.
+After the final runner/runtime attestation tightening, the v2 freeze was
+retired without mutation and rebound as fresh pre-provider v3 evidence with
+freeze SHA `1cd7cc0c796171ca1916652fa1cae16ae1933aa5db4c07535a3512901b7027c6`,
+freeze-record SHA `8da820ebcf98e4e264049679972bfeadccdcd923903430d00927211b07397aab`,
+and wrapper SHA `e86cea6520b971fd48536ce224f7f2ec053ac3852012de81a72df68d746660c0`.
+
+The pinned Qwen server then passed the private loopback health gate. Exactly
+three spec attempts were made under
+`qwen38-task5-alternate-bounded-read-spec-input-v4`, jobs=2, with one attempt
+and zero retries each. All three stopped as apparatus with HTTP 404 because
+the launch environment omitted `/v1` from `BENCHME_QWEN_BASE_URL`; no model
+spec result or quality outcome was received. Elapsed times were 236.9421 ms,
+334.7017 ms, and 425.2935 ms; substantive and quality denominators are
+unmeasured. The raw packet is
+`miner/out/qwen-pipeline-rd/qwen38-task5-v4-tokenizer-sidecar-preflight-v2/live-spec-apparatus-stop.json`
+with SHA `0bc596e55dbbb240cd6f96015276f702d90db1d6c1094a1a36e4e7a5ce348dee`.
+The focused endpoint regression was `3 passed`. The consumed v4 ID is not
+resumed or retried, DSH never started, and no alternate/semantic treatment
+claim is made. The Qwen container and tunnel were stopped and removed; the
+Lambda VM remains running. A fresh versioned identity would require explicit
+preregistration before any further provider call.

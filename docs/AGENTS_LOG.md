@@ -41,6 +41,17 @@ model-independent.
 
 ## Session register
 
+### codex agent 9 - 2026-08-23 (Task 5 v4 offline tokenizer sidecar and spec apparatus stop)
+
+- **Model / surface**: GPT-5 via Codex desktop.
+- **Scope**: Continue the authorized v4 panel after an attested offline tokenizer sidecar and context freeze, preserving v1-v3 evidence and stopping before DSH when the prerequisite spec transport failed.
+- **Inputs read**: current v4 preregistration and bounded-read runbook, Qwen/vLLM Lambda runbook, Qwen context/generation/client controllers, frozen 30-capsule source metadata, prior Task5/DSH/custom exclusions, and prior no-model stop evidence.
+- **Artifacts produced**: fixed sidecar controller `miner/qwen_tokenizer_sidecar.py`, fixed container runner `ops/qwen/qwen_tokenizer_sidecar_runner.py`, focused fake-runner tests `miner/tests/test_qwen_tokenizer_sidecar.py`, exact sidecar identity in the v4 preregistration/runbook, and ignored evidence under `miner/out/qwen-pipeline-rd/qwen38-task5-v4-tokenizer-sidecar-preflight-v1/`, `...-v2/`, and `...-v3/`.
+- **Decisions made**: inspect the Lambda HF snapshot and pinned image read-only; require canonical JSON, exact runtime/artifact/template/input/ID hashes, `return_dict=false`, read-only exact snapshot/blob mounts, `--network none`, and no model import in the sidecar; mechanically freeze `2e454031dd0d777d2565188555cc9140989f3343`, `00b4b4fe9548cdf9195f5909d922b1de8f59850f`, and `050972eb42e0d42fa5a7cf0da8cd480506e2af3e`; retire the first invalid freeze after the focused diff-hash fix; preserve exactly three v4 HTTP-404 apparatus attempts with zero retries; do not run DSH, semantic treatments, or Task6.
+- **Conclusions overturned**: none. The v4 spec gate has no valid model-output denominator; the failure is transport apparatus caused by omitting `/v1` from the base URL, not a Qwen quality result.
+- **Open questions left**: the consumed v4 experiment ID must not be resumed. A fresh versioned experiment identity and preregistration are required before correcting the base URL and making another provider request; alternate DSH development remains unstarted.
+- **Verification / runtime**: read-only image/snapshot inspection passed; sidecar fake-runner `13 passed`; the focused context/spec/Qwen union was `122 passed`; exact offline sidecar canary returned 30 IDs with response SHA `a2c6e57d874c0aa1d6afeda95453ee0c17bae61b22c49deb414a143a2169eaf1`; endpoint regression `3 passed`; v4 spec attempts were `3/3 apparatus`, `1 attempt` each, `0 retries`, HTTP 404, with elapsed `236.9421/334.7017/425.2935 ms`; Qwen image digest `sha256:a938eb2a050f0965018b4e6647e347572bb8566fa41c36144c0db1f080f624b9`; Qwen/DSH containers, tunnel, and network-facing process were stopped/removed; VM remains running. No full suite, push, PR, merge, or Task6.
+
 ### codex agent 9 - 2026-08-23 (Task 5 bounded-read v4 context/lint continuation)
 
 - **Model / surface**: GPT-5 via Codex desktop.

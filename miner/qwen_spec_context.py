@@ -73,10 +73,10 @@ TOKENIZER_IDENTITY = MappingProxyType(
     }
 )
 TOKENIZER_SHA256 = "759bd3366ecac4a2e0dcd307ac758476a709f045af4f80201fe9e020823bfc24"
-# This is the hash of the locally cached tokenizer artifact attested by the
-# preregistration.  It is deliberately separate from TOKENIZER_SHA256, which
-# identifies the structured tokenizer apparatus record.
-TOKENIZER_ARTIFACT_SHA256 = "e3bb41f48809b87db1e237d969aae24299ba937550f0f9a6544181434da2e844"
+# This is the hash of the exact Lambda snapshot artifact manifest attested by
+# the offline sidecar.  It is deliberately separate from TOKENIZER_SHA256,
+# which identifies the structured tokenizer apparatus record.
+TOKENIZER_ARTIFACT_SHA256 = "3ae59b9fed1447ef8a98a82f49c18d32485c92057f0aea38611a94d4d1745905"
 CONTEXT_LIMITS = {
     "regions_per_path": 4,
     "regions_total": 8,
@@ -566,7 +566,9 @@ _V4_APPARATUS_FILES = {
     "budget_plugin": "ops/dsh/benchme-budget-plugin.mjs",
     "profile": "ops/dsh/benchme.cordis.bounded-read.patch.yml",
     "recipe": "miner/recipes/qwen3.8-27b-bf16-nonthinking-single-attempt-v3.json",
-    "tokenizer_artifact": "docs/miner/2026-08-20-qwen-tokenizer-counts.json",
+    "tokenizer_sidecar": "miner/qwen_tokenizer_sidecar.py",
+    "tokenizer_sidecar_runner": "ops/qwen/qwen_tokenizer_sidecar_runner.py",
+    "historical_tokenizer_count_artifact": "docs/miner/2026-08-20-qwen-tokenizer-counts.json",
 }
 _V4_PREREGISTRATION = Path(__file__).resolve().parents[1] / "docs/miner/2026-08-23-qwen-task5-bounded-read-v4-preregistration.json"
 
@@ -1054,9 +1056,15 @@ def count_pinned_qwen_tokens(
         raise TokenizerMismatch("loaded tokenizer artifact mismatch")
     recipe = validate_pinned_v4_recipe(recipe)
     template = getattr(tokenizer, "chat_template", None)
-    if not isinstance(template, str) or not template:
-        raise TokenizerMismatch("tokenizer chat template is unavailable")
-    template_sha = hashlib.sha256(template.encode("utf-8")).hexdigest()
+    if isinstance(template, str) and template:
+        template_sha = hashlib.sha256(template.encode("utf-8")).hexdigest()
+    else:
+        # The remote sidecar intentionally does not return template source.
+        # Its fixed runner attests the exact template bytes and exposes only
+        # this hash to the controller.
+        template_sha = getattr(tokenizer, "benchme_chat_template_sha256", None)
+        if not isinstance(template_sha, str) or len(template_sha) != 64:
+            raise TokenizerMismatch("tokenizer chat template is unavailable")
     if tokenizer_attestation.get("chat_template_sha256") != template_sha:
         raise TokenizerMismatch("tokenizer chat template hash mismatch")
     identity = getattr(recipe, "identity", {})
@@ -1126,7 +1134,12 @@ def build_bounded_spec_context_from_bundle(
             sources[path] = bundle.parent_sources[path].decode("utf-8")
         except (KeyError, UnicodeDecodeError) as exc:
             raise SpecContextError(f"frozen parent source is unavailable: {path}") from exc
-    _paths, hunks, canonical_diff = _parse_diff(bundle.source_diff)
+    _paths, hunks, _parsed_diff = _parse_diff(bundle.source_diff)
+    # The strict git-bound bundle is the authoritative canonical source diff.
+    # The parser intentionally normalizes away the optional hunk function
+    # header, so using its rendered text here would break the frozen source
+    # hash even though replay remains exact.
+    canonical_diff = bundle.source_diff
     by_path = {path: tuple(item for item in hunks if item.path == path) for path in bundle.source_paths}
     all_regions = {path: _node_regions(sources[path], path, by_path[path]) for path in bundle.source_paths}
     truncated = False

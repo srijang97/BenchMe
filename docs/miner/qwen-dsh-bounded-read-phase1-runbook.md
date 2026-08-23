@@ -189,12 +189,26 @@ parent has them; exact file boundaries may naturally provide fewer. Distant
 hunks copy unchanged parent gaps, while overlap, reordering, count, context,
 or child-reproduction mismatches are rejected.
 
-The tokenizer identity is pinned to Qwen/Qwen3.8-27B revision
+The active v4 tokenizer identity is pinned to Qwen/Qwen3.8-27B revision
 `1d4bf0f2ff6012fd82039f2fa52739d0dd7c60c0`, vLLM `0.27.1` commit
 `6e448d0ea9bf3d88d898b65449ca6dc2aec170ac`, and tokenizer identity hash
-`7452d434d3e17ffb653c385435c8378f20122174c5fbb001f87d5f15678ff62d` from
-the committed tokenizer artifact. Only a local/cached exact tokenizer is
-accepted; a mismatch or unavailable tokenizer fails closed without network.
+`759bd3366ecac4a2e0dcd307ac758476a709f045af4f80201fe9e020823bfc24`.
+Before any v4 context freeze, the controller must use the attested offline
+sidecar `qwen-offline-tokenizer-sidecar-v1` in
+`miner/qwen_tokenizer_sidecar.py` and
+`ops/qwen/qwen_tokenizer_sidecar_runner.py`. The sidecar runs only in
+`benchme/vllm-gh200@sha256:a938eb2a050f0965018b4e6647e347572bb8566fa41c36144c0db1f080f624b9`,
+with Python `3.12.13`, transformers `5.15.1`, tokenizers `0.22.2`, and vLLM
+`0.27.1`; it mounts the exact revision snapshot and read-only blob targets,
+uses `--network none` and `--read-only`, and never starts a server or loads
+weights. Its exact snapshot manifest hash is
+`3ae59b9fed1447ef8a98a82f49c18d32485c92057f0aea38611a94d4d1745905`, its
+chat-template hash is
+`c3cf9e34abf4f9e36c2d72165aa9c132d3e2a725b6c2586aaa3a8af9d7a81041`, and its
+`apply_chat_template` options are `tokenize=true`,
+`add_generation_prompt=true`, `enable_thinking=false`, and
+`return_dict=false`. Any image, revision, artifact, runtime, template,
+request, or returned-ID mismatch fails closed without provider construction.
 
 The historical `prompts.spec_leaks` function remains unchanged. v4 records
 use `spec-leak-lint-v2`, whose hash is persisted with each handoff; definition
