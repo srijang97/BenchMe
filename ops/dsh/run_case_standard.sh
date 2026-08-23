@@ -3,8 +3,10 @@ set -euo pipefail
 workspace=${1:?workspace}; prompt_file=${2:?prompt}; output_dir=${3:?output}; image=${4:?image}; network=${5:?network}; allowlist_file=${6:?allowlist}
 : "${DSH_IMAGE:=$image}"; : "${DSH_PROFILE:=$(cd "$(dirname "$0")" && pwd)/benchme.cordis.full-pilot.patch.yml}"
 : "${DSH_FAMILY:=alternate}"
-readonly EXPECTED_DSH_IMAGE_DIGEST="sha256:f4a91f67e02ddac14fe7f9e0fd11d9e655470ebafcf1f404476e4cbe294134e3"
+readonly EXPECTED_DSH_IMAGE_DIGEST="sha256:c3304cfddd2cd6e9d9598ebd20f3876cfcb7890881ef8d13cf542b06668e7be3"
 : "${VLLM_CONTAINER:=benchme-qwen38}"
+docker_command=(docker)
+if ! docker info >/dev/null 2>&1; then docker_command=(sudo -n docker); fi
 test -d "$workspace"; test -f "$prompt_file"; mkdir -p "$output_dir"
 test -f "$allowlist_file"; test "$(sha256sum "$allowlist_file" | awk '{print $1}')" = "${DSH_ALLOWLIST_SHA256:?DSH_ALLOWLIST_SHA256 required}"
 mapfile -t allowed_paths < "$allowlist_file"
@@ -19,9 +21,9 @@ if test "$DSH_FAMILY" = semantic; then
 fi
 network_kind=$(printf '%s' "$network" | tr '[:upper:]' '[:lower:]')
 case "$network_kind" in host|bridge|none) echo "refusing non-private Docker network: $network" >&2; exit 2 ;; esac
-network_internal=$(docker network inspect --format '{{.Internal}}' "$network" 2>/dev/null) || { echo "required existing Docker network not found: $network" >&2; exit 2; }
+network_internal=$("${docker_command[@]}" network inspect --format '{{.Internal}}' "$network" 2>/dev/null) || { echo "required existing Docker network not found: $network" >&2; exit 2; }
 test "$network_internal" = true || { echo "Docker network is not internal: $network" >&2; exit 2; }
-vllm_networks=$(docker inspect --format '{{range $name, $_ := .NetworkSettings.Networks}}{{$name}}{{"\n"}}{{end}}' "$VLLM_CONTAINER" 2>/dev/null) || { echo "vLLM container membership could not be inspected: $VLLM_CONTAINER" >&2; exit 2; }
+vllm_networks=$("${docker_command[@]}" inspect --format '{{range $name, $_ := .NetworkSettings.Networks}}{{$name}}{{"\n"}}{{end}}' "$VLLM_CONTAINER" 2>/dev/null) || { echo "vLLM container membership could not be inspected: $VLLM_CONTAINER" >&2; exit 2; }
 printf '%s\n' "$vllm_networks" | grep -Fx -- "$network" >/dev/null || { echo "vLLM container is not attached to internal network: $network" >&2; exit 2; }
 manifest() { (cd "$1" && find . -type f -print0 | sort -z | xargs -0 sha256sum); }
 manifest "$workspace" > "$output_dir/before-manifest.tsv"
@@ -29,12 +31,13 @@ cp -a -- "$workspace" "$output_dir/before-source"
 mkdir -p "$output_dir/dsh-home" "$output_dir/home" "$output_dir/raw-sessions"
 chown -R -- 1000:1000 "$workspace" "$output_dir/dsh-home" "$output_dir/home"
 set +e
-timeout --signal=KILL 1800s docker run --rm --network "$network" --workdir /workspace --user 1000:1000 \
-  --cap-drop=ALL --security-opt=no-new-privileges --read-only \
+timeout --signal=KILL 1800s "${docker_command[@]}" run --rm --network "$network" --workdir /workspace --user 1000:1000 \
+  --cap-drop=ALL --security-opt=no-new-privileges --read-only --tmpfs /tmp:rw,nosuid,nodev,noexec,size=1g \
   -v "$workspace:/workspace:rw" -v "$output_dir:/evidence:rw" \
   -v "$DSH_PROFILE:/evidence/profile:ro" -v "$(cd "$(dirname "$0")" && pwd)/benchme-budget-core.mjs:/usr/local/lib/node_modules/@deepseek-ai/dsh/lib/benchme-budget-core.mjs:ro" \
+  -v "$(cd "$(dirname "$0")" && pwd)/benchme-bounded-read-core.mjs:/usr/local/lib/node_modules/@deepseek-ai/dsh/lib/benchme-bounded-read-core.mjs:ro" \
   -v "$(cd "$(dirname "$0")" && pwd)/benchme-budget-plugin.mjs:/usr/local/lib/node_modules/@deepseek-ai/dsh/lib/benchme-budget-plugin.mjs:ro" \
-  -e HOME=/evidence/home -e DSH_HOME=/evidence/dsh-home -e BENCHME_DSH_FAMILY="$DSH_FAMILY" \
+  -e HOME=/evidence/home -e DSH_HOME=/evidence/dsh-home -e BENCHME_LOCAL_VLLM_NOAUTH=benchme-local-vllm-noauth -e BENCHME_DSH_FAMILY="$DSH_FAMILY" \
   --entrypoint node "$DSH_IMAGE" --expose-internals /usr/local/lib/node_modules/@deepseek-ai/dsh/lib/bin.js --profile headless --patch /evidence/profile -- "$(<"$prompt_file")"
 status=$?
 set -e

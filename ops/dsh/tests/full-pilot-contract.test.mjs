@@ -23,11 +23,18 @@ test('standard launchers are separate and use jobs 1, 2, or 4', async () => {
   assert.match(caseScript, /benchme\.cordis\.full-pilot\.patch\.yml/)
   assert.match(batchScript, /jobs must be one of 1, 2, or 4/)
   assert.match(batchScript, /run_case_standard\.sh/)
+  assert.match(batchScript, /bash \"\$run_case_command\"/)
   assert.match(caseScript, /EXPECTED_DSH_IMAGE_DIGEST/)
   assert.match(caseScript, /network inspect/)
   assert.match(caseScript, /vllm_networks/)
+  assert.match(caseScript, /sudo -n docker/)
+  assert.match(caseScript, /--tmpfs \/tmp:/)
+  assert.match(caseScript, /benchme-bounded-read-core\.mjs/)
+  assert.match(caseScript, /BENCHME_LOCAL_VLLM_NOAUTH=benchme-local-vllm-noauth/)
   assert.match(batchScript, /duplicate case_id/)
   assert.match(batchScript, /aggregate\.json/)
+  assert.doesNotMatch(batchScript, /node --input-type=module/)
+  assert.match(batchScript, /python3/)
   const plugin = await readFile(join(root, 'benchme-budget-plugin.mjs'), 'utf8')
   assert.match(plugin, /finish_semantic_edit/)
 })
@@ -35,6 +42,7 @@ test('standard launchers are separate and use jobs 1, 2, or 4', async () => {
 const fakeDocker = String.raw`#!/usr/bin/env bash
 set -eu
 case "$1" in
+  info) exit 0 ;;
   network) printf 'true\n'; exit 0 ;;
   inspect) printf 'net\n'; exit 0 ;;
   run)
@@ -105,9 +113,9 @@ test('batch executable fixture invokes the real case launcher through Git Bash p
   const bin = await writeExecutableFixture(fixtureRoot)
   const fixture = await writeCaseFixture(fixtureRoot, { initial: 'old\n' })
   const allowHash = createHash('sha256').update(await readFileBytes(fixture.allow)).digest('hex')
-  const manifest = join(fixtureRoot, 'manifest.jsonl'); await writeFile(manifest, JSON.stringify({case_id:'case-1',workspace:linux(fixture.workspace),prompt_file:linux(fixture.prompt),allowlist_file:linux(fixture.allow),allowlist_sha256:allowHash,network_name:'net',image:'image@sha256:f4a91f67e02ddac14fe7f9e0fd11d9e655470ebafcf1f404476e4cbe294134e3'})+'\n')
+  const manifest = join(fixtureRoot, 'manifest.jsonl'); await writeFile(manifest, JSON.stringify({case_id:'case-1',workspace:linux(fixture.workspace),prompt_file:linux(fixture.prompt),allowlist_file:linux(fixture.allow),allowlist_sha256:allowHash,network_name:'net',image:'image@sha256:c3304cfddd2cd6e9d9598ebd20f3876cfcb7890881ef8d13cf542b06668e7be3',gold_tree_sha256:null})+'\n')
   const out = join(fixtureRoot, 'out')
-  const result = spawnSync(bash, [join(dshRoot, 'run_batch_standard.sh'), '1', linux(manifest), linux(out)], { encoding:'utf8', env:{...process.env, PATH:`${linux(bin)}:${process.env.PATH}`, BENCHME_APPROVED_ROOTS:linux(fixtureRoot), RUN_CASE_COMMAND:linux(join(dshRoot, 'run_case_standard.sh')), DSH_IMAGE:'image@sha256:f4a91f67e02ddac14fe7f9e0fd11d9e655470ebafcf1f404476e4cbe294134e3'}})
+  const result = spawnSync(bash, [join(dshRoot, 'run_batch_standard.sh'), '1', linux(manifest), linux(out)], { encoding:'utf8', env:{...process.env, PATH:`${linux(bin)}:${process.env.PATH}`, BENCHME_APPROVED_ROOTS:linux(fixtureRoot), RUN_CASE_COMMAND:linux(join(dshRoot, 'run_case_standard.sh')), DSH_IMAGE:'image@sha256:c3304cfddd2cd6e9d9598ebd20f3876cfcb7890881ef8d13cf542b06668e7be3'}})
   assert.equal(result.status, 0, result.stderr)
   const aggregate = JSON.parse(await readFile(join(out, 'aggregate.json'), 'utf8')); assert.equal(aggregate.cases[0].case_id, 'case-1')
 })
@@ -116,7 +124,7 @@ test('semantic case finalization requires one claim and rejects canonical trees'
   const bash = 'C:/Program Files/Git/bin/bash.exe'
   const linux = (p) => `/c/${p.replaceAll('\\', '/').replace(/^C:\//i, '')}`
   const script = join(dshRoot, 'run_case_standard.sh')
-  const image = 'image@sha256:f4a91f67e02ddac14fe7f9e0fd11d9e655470ebafcf1f404476e4cbe294134e3'
+  const image = 'image@sha256:c3304cfddd2cd6e9d9598ebd20f3876cfcb7890881ef8d13cf542b06668e7be3'
   const scenarios = [
     ['semantic-valid', 'gold\n', 0],
     ['semantic-gold', 'gold\n', 2],

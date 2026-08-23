@@ -35,8 +35,8 @@ DEFAULT_ATTESTATION_EVIDENCE_ROOT = (
     / "qwen38-task5-v6-revision-attestation-r3"
     / "remote-evidence"
 )
-DSH_IMAGE_DIGEST = "sha256:f4a91f67e02ddac14fe7f9e0fd11d9e655470ebafcf1f404476e4cbe294134e3"
-DSH_IMAGE = f"benchme/dsh:0.1.1-rc.2@{DSH_IMAGE_DIGEST}"
+DSH_IMAGE_DIGEST = "sha256:c3304cfddd2cd6e9d9598ebd20f3876cfcb7890881ef8d13cf542b06668e7be3"
+DSH_IMAGE = f"benchme-dsh:qwen-dsh-optimized-64b4144-20260822@{DSH_IMAGE_DIGEST}"
 DSH_NETWORK = "benchme-qwen-private"
 DSH_PROFILE_PATH = qwen_pipeline.BENCH_ROOT / "ops" / "dsh" / "benchme.cordis.full-pilot.patch.yml"
 DSH_PLUGIN_PATH = qwen_pipeline.BENCH_ROOT / "ops" / "dsh" / "benchme-budget-plugin.mjs"

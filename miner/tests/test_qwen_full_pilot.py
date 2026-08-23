@@ -72,6 +72,10 @@ def test_full_pilot_plan_freezes_exact_counts_order_treatment_and_tripwire():
     assert plan.treatment["alternate"]["max_model_steps"] == 32
     assert plan.treatment["alternate"]["max_response_tokens"] == 16384
     assert plan.treatment["alternate"]["wall_timeout_seconds"] == 1800
+    assert plan.treatment["alternate"]["image"] == (
+        "benchme-dsh:qwen-dsh-optimized-64b4144-20260822@"
+        "sha256:c3304cfddd2cd6e9d9598ebd20f3876cfcb7890881ef8d13cf542b06668e7be3"
+    )
     assert plan.treatment_hashes["alternate"] != plan.treatment_hashes["semantic"]
     assert len(plan.logical_keys) == 186
     assert len(plan.outcome_identities) == 186
