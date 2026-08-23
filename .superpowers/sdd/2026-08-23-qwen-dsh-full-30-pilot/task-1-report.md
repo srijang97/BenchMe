@@ -56,6 +56,6 @@ Focused GREEN:
 - `node --test ops/dsh/tests/full-pilot-contract.test.mjs` — 2 passed, 0 failed.
 - `git diff --check` — passed.
 
-Head after this fix commit: `96fc858`.
+Head after the substantive fix commit: `9450062`.
 
 Remaining concern: launchers were not run against Docker or a model, per the explicit prohibition; the tests exercise contract content and controller-side validation only.
