@@ -12,6 +12,8 @@ export const BOUNDED_READ_LIMITS = Object.freeze({
 
 const CONTRACT_KEYS = ['accepted_spec', 'changed_region_coordinates', 'identity', 'schema_version', 'source_file_sha256', 'source_paths', 'subject', 'target_line_counts', 'target_paths']
 const IDENTITY_KEYS = ['case_id', 'capsule_sha256', 'contract_sha256', 'controller_sha256', 'experiment_id', 'parent_sha256', 'profile_sha256', 'prompt_sha256', 'slot', 'spec_sha256']
+const V4_CONTRACT_KEYS = [...CONTRACT_KEYS, 'v4_spec_context']
+const V4_IDENTITY_KEYS = [...IDENTITY_KEYS, 'child_sha256', 'context_sha256', 'freeze_sha256', 'provenance_sha256', 'source_diff_sha256']
 const PATH_FORBIDDEN_EXACT = new Set(['.env', '.git', '.hg', '.svn', '__pycache__', 'credential', 'credentials', 'key', 'keys', 'oracle', 'secret', 'secrets', 'test', 'tests'])
 const ALTERNATE_EXPERIMENT_IDS = new Set([
   'qwen38-task5-alternate-bounded-read-3case-v1',
@@ -102,14 +104,34 @@ function validateSpec(value, identity) {
   if (value.provenance.provider !== 'qwen' || value.provenance.task6_importable !== false || typeof value.provenance.handoff_id !== 'string' || !value.provenance.handoff_id) throw new TypeError('accepted specification provenance is not fresh Qwen handoff')
 }
 
+function validateV4Handoff(value, identity) {
+  assertRecord(value, 'v4_spec_context.handoff')
+  for (const key of ['provider', 'spec', 'leak_lint_version', 'context_version', 'context_sha256', 'prompt_sha256', 'spec_sha256', 'source_diff_sha256', 'freeze_sha256', 'provenance_sha256', 'capsule_sha256', 'parent_sha256', 'child_sha256']) {
+    if (!(key in value)) throw new TypeError(`v4 handoff missing ${key}`)
+  }
+  if (value.provider !== 'qwen' || value.task6_importable !== false || value.unclear !== false || value.leaked !== false || value.terminal !== true || value.attempt_count !== 1 || value.retry_count !== 0) throw new TypeError('v4 handoff is not a durable clean Qwen handoff')
+  if (typeof value.spec !== 'string' || !value.spec.trim() || value.leak_lint_version !== 'spec-leak-lint-v2' || value.context_version !== 'bounded-spec-context-v4') throw new TypeError('v4 handoff lint/context mismatch')
+  for (const key of ['leak_lint_sha256', 'context_sha256', 'prompt_sha256', 'spec_sha256', 'source_diff_sha256', 'freeze_sha256', 'provenance_sha256']) hex(value[key], 64, `v4 handoff ${key}`)
+  for (const key of ['capsule_sha256', 'parent_sha256', 'child_sha256']) hex(value[key], 40, `v4 handoff ${key}`)
+  if (value.child_sha256 !== value.capsule_sha256 || sha256(value.spec) !== value.spec_sha256 || value.context_sha256 !== identity.context_sha256 || value.prompt_sha256 !== identity.prompt_sha256 || value.source_diff_sha256 !== identity.source_diff_sha256 || value.freeze_sha256 !== identity.freeze_sha256 || value.provenance_sha256 !== identity.provenance_sha256) throw new TypeError('v4 handoff identity mismatch')
+}
+
 export function validateBoundedReadContract(value, options = {}) {
-  exactKeys(value, CONTRACT_KEYS, 'bounded-read contract')
-  if (value.schema_version !== 2) throw new TypeError('bounded-read contract schema_version must be 2')
-  exactKeys(value.identity, IDENTITY_KEYS, 'identity')
+  const isV4 = value?.schema_version === 3
+  exactKeys(value, isV4 ? V4_CONTRACT_KEYS : CONTRACT_KEYS, 'bounded-read contract')
+  if (value.schema_version !== 2 && value.schema_version !== 3) throw new TypeError('bounded-read contract schema_version must be 2 or 3')
+  exactKeys(value.identity, isV4 ? V4_IDENTITY_KEYS : IDENTITY_KEYS, 'identity')
   const identity = value.identity
+  if (identity.experiment_id.endsWith('-v4') && !isV4) throw new TypeError('active v4 identity requires schema 3 and a durable v4 handoff')
   if (!ALTERNATE_EXPERIMENT_IDS.has(identity.experiment_id) && !SPEC_EXPERIMENT_IDS.has(identity.experiment_id)) throw new TypeError('identity experiment ID is not preregistered')
   hex(identity.capsule_sha256, 40, 'identity.capsule_sha256')
   hex(identity.parent_sha256, 40, 'identity.parent_sha256')
+  if (isV4) {
+    hex(identity.child_sha256, 40, 'identity.child_sha256')
+    if (identity.child_sha256 !== identity.capsule_sha256) throw new TypeError('v4 child/capsule identity mismatch')
+    for (const key of ['context_sha256', 'freeze_sha256', 'provenance_sha256', 'source_diff_sha256']) hex(identity[key], 64, `identity.${key}`)
+    if (!identity.experiment_id.endsWith('-v4')) throw new TypeError('v4 schema requires the exact active v4 experiment')
+  }
   hex(identity.prompt_sha256, 64, 'identity.prompt_sha256')
   hex(identity.spec_sha256, 64, 'identity.spec_sha256')
   hex(identity.contract_sha256, 64, 'identity.contract_sha256')
@@ -118,6 +140,12 @@ export function validateBoundedReadContract(value, options = {}) {
   if (typeof identity.slot !== 'string' || !identity.slot || typeof identity.case_id !== 'string' || !identity.case_id) throw new TypeError('identity slot/case_id must be nonempty')
   validateSubject(value.subject, identity)
   validateSpec(value.accepted_spec, identity)
+  if (isV4) {
+    exactKeys(value.v4_spec_context, ['context_sha256', 'context_version', 'freeze_sha256', 'handoff', 'lint_sha256', 'lint_version', 'prompt_sha256', 'provenance_sha256', 'source_diff_sha256'], 'v4_spec_context')
+    if (value.v4_spec_context.context_version !== 'bounded-spec-context-v4' || value.v4_spec_context.lint_version !== 'spec-leak-lint-v2' || value.v4_spec_context.context_sha256 !== identity.context_sha256 || value.v4_spec_context.prompt_sha256 !== identity.prompt_sha256 || value.v4_spec_context.source_diff_sha256 !== identity.source_diff_sha256 || value.v4_spec_context.freeze_sha256 !== identity.freeze_sha256 || value.v4_spec_context.provenance_sha256 !== identity.provenance_sha256) throw new TypeError('v4 spec context identity mismatch')
+    hex(value.v4_spec_context.lint_sha256, 64, 'v4_spec_context.lint_sha256')
+    validateV4Handoff(value.v4_spec_context.handoff, identity)
+  }
   if (!Array.isArray(value.source_paths) || value.source_paths.length === 0) throw new TypeError('source_paths must be nonempty')
   const sourcePaths = value.source_paths.map((path) => validateBoundedReadPath(path, 'source_paths[]'))
   if (new Set(sourcePaths).size !== sourcePaths.length) throw new TypeError('source_paths must be unique')
@@ -142,7 +170,7 @@ export function validateBoundedReadContract(value, options = {}) {
   })
   if (identity.contract_sha256 !== '0'.repeat(64) && boundedReadContractSha256(value) !== identity.contract_sha256) throw new TypeError('contract hash mismatch')
   if (options.requireFinalIdentity && (!ALTERNATE_EXPERIMENT_IDS.has(identity.experiment_id) || identity.contract_sha256 === '0'.repeat(64) || identity.case_id === 'pending' || boundedReadCaseId(identity) !== identity.case_id)) throw new TypeError('final alternate case identity mismatch')
-  return { schema_version: 2, identity: { ...identity }, subject: { ...value.subject, provenance: { ...value.subject.provenance } }, accepted_spec: { ...value.accepted_spec, provenance: { ...value.accepted_spec.provenance } }, source_paths: sourcePaths, target_paths: targetPaths, target_line_counts: Object.fromEntries(sourcePaths.map((path) => [path, value.target_line_counts[path]])), source_file_sha256: Object.fromEntries(sourcePaths.map((path) => [path, value.source_file_sha256[path]])), changed_region_coordinates: coordinates }
+  return { schema_version: value.schema_version, identity: { ...identity }, subject: { ...value.subject, provenance: { ...value.subject.provenance } }, accepted_spec: { ...value.accepted_spec, provenance: { ...value.accepted_spec.provenance } }, ...(isV4 ? { v4_spec_context: JSON.parse(JSON.stringify(value.v4_spec_context)) } : {}), source_paths: sourcePaths, target_paths: targetPaths, target_line_counts: Object.fromEntries(sourcePaths.map((path) => [path, value.target_line_counts[path]])), source_file_sha256: Object.fromEntries(sourcePaths.map((path) => [path, value.source_file_sha256[path]])), changed_region_coordinates: coordinates }
 }
 
 function splitLines(text) {

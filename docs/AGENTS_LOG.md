@@ -2592,3 +2592,25 @@ in the report include unavailable provider/server TTFT and KV metrics, the
 synthetic six-case scope, batching-dependent token totals, and the distinct
 hashes of the Task 2 remote compatibility launcher versus the current local
 source launcher.
+
+## Codex Agent 9 — 2026-08-23 — v4 spec-context review fix round 1
+
+Starting from local base `a14096b`, implemented the tests-first v4
+fail-closed dispatch/source-binding wave. No SSH, Lambda, model call, Task 6,
+full suite, push, merge, or historical-record rewrite occurred. v1-v3 remain
+historical and immutable; active IDs are the exact v4 spec-input and
+bounded-read panel IDs.
+
+The controller now requires a verified persisted freeze before provider
+construction, loads exact parent/child Git blobs, recomputes per-path hashes,
+replays canonical unified=3 hunks, and freezes exact prompt/context/tokenizer/
+lint/provenance identities. The pinned tokenizer path uses exact Qwen recipe
+messages and chat-template kwargs with integer-token-ID validation and no API
+fallback. Complete-source AST comparison covers multiline assignment targets,
+loops/with/except/comprehensions, definitions, and import aliases; lint is
+post-output only and v1 remains unchanged. Python and Node DSH v4 validation
+rejects generic/non-durable handoffs.
+
+Focused GREEN evidence: Python `134 passed, 1 skipped` across review,
+context, generation, and DSH contract/pipeline tests; Node `30 passed` across
+bounded-read, batch, and budget tests. Raw evidence is untouched.

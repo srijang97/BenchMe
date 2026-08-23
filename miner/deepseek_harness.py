@@ -67,6 +67,10 @@ _BOUNDED_READ_IDENTITY_KEYS = {
     "case_id", "capsule_sha256", "contract_sha256", "controller_sha256", "experiment_id",
     "parent_sha256", "profile_sha256", "prompt_sha256", "slot", "spec_sha256",
 }
+_BOUNDED_READ_V4_CONTRACT_KEYS = _BOUNDED_READ_CONTRACT_KEYS | {"v4_spec_context"}
+_BOUNDED_READ_V4_IDENTITY_KEYS = _BOUNDED_READ_IDENTITY_KEYS | {
+    "child_sha256", "source_diff_sha256", "context_sha256", "provenance_sha256", "freeze_sha256",
+}
 _BOUNDED_READ_PATH_FORBIDDEN = {
     ".env", ".git", ".hg", ".svn", "__pycache__", "credential", "credentials",
     "key", "keys", "oracle", "secret", "secrets", "test", "tests",
@@ -273,6 +277,64 @@ def _bounded_hash(value: object, field: str, length: int = 64) -> str:
     return value
 
 
+def validate_v4_spec_handoff(
+    handoff: Mapping[str, Any],
+    *,
+    expected_context_sha256: str | None = None,
+    expected_prompt_sha256: str | None = None,
+    expected_provenance_sha256: str | None = None,
+) -> dict[str, Any]:
+    """Validate the durable v4 Qwen handoff required by the alternate gate.
+
+    The older v1-v3 handoff validator intentionally remains permissive for
+    historical records.  This function is the explicit v4 boundary: a
+    nonempty specification alone is not callable panel input.
+    """
+
+    if not isinstance(handoff, Mapping):
+        raise ValueError("v4 specification handoff must be an object")
+    required = (
+        "provider", "task6_importable", "spec", "unclear", "leaked",
+        "leak_lint_version", "leak_lint_sha256", "context_version",
+        "context_sha256", "prompt_sha256", "spec_sha256",
+        "source_diff_sha256", "freeze_sha256",
+        "capsule_sha256", "parent_sha256", "child_sha256",
+        "provenance_sha256", "terminal", "attempt_count", "retry_count",
+    )
+    missing = [field for field in required if field not in handoff]
+    if missing:
+        raise ValueError("v4 handoff is missing durable context/provenance fields")
+    if handoff["provider"] != "qwen" or handoff["task6_importable"] is not False:
+        raise ValueError("v4 handoff provider/importability mismatch")
+    if not isinstance(handoff["spec"], str) or not handoff["spec"].strip() or handoff["unclear"] is not False:
+        raise ValueError("v4 handoff is not a callable clear specification")
+    if handoff["leaked"] is not False or handoff["leak_lint_version"] != "spec-leak-lint-v2":
+        raise ValueError("v4 handoff is not lint-v2 clean")
+    _bounded_hash(handoff["leak_lint_sha256"], "leak_lint_sha256")
+    if handoff["context_version"] != "bounded-spec-context-v4":
+        raise ValueError("v4 handoff context version mismatch")
+    for field in (
+        "context_sha256", "prompt_sha256", "spec_sha256", "provenance_sha256",
+        "source_diff_sha256", "freeze_sha256",
+    ):
+        _bounded_hash(handoff[field], field)
+    for field in ("capsule_sha256", "parent_sha256", "child_sha256"):
+        _git_sha(handoff[field], field)
+    if handoff["child_sha256"] != handoff["capsule_sha256"]:
+        raise ValueError("v4 handoff child/capsule mismatch")
+    if hashlib.sha256(handoff["spec"].encode("utf-8")).hexdigest() != handoff["spec_sha256"]:
+        raise ValueError("v4 handoff specification hash mismatch")
+    if expected_context_sha256 is not None and handoff["context_sha256"] != expected_context_sha256:
+        raise ValueError("v4 handoff context hash mismatch")
+    if expected_prompt_sha256 is not None and handoff["prompt_sha256"] != expected_prompt_sha256:
+        raise ValueError("v4 handoff prompt hash mismatch")
+    if expected_provenance_sha256 is not None and handoff["provenance_sha256"] != expected_provenance_sha256:
+        raise ValueError("v4 handoff provenance hash mismatch")
+    if handoff["terminal"] is not True or handoff["attempt_count"] != 1 or handoff["retry_count"] != 0:
+        raise ValueError("v4 handoff is not a durable single-attempt terminal record")
+    return dict(handoff)
+
+
 def _bounded_source_lines(content: bytes | str, path: str) -> list[str]:
     try:
         text = content.decode("utf-8") if isinstance(content, bytes) else content
@@ -287,6 +349,7 @@ def build_bounded_read_contract(
     *, identity: Mapping[str, Any], subject: str, subject_provenance: Mapping[str, Any],
     accepted_spec: str, spec_provenance: Mapping[str, Any], source_files: Mapping[str, bytes | str],
     target_paths: tuple[str, ...] | list[str], changed_region_coordinates: tuple[Mapping[str, Any], ...] | list[Mapping[str, Any]],
+    v4_spec_handoff: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     if set(identity) != {"capsule_sha256", "controller_sha256", "parent_sha256", "profile_sha256", "slot"}:
         raise ValueError("bounded-read draft identity schema mismatch")
@@ -324,34 +387,74 @@ def build_bounded_read_contract(
             raise ValueError(f"changed_region_coordinates[{index}] is not an enclosing source range")
         coordinates.append({"path": path, "start_line": start, "end_line": end})
     spec_hash = hashlib.sha256(accepted_spec.encode("utf-8")).hexdigest()
-    return {
-        "schema_version": 2,
-        "identity": {
+    v4 = None
+    if v4_spec_handoff is not None:
+        validated_v4 = validate_v4_spec_handoff(v4_spec_handoff)
+        if validated_v4["spec_sha256"] != spec_hash:
+            raise ValueError("v4 handoff/specification hash mismatch")
+        v4 = {
+            "handoff": validated_v4,
+            "context_version": validated_v4["context_version"],
+            "context_sha256": validated_v4["context_sha256"],
+            "prompt_sha256": validated_v4["prompt_sha256"],
+            "provenance_sha256": validated_v4["provenance_sha256"],
+            "source_diff_sha256": validated_v4["source_diff_sha256"],
+            "freeze_sha256": validated_v4["freeze_sha256"],
+            "lint_version": validated_v4["leak_lint_version"],
+            "lint_sha256": validated_v4["leak_lint_sha256"],
+        }
+    identity_value = {
             "case_id": "pending", "capsule_sha256": capsule, "contract_sha256": "0" * 64,
             "controller_sha256": controller, "experiment_id": "pending", "parent_sha256": parent,
             "profile_sha256": profile, "prompt_sha256": "0" * 64, "slot": identity["slot"], "spec_sha256": spec_hash,
-        },
+        }
+    if v4 is not None:
+        identity_value.update({
+            "child_sha256": validated_v4["child_sha256"],
+            "source_diff_sha256": validated_v4["source_diff_sha256"],
+            "context_sha256": validated_v4["context_sha256"],
+            "provenance_sha256": validated_v4["provenance_sha256"],
+            "freeze_sha256": validated_v4["freeze_sha256"],
+        })
+    result = {
+        "schema_version": 3 if v4 is not None else 2,
+        "identity": identity_value,
         "subject": {"text": subject, "sha256": hashlib.sha256(subject.encode("utf-8")).hexdigest(), "provenance": dict(subject_provenance)},
         "accepted_spec": {"text": accepted_spec, "sha256": spec_hash, "provenance": dict(spec_provenance)},
         "source_paths": source, "target_paths": targets, "target_line_counts": counts,
         "source_file_sha256": hashes, "changed_region_coordinates": coordinates,
     }
+    if v4 is not None:
+        result["v4_spec_context"] = v4
+    return result
 
 
 def validate_bounded_read_contract(contract: Mapping[str, Any], *, require_final_identity: bool = False) -> dict[str, Any]:
-    if set(contract) != _BOUNDED_READ_CONTRACT_KEYS:
+    is_v4 = isinstance(contract, Mapping) and contract.get("schema_version") == 3
+    expected_contract_keys = _BOUNDED_READ_V4_CONTRACT_KEYS if is_v4 else _BOUNDED_READ_CONTRACT_KEYS
+    if set(contract) != expected_contract_keys:
         raise ValueError("bounded-read contract schema mismatch")
-    if contract["schema_version"] != 2:
-        raise ValueError("bounded-read contract schema_version must be 2")
+    if contract["schema_version"] not in {2, 3}:
+        raise ValueError("bounded-read contract schema_version must be 2 or v4 schema 3")
     identity = contract["identity"]
-    if set(identity) != _BOUNDED_READ_IDENTITY_KEYS:
+    if identity.get("experiment_id") in BOUNDED_READ_V4_EXPERIMENTS and not is_v4:
+        raise ValueError("active v4 bounded-read identity requires schema 3 and a v4 handoff")
+    expected_identity_keys = _BOUNDED_READ_V4_IDENTITY_KEYS if is_v4 else _BOUNDED_READ_IDENTITY_KEYS
+    if set(identity) != expected_identity_keys:
         raise ValueError("bounded-read identity schema mismatch")
     if identity["experiment_id"] not in {"pending", *_BOUNDED_READ_ALL_EXPERIMENTS}:
         raise ValueError("identity experiment ID is not preregistered")
     _git_sha(identity["capsule_sha256"], "identity.capsule_sha256")
     _git_sha(identity["parent_sha256"], "identity.parent_sha256")
+    if is_v4:
+        _git_sha(identity["child_sha256"], "identity.child_sha256")
+        if identity["child_sha256"] != identity["capsule_sha256"]:
+            raise ValueError("v4 child/capsule identity mismatch")
     for field in ("prompt_sha256", "spec_sha256", "contract_sha256", "controller_sha256", "profile_sha256"):
         _bounded_hash(identity[field], f"identity.{field}")
+    if is_v4:
+        for field in ("source_diff_sha256", "context_sha256", "provenance_sha256", "freeze_sha256"):
+            _bounded_hash(identity[field], f"identity.{field}")
     if not isinstance(identity["slot"], str) or not identity["slot"] or not isinstance(identity["case_id"], str) or not identity["case_id"]:
         raise ValueError("identity slot/case_id must be nonempty")
     subject = contract["subject"]
@@ -375,6 +478,30 @@ def validate_bounded_read_contract(contract: Mapping[str, Any], *, require_final
     _bounded_hash(provenance["handoff_sha256"], "handoff_sha256")
     if provenance["provider"] != "qwen" or provenance["task6_importable"] is not False or not provenance["handoff_id"]:
         raise ValueError("spec provenance is not a fresh Qwen handoff")
+    if is_v4:
+        context = contract["v4_spec_context"]
+        if set(context) != {"handoff", "context_version", "context_sha256", "prompt_sha256", "provenance_sha256", "source_diff_sha256", "freeze_sha256", "lint_version", "lint_sha256"}:
+            raise ValueError("v4 spec context schema mismatch")
+        validated_handoff = validate_v4_spec_handoff(
+            context["handoff"],
+            expected_context_sha256=context["context_sha256"],
+            expected_prompt_sha256=context["prompt_sha256"],
+            expected_provenance_sha256=context["provenance_sha256"],
+        )
+        if context["context_version"] != "bounded-spec-context-v4" or context["lint_version"] != "spec-leak-lint-v2":
+            raise ValueError("v4 spec context version mismatch")
+        _bounded_hash(context["context_sha256"], "v4_spec_context.context_sha256")
+        _bounded_hash(context["prompt_sha256"], "v4_spec_context.prompt_sha256")
+        _bounded_hash(context["provenance_sha256"], "v4_spec_context.provenance_sha256")
+        _bounded_hash(context["source_diff_sha256"], "v4_spec_context.source_diff_sha256")
+        _bounded_hash(context["freeze_sha256"], "v4_spec_context.freeze_sha256")
+        _bounded_hash(context["lint_sha256"], "v4_spec_context.lint_sha256")
+        if identity["context_sha256"] != context["context_sha256"] or identity["provenance_sha256"] != context["provenance_sha256"]:
+            raise ValueError("v4 contract/context identity mismatch")
+        if identity["prompt_sha256"] != context["prompt_sha256"]:
+            raise ValueError("v4 contract/prompt identity mismatch")
+        if identity["source_diff_sha256"] != context["source_diff_sha256"] or identity["freeze_sha256"] != context["freeze_sha256"]:
+            raise ValueError("v4 contract/source freeze identity mismatch")
     source = [validate_bounded_read_path(path, "source_paths[]") for path in contract["source_paths"]]
     target = [validate_bounded_read_path(path, "target_paths[]") for path in contract["target_paths"]]
     if not source or len(source) != len(set(source)) or not target or len(target) != len(set(target)) or any(path not in source for path in target):
@@ -471,6 +598,10 @@ def build_bounded_read_plan(experiment_id: str, contract: Mapping[str, Any], sou
     if experiment_id not in _BOUNDED_READ_ALTERNATE_EXPERIMENTS:
         raise ValueError("bounded-read alternate plan requires the exact preregistered alternate experiment ID")
     normalized = validate_bounded_read_contract(contract)
+    if experiment_id == BOUNDED_READ_V4_EXPERIMENTS[1]:
+        if normalized.get("schema_version") != 3:
+            raise ValueError("v4 bounded-read alternate requires the v4 spec-context contract")
+        validate_v4_spec_handoff(normalized["v4_spec_context"]["handoff"])
     if normalized["identity"]["experiment_id"] not in {"pending", experiment_id}:
         raise ValueError("contract experiment identity mismatch")
     normalized["identity"]["experiment_id"] = experiment_id

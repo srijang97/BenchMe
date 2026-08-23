@@ -284,3 +284,36 @@ collection failure; GREEN was `8 passed` for the focused context/lint/freeze
 tests, followed by `12 passed, 79 deselected` for the selected context,
 generation, and bounded-read identity union. Full suite and live calls were not
 run.
+
+## 2026-08-23 — Task 5 v4 spec-context review fix round 1 (local only)
+
+Starting from `a14096b`, this tests-first review wave preserved all v1-v3
+records and added no live roots, SSH/Lambda activity, provider calls, Task 6
+handoffs, or offline relabeling. The active IDs remain
+`qwen38-task5-alternate-bounded-read-spec-input-v4` and
+`qwen38-task5-alternate-bounded-read-3case-v4`.
+
+The v4 path now requires a durable, hash-verified persisted freeze before
+provider construction. Controller-bound Git parent/child blobs are loaded by
+exact object identity, per-file hashes are recomputed, canonical unified=3
+source hunks are replayed against the parent, and the child bytes must be
+reproduced exactly. Freeze cases persist source/diff/context/prompt/tokenizer/
+lint/provenance identities and exact rendered prompt/context. The generator
+prepares and verifies these inputs before `_start_qwen_run`; it cannot fall
+back to the arbitrary-text legacy builder for v4.
+
+Exact tokenizer calls now use the pinned Qwen recipe messages and
+`apply_chat_template(tokenize=true, add_generation_prompt=true,
+enable_thinking=false)`, accepting only a sequence of integer IDs and
+persisting its hash/count. Lint-v2 uses complete parent/child AST symbol
+tables, including multiline local targets and import aliases, and remains
+post-output/controller-only; historical lint-v1 is unchanged. DSH schema 3
+v4 contracts reject generic/non-durable handoffs in both Python and Node.
+
+Tests-first RED: `python -m pytest -q
+miner/tests/test_qwen_spec_context_review.py` failed during collection because
+the new strict v4 APIs were absent. GREEN focused verification: `134 passed,
+1 skipped` across the new review, context, generation, DSH contract, and DSH
+pipeline tests; Node focused DSH/batch/budget tests: `30 passed`. Pycompile and
+diff checks are required before the local commit. No raw evidence or prior
+outcome was changed.

@@ -12,7 +12,9 @@ import ast
 from dataclasses import dataclass
 import hashlib
 import json
+from pathlib import Path
 import re
+import subprocess
 from types import MappingProxyType
 from typing import Any, Callable, Mapping
 
@@ -58,6 +60,10 @@ TOKENIZER_IDENTITY = MappingProxyType(
     }
 )
 TOKENIZER_SHA256 = "7452d434d3e17ffb653c385435c8378f20122174c5fbb001f87d5f15678ff62d"
+# This is the hash of the locally cached tokenizer artifact attested by the
+# preregistration.  It is deliberately separate from TOKENIZER_SHA256, which
+# identifies the structured tokenizer apparatus record.
+TOKENIZER_ARTIFACT_SHA256 = "e3bb41f48809b87db1e237d969aae24299ba937550f0f9a6544181434da2e844"
 CONTEXT_LIMITS = {
     "regions_per_path": 4,
     "regions_total": 8,
@@ -120,6 +126,47 @@ class BoundedSpecContext:
     represented_paths: tuple[str, ...]
     selected_regions: tuple[tuple[str, int, int, str, str], ...]
     truncated: bool
+    # These fields are populated only by the controller-bound v4 builder.
+    capsule_sha256: str | None = None
+    parent_sha256: str | None = None
+    child_sha256: str | None = None
+    subject_sha256: str | None = None
+    parent_file_sha256: Mapping[str, str] | None = None
+    child_file_sha256: Mapping[str, str] | None = None
+    source_diff_sha256: str | None = None
+    context_sha256: str | None = None
+    token_ids_sha256: str | None = None
+    token_ids_count: int | None = None
+    exact_messages_sha256: str | None = None
+    chat_template_sha256: str | None = None
+    provenance_sha256: str | None = None
+
+
+@dataclass(frozen=True)
+class GitBoundSourceBundle:
+    """Controller-loaded parent/child bytes and their verified source diff."""
+
+    capsule_sha256: str
+    parent_sha256: str
+    child_sha256: str
+    subject: str
+    source_paths: tuple[str, ...]
+    parent_sources: Mapping[str, bytes]
+    child_sources: Mapping[str, bytes]
+    parent_file_sha256: Mapping[str, str]
+    child_file_sha256: Mapping[str, str]
+    source_diff: str
+    source_diff_sha256: str
+
+
+@dataclass(frozen=True)
+class PinnedTokenization:
+    token_ids: tuple[int, ...]
+    token_count: int
+    token_ids_sha256: str
+    messages: list[Mapping[str, str]]
+    messages_sha256: str
+    chat_template_sha256: str
 
 
 def _canonical_json_bytes(value: Any) -> bytes:
@@ -497,6 +544,10 @@ def build_v4_freeze_record(
         context = contexts.get(sha)
         if context is None:
             raise ContextOverflow(f"capsule {sha} has no completed context preflight")
+        if context.capsule_sha256 is not None and context.capsule_sha256 != sha:
+            raise SpecContextError(f"capsule {sha} context capsule identity mismatch")
+        if context.parent_sha256 is not None and context.parent_sha256 != row["parent"]:
+            raise SpecContextError(f"capsule {sha} context parent identity mismatch")
         raw_paths = row.get("source_paths", row.get("source_files", ()))
         declared_paths = tuple(
             item.get("path") if isinstance(item, Mapping) else item
@@ -508,11 +559,24 @@ def build_v4_freeze_record(
             {
                 "capsule_sha": sha,
                 "parent_sha": row["parent"],
+                "child_sha": context.child_sha256 or sha,
                 "slot": row["stratum"],
                 "source_paths": list(declared_paths),
+                "subject_sha256": context.subject_sha256,
+                "parent_file_sha256": dict(context.parent_file_sha256 or {}),
+                "child_file_sha256": dict(context.child_file_sha256 or {}),
+                "source_diff_sha256": context.source_diff_sha256,
+                "canonical_reference_diff": context.canonical_reference_diff,
+                "context_text": context.context_text,
+                "prompt": context.prompt,
                 "prompt_sha256": context.prompt_sha256,
-                "context_sha256": hashlib.sha256(context.context_text.encode("utf-8")).hexdigest(),
+                "context_sha256": context.context_sha256 or hashlib.sha256(context.context_text.encode("utf-8")).hexdigest(),
                 "tokenizer_sha256": context.tokenizer_sha256,
+                "token_ids_sha256": context.token_ids_sha256,
+                "token_ids_count": context.token_ids_count,
+                "exact_messages_sha256": context.exact_messages_sha256,
+                "chat_template_sha256": context.chat_template_sha256,
+                "provenance_sha256": context.provenance_sha256,
                 "lint_version": context.lint_version,
                 "lint_sha256": context.lint_sha256,
                 "prompt_tokens": context.prompt_tokens,
@@ -522,7 +586,7 @@ def build_v4_freeze_record(
             }
         )
     record = {
-        "schema_version": 1,
+        "schema_version": 2,
         "context_version": CONTEXT_VERSION,
         "spec_input_experiment_id": SPEC_INPUT_EXPERIMENT_ID,
         "alternate_experiment_id": ALTERNATE_EXPERIMENT_ID,
@@ -530,8 +594,733 @@ def build_v4_freeze_record(
         "profile_sha256": profile_sha256,
         "tokenizer_identity": dict(TOKENIZER_IDENTITY),
         "tokenizer_sha256": TOKENIZER_SHA256,
+        "tokenizer_artifact_sha256": TOKENIZER_ARTIFACT_SHA256,
         "caps": dict(CONTEXT_LIMITS),
         "cases": cases,
     }
     record["freeze_sha256"] = hashlib.sha256(_canonical_json_bytes(record)).hexdigest()
+    return record
+
+
+# ---------------------------------------------------------------------------
+# v4 controller-bound source and prompt apparatus
+# ---------------------------------------------------------------------------
+
+_STRICT_HUNK_RE = re.compile(
+    r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(.*)$"
+)
+
+
+def _require_git_sha(value: Any, field: str) -> str:
+    if not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{40}", value):
+        raise SpecContextError(f"{field} must be a lowercase git object SHA")
+    return value
+
+
+def _capsule_source_paths(capsule: Mapping[str, Any]) -> tuple[str, ...]:
+    raw = capsule.get("source_paths", capsule.get("source_files"))
+    if not isinstance(raw, (list, tuple)) or not raw:
+        raise SpecContextError("capsule source paths are required")
+    paths = []
+    for item in raw:
+        path = item.get("path") if isinstance(item, Mapping) else item
+        paths.append(_safe_source_path(path))
+    if len(set(paths)) != len(paths):
+        raise SpecContextError("capsule source paths must be unique")
+    # Git's diff ordering is lexical.  Freezing that order prevents a caller's
+    # arbitrary JSON list ordering from changing the prompt identity.
+    return tuple(sorted(paths))
+
+
+def _git_blob(repo: Path | str, revision: str, path: str) -> bytes:
+    proc = subprocess.run(
+        ["git", "-C", str(repo), "cat-file", "blob", f"{revision}:{path}"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        check=False,
+    )
+    if proc.returncode != 0:
+        raise SpecContextError(f"git source object is missing: {revision[:12]}:{path}")
+    return bytes(proc.stdout)
+
+
+@dataclass(frozen=True)
+class _StrictHunk:
+    path: str
+    old_start: int
+    old_count: int
+    new_start: int
+    new_count: int
+    heading: str
+    lines: tuple[str, ...]
+
+
+def _strict_diff_parts(source_diff: str) -> tuple[tuple[str, ...], tuple[_StrictHunk, ...]]:
+    if not isinstance(source_diff, str) or not source_diff:
+        raise SpecContextError("canonical git source diff is required")
+    raw_lines = source_diff.splitlines(keepends=True)
+    paths: list[str] = []
+    hunks: list[_StrictHunk] = []
+    section_path: str | None = None
+    old_header = new_header = False
+    current: dict[str, Any] | None = None
+
+    def line_text(raw: str) -> str:
+        return raw.rstrip("\r\n")
+
+    def flush() -> None:
+        nonlocal current
+        if current is None:
+            return
+        body = current["lines"]
+        old_seen = sum(1 for item in body if item[:1] in {" ", "-"})
+        new_seen = sum(1 for item in body if item[:1] in {" ", "+"})
+        if old_seen != current["old_count"] or new_seen != current["new_count"]:
+            raise SpecContextError("source diff hunk body/count mismatch")
+        hunks.append(_StrictHunk(**current))
+        current = None
+
+    for raw in raw_lines:
+        line = line_text(raw)
+        if line.startswith("diff --git "):
+            flush()
+            pieces = line.split(" ")
+            if len(pieces) != 4 or not pieces[2].startswith("a/") or not pieces[3].startswith("b/"):
+                raise SpecContextError("source diff git header is malformed")
+            left = _safe_source_path(pieces[2][2:])
+            right = _safe_source_path(pieces[3][2:])
+            if left != right:
+                raise SpecContextError("renamed source paths are not allowed")
+            section_path = left
+            old_header = new_header = False
+            continue
+        if line.startswith(("index ", "new file mode ", "deleted file mode ")):
+            continue
+        if line.startswith("--- "):
+            flush()
+            if section_path is not None and old_header and new_header:
+                section_path = None
+                old_header = new_header = False
+            if not line.startswith("--- a/"):
+                raise SpecContextError("source diff old header is not canonical")
+            path = _safe_source_path(line[6:])
+            if section_path is not None and path != section_path:
+                raise SpecContextError("source diff old header/path mismatch")
+            section_path = path
+            old_header = True
+            continue
+        if line.startswith("+++ "):
+            if not line.startswith("+++ b/"):
+                raise SpecContextError("source diff new header is not canonical")
+            path = _safe_source_path(line[6:])
+            if section_path != path or not old_header:
+                raise SpecContextError("source diff new header/path mismatch")
+            new_header = True
+            if path not in paths:
+                paths.append(path)
+            continue
+        if line.startswith("@@"):
+            flush()
+            if section_path is None or not (old_header and new_header):
+                raise SpecContextError("source diff hunk has incomplete file headers")
+            match = _STRICT_HUNK_RE.fullmatch(line)
+            if match is None:
+                raise SpecContextError("source diff hunk header is malformed")
+            current = {
+                "path": section_path,
+                "old_start": int(match.group(1)),
+                "old_count": int(match.group(2) or 1),
+                "new_start": int(match.group(3)),
+                "new_count": int(match.group(4) or 1),
+                "heading": match.group(5),
+                "lines": [],
+            }
+            continue
+        if line == "\\ No newline at end of file":
+            if current is None or not current["lines"]:
+                raise SpecContextError("source diff newline marker has no preceding line")
+            continue
+        if current is not None and line[:1] in {" ", "+", "-"}:
+            current["lines"].append(raw)
+            continue
+        if line:
+            raise SpecContextError("source diff contains arbitrary non-source content")
+    flush()
+    if not paths or not hunks or set(paths) != {hunk.path for hunk in hunks}:
+        raise SpecContextError("source diff has no complete source hunks")
+    return tuple(paths), tuple(hunks)
+
+
+def _canonical_strict_diff(paths: tuple[str, ...], hunks: tuple[_StrictHunk, ...]) -> str:
+    rendered: list[str] = []
+    for path in paths:
+        rendered.extend((f"--- a/{path}\n", f"+++ b/{path}\n"))
+        for hunk in (item for item in hunks if item.path == path):
+            rendered.append(
+                f"@@ -{hunk.old_start},{hunk.old_count} +{hunk.new_start},{hunk.new_count} @@{hunk.heading}\n"
+            )
+            for body_line in hunk.lines:
+                rendered.append(body_line if body_line.endswith(("\n", "\r")) else body_line + "\n")
+    return "".join(rendered)
+
+
+def _replay_strict_diff(
+    parent_sources: Mapping[str, bytes],
+    source_diff: str,
+    expected_paths: tuple[str, ...] | None = None,
+) -> tuple[tuple[str, ...], Mapping[str, bytes], str]:
+    paths, hunks = _strict_diff_parts(source_diff)
+    if expected_paths is not None and set(paths) != set(expected_paths):
+        raise SpecContextError("source diff paths do not match the frozen capsule")
+    output: dict[str, bytes] = {}
+    for path in paths:
+        if path not in parent_sources:
+            raise SpecContextError(f"source diff path is absent from the frozen parent: {path}")
+        parent_lines = parent_sources[path].splitlines(keepends=True)
+        cursor = 0
+        new_cursor = 0
+        rebuilt: list[bytes] = []
+        for hunk in (item for item in hunks if item.path == path):
+            if hunk.old_start != cursor + 1:
+                raise SpecContextError("source diff hunk start does not apply to the parent")
+            if hunk.new_start != new_cursor + 1:
+                raise SpecContextError("source diff new hunk start does not apply to the output")
+            for raw in hunk.lines:
+                prefix = raw[:1]
+                payload = raw[1:]
+                payload_bytes = payload.encode("utf-8")
+                if prefix == " ":
+                    if cursor >= len(parent_lines) or parent_lines[cursor] != payload_bytes:
+                        raise SpecContextError("source diff context does not match the parent")
+                    rebuilt.append(parent_lines[cursor])
+                    cursor += 1
+                    new_cursor += 1
+                elif prefix == "-":
+                    if cursor >= len(parent_lines) or parent_lines[cursor] != payload_bytes:
+                        raise SpecContextError("source diff removal does not match the parent")
+                    cursor += 1
+                elif prefix == "+":
+                    rebuilt.append(payload_bytes)
+                    new_cursor += 1
+                else:  # pragma: no cover - strict parser already prevents this
+                    raise SpecContextError("source diff body prefix is invalid")
+        rebuilt.extend(parent_lines[cursor:])
+        output[path] = b"".join(rebuilt)
+    return paths, MappingProxyType(output), _canonical_strict_diff(paths, hunks)
+
+
+def verify_source_diff_replay(
+    bundle: GitBoundSourceBundle, *, diff_override: str | None = None
+) -> bool:
+    """Verify that a source-only diff applies to the exact frozen parent."""
+
+    diff = bundle.source_diff if diff_override is None else diff_override
+    paths, rebuilt, _canonical = _replay_strict_diff(
+        bundle.parent_sources, diff, bundle.source_paths
+    )
+    if set(paths) != set(bundle.source_paths):
+        raise SpecContextError("source diff did not represent every frozen source path")
+    for path in bundle.source_paths:
+        if rebuilt.get(path) != bundle.child_sources.get(path):
+            raise SpecContextError(f"source diff replay does not reproduce the child: {path}")
+    return True
+
+
+def build_git_bound_source_bundle(
+    repo: Path | str, capsule: Mapping[str, Any]
+) -> GitBoundSourceBundle:
+    """Load only exact git objects named by a frozen capsule and bind their diff."""
+
+    capsule_sha = _require_git_sha(capsule.get("sha"), "capsule.sha")
+    parent_sha = _require_git_sha(capsule.get("parent"), "capsule.parent")
+    source_paths = _capsule_source_paths(capsule)
+    subject = capsule.get("subject")
+    if not isinstance(subject, str) or not subject.strip():
+        raise SpecContextError("capsule subject is required")
+    parent_sources = {
+        path: _git_blob(repo, parent_sha, path) for path in source_paths
+    }
+    child_sources = {
+        path: _git_blob(repo, capsule_sha, path) for path in source_paths
+    }
+    parent_hashes = {
+        path: hashlib.sha256(value).hexdigest() for path, value in parent_sources.items()
+    }
+    child_hashes = {
+        path: hashlib.sha256(value).hexdigest() for path, value in child_sources.items()
+    }
+    proc = subprocess.run(
+        [
+            "git", "-C", str(repo), "diff", "--no-ext-diff", "--no-color",
+            "--unified=3", "--no-renames", parent_sha, capsule_sha, "--",
+            *source_paths,
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        check=False,
+    )
+    if proc.returncode != 0:
+        raise SpecContextError("git could not produce the frozen source diff")
+    try:
+        raw_diff = bytes(proc.stdout).decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise SpecContextError("frozen source diff is not UTF-8") from exc
+    paths, rebuilt, canonical = _replay_strict_diff(parent_sources, raw_diff, source_paths)
+    if set(paths) != set(source_paths):
+        raise SpecContextError("git source diff omitted a frozen source path")
+    for path in source_paths:
+        if rebuilt.get(path) != child_sources[path]:
+            raise SpecContextError(f"git source diff does not reproduce child bytes: {path}")
+    return GitBoundSourceBundle(
+        capsule_sha256=capsule_sha,
+        parent_sha256=parent_sha,
+        child_sha256=capsule_sha,
+        subject=subject,
+        source_paths=tuple(paths),
+        parent_sources=MappingProxyType(dict(parent_sources)),
+        child_sources=MappingProxyType(dict(child_sources)),
+        parent_file_sha256=MappingProxyType(parent_hashes),
+        child_file_sha256=MappingProxyType(child_hashes),
+        source_diff=canonical,
+        source_diff_sha256=hashlib.sha256(canonical.encode("utf-8")).hexdigest(),
+    )
+
+
+def _recipe_for_pinned_tokenizer():
+    try:
+        from . import inference
+        return inference.load_recipe(
+            Path(__file__).resolve().parent
+            / "recipes/qwen3.8-27b-bf16-nonthinking-single-attempt-v3.json"
+        )
+    except (ImportError, OSError, ValueError) as exc:
+        raise TokenizerMismatch("pinned Qwen recipe is unavailable") from exc
+
+
+def count_pinned_qwen_tokens(
+    tokenizer: Any,
+    recipe: Any,
+    prompt: str,
+    *,
+    tokenizer_attestation: Mapping[str, Any],
+) -> PinnedTokenization:
+    """Tokenize exactly the provider message stack; never use an API fallback."""
+
+    if not isinstance(prompt, str):
+        raise TokenizerMismatch("prompt must be text")
+    if not isinstance(tokenizer_attestation, Mapping):
+        raise TokenizerMismatch("tokenizer attestation is required")
+    if tokenizer_attestation.get("identity") != dict(TOKENIZER_IDENTITY):
+        raise TokenizerMismatch("tokenizer identity/revision mismatch")
+    tokenizer_identity_sha256(tokenizer_attestation["identity"])
+    if tokenizer_attestation.get("artifact_sha256") != TOKENIZER_ARTIFACT_SHA256:
+        raise TokenizerMismatch("tokenizer artifact hash mismatch")
+    if tokenizer_attestation.get("revision") != TOKENIZER_IDENTITY["model_revision"]:
+        raise TokenizerMismatch("tokenizer revision mismatch")
+    if getattr(tokenizer, "benchme_tokenizer_identity", None) != dict(TOKENIZER_IDENTITY):
+        raise TokenizerMismatch("loaded tokenizer identity mismatch")
+    if getattr(tokenizer, "benchme_tokenizer_artifact_sha256", None) != TOKENIZER_ARTIFACT_SHA256:
+        raise TokenizerMismatch("loaded tokenizer artifact mismatch")
+    template = getattr(tokenizer, "chat_template", None)
+    if not isinstance(template, str) or not template:
+        raise TokenizerMismatch("tokenizer chat template is unavailable")
+    template_sha = hashlib.sha256(template.encode("utf-8")).hexdigest()
+    if tokenizer_attestation.get("chat_template_sha256") != template_sha:
+        raise TokenizerMismatch("tokenizer chat template hash mismatch")
+    if recipe is None:
+        recipe = _recipe_for_pinned_tokenizer()
+    identity = getattr(recipe, "identity", {})
+    sampling = getattr(recipe, "sampling", {})
+    if (
+        identity.get("provider") != "qwen"
+        or identity.get("model_repository") != TOKENIZER_IDENTITY["model_repository"]
+        or identity.get("model_revision") != TOKENIZER_IDENTITY["model_revision"]
+        or str(identity.get("precision", "")).lower() != "bf16"
+        or sampling.get("enable_thinking") is not False
+    ):
+        raise TokenizerMismatch("recipe is not the pinned BF16 nonthinking Qwen recipe")
+    try:
+        from . import qwen
+        messages = qwen.recipe_messages(recipe, prompt)
+    except (ImportError, AttributeError, TypeError) as exc:
+        raise TokenizerMismatch("provider message construction is unavailable") from exc
+    messages_hash = hashlib.sha256(_canonical_json_bytes(messages)).hexdigest()
+    try:
+        value = tokenizer.apply_chat_template(
+            messages,
+            tokenize=True,
+            add_generation_prompt=True,
+            enable_thinking=False,
+        )
+    except TypeError as exc:
+        raise TokenizerMismatch("tokenizer chat_template API signature does not match the pinned contract") from exc
+    if not isinstance(value, (list, tuple)) or any(
+        isinstance(item, bool) or not isinstance(item, int) for item in value
+    ):
+        raise TokenizerMismatch("tokenizer must return a sequence of integer token IDs")
+    token_ids = tuple(value)
+    token_hash = hashlib.sha256(_canonical_json_bytes(list(token_ids))).hexdigest()
+    return PinnedTokenization(
+        token_ids=token_ids,
+        token_count=len(token_ids),
+        token_ids_sha256=token_hash,
+        messages=[dict(message) for message in messages],
+        messages_sha256=messages_hash,
+        chat_template_sha256=template_sha,
+    )
+
+
+def build_bounded_spec_context_from_bundle(
+    bundle: GitBoundSourceBundle,
+    *,
+    tokenizer: Any,
+    tokenizer_attestation: Mapping[str, Any],
+    recipe: Any = None,
+) -> BoundedSpecContext:
+    """Build v4 context only from a verified parent/child git source bundle."""
+
+    verify_source_diff_replay(bundle)
+    for path, raw in bundle.parent_sources.items():
+        if hashlib.sha256(raw).hexdigest() != bundle.parent_file_sha256.get(path):
+            raise SpecContextError(f"frozen parent source hash mismatch: {path}")
+    for path, raw in bundle.child_sources.items():
+        if hashlib.sha256(raw).hexdigest() != bundle.child_file_sha256.get(path):
+            raise SpecContextError(f"frozen child source hash mismatch: {path}")
+    if hashlib.sha256(bundle.source_diff.encode("utf-8")).hexdigest() != bundle.source_diff_sha256:
+        raise SpecContextError("frozen source diff hash mismatch")
+    if len(bundle.source_paths) > CONTEXT_LIMITS["regions_total"]:
+        raise ContextOverflow("more than eight changed source paths cannot enter v4 context")
+    sources = {}
+    for path in bundle.source_paths:
+        try:
+            sources[path] = bundle.parent_sources[path].decode("utf-8")
+        except (KeyError, UnicodeDecodeError) as exc:
+            raise SpecContextError(f"frozen parent source is unavailable: {path}") from exc
+    _paths, hunks, canonical_diff = _parse_diff(bundle.source_diff)
+    by_path = {path: tuple(item for item in hunks if item.path == path) for path in bundle.source_paths}
+    all_regions = {path: _node_regions(sources[path], path, by_path[path]) for path in bundle.source_paths}
+    truncated = False
+    for path, regions_for_path in tuple(all_regions.items()):
+        if len(regions_for_path) > CONTEXT_LIMITS["regions_per_path"]:
+            # Primary regions are retained, but the omitted-region marker is
+            # part of the frozen prompt and is never produced by a later caller.
+            truncated = True
+            all_regions[path] = regions_for_path[: CONTEXT_LIMITS["regions_per_path"]]
+    primary = tuple(all_regions[path][0] for path in bundle.source_paths)
+    text, lines, byte_count = _render_regions(primary, sources)
+    prompt = prompts.build_spec_prompt(bundle.subject, canonical_diff, text)
+    tokenized = count_pinned_qwen_tokens(
+        tokenizer, recipe or _recipe_for_pinned_tokenizer(), prompt,
+        tokenizer_attestation=tokenizer_attestation,
+    )
+    if lines > CONTEXT_LIMITS["source_lines"] or byte_count > CONTEXT_LIMITS["source_bytes"] or tokenized.token_count > CONTEXT_LIMITS["prompt_tokens"]:
+        raise ContextOverflow("v4 source context exceeds the global line/byte/token caps")
+    selected = list(primary)
+    for path in bundle.source_paths:
+        for region in all_regions[path][1:]:
+            if len(selected) >= CONTEXT_LIMITS["regions_total"]:
+                truncated = True
+                continue
+            candidate = tuple(selected + [region])
+            candidate_text, candidate_lines, candidate_bytes = _render_regions(candidate, sources)
+            candidate_prompt = prompts.build_spec_prompt(bundle.subject, canonical_diff, candidate_text)
+            candidate_tokens = count_pinned_qwen_tokens(
+                tokenizer, recipe or _recipe_for_pinned_tokenizer(), candidate_prompt,
+                tokenizer_attestation=tokenizer_attestation,
+            )
+            if candidate_lines <= CONTEXT_LIMITS["source_lines"] and candidate_bytes <= CONTEXT_LIMITS["source_bytes"] and candidate_tokens.token_count <= CONTEXT_LIMITS["prompt_tokens"]:
+                selected.append(region)
+                text, lines, byte_count, prompt, tokenized = (
+                    candidate_text, candidate_lines, candidate_bytes, candidate_prompt, candidate_tokens
+                )
+            else:
+                truncated = True
+    if truncated:
+        text += ("\n" if text else "") + "# [bounded-context: secondary regions omitted deterministically]"
+        prompt = prompts.build_spec_prompt(bundle.subject, canonical_diff, text)
+        tokenized = count_pinned_qwen_tokens(
+            tokenizer, recipe or _recipe_for_pinned_tokenizer(), prompt,
+            tokenizer_attestation=tokenizer_attestation,
+        )
+        lines = len(text.splitlines())
+        byte_count = len(text.encode("utf-8"))
+    if lines > CONTEXT_LIMITS["source_lines"] or byte_count > CONTEXT_LIMITS["source_bytes"] or tokenized.token_count > CONTEXT_LIMITS["prompt_tokens"]:
+        raise ContextOverflow("bounded-context marker exceeds the v4 caps")
+    context_hash = hashlib.sha256(text.encode("utf-8")).hexdigest()
+    return BoundedSpecContext(
+        context_version=CONTEXT_VERSION,
+        lint_version=LINT_V2_VERSION,
+        lint_sha256=prompts.SPEC_LEAK_LINT_V2_SHA256,
+        tokenizer_sha256=TOKENIZER_SHA256,
+        canonical_reference_diff=canonical_diff,
+        context_text=text,
+        prompt=prompt,
+        prompt_sha256=hashlib.sha256(prompt.encode("utf-8")).hexdigest(),
+        prompt_tokens=tokenized.token_count,
+        source_lines=lines,
+        source_bytes=byte_count,
+        represented_paths=tuple(bundle.source_paths),
+        selected_regions=tuple((item.path, item.start, item.end, item.kind, item.name) for item in selected),
+        truncated=truncated,
+        capsule_sha256=bundle.capsule_sha256,
+        parent_sha256=bundle.parent_sha256,
+        child_sha256=bundle.child_sha256,
+        subject_sha256=hashlib.sha256(bundle.subject.encode("utf-8")).hexdigest(),
+        parent_file_sha256=dict(bundle.parent_file_sha256),
+        child_file_sha256=dict(bundle.child_file_sha256),
+        source_diff_sha256=bundle.source_diff_sha256,
+        context_sha256=context_hash,
+        token_ids_sha256=tokenized.token_ids_sha256,
+        token_ids_count=tokenized.token_count,
+        exact_messages_sha256=tokenized.messages_sha256,
+        chat_template_sha256=tokenized.chat_template_sha256,
+        provenance_sha256=hashlib.sha256(
+            _canonical_json_bytes(
+                {
+                    "capsule_sha256": bundle.capsule_sha256,
+                    "parent_sha256": bundle.parent_sha256,
+                    "child_sha256": bundle.child_sha256,
+                    "source_diff_sha256": bundle.source_diff_sha256,
+                    "context_sha256": context_hash,
+                    "prompt_sha256": hashlib.sha256(prompt.encode("utf-8")).hexdigest(),
+                }
+            )
+        ).hexdigest(),
+    )
+
+
+def _source_symbol_table(source: bytes | str, path: str) -> set[str]:
+    if isinstance(source, bytes):
+        try:
+            source = source.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise SpecContextError(f"source is not UTF-8: {path}") from exc
+    if not isinstance(source, str):
+        raise SpecContextError(f"source is not text: {path}")
+    try:
+        tree = ast.parse(source, filename=path)
+    except SyntaxError as exc:
+        raise SpecContextError(f"complete source is not parseable: {path}") from exc
+    symbols: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            symbols.add(node.name)
+        elif isinstance(node, ast.arg):
+            symbols.add(node.arg)
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                symbols.add(alias.asname or alias.name.split(".", 1)[0])
+        elif isinstance(node, ast.ImportFrom):
+            for alias in node.names:
+                if alias.name != "*":
+                    symbols.add(alias.asname or alias.name)
+        elif isinstance(node, ast.ExceptHandler) and node.name:
+            symbols.add(node.name)
+        elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
+            symbols.add(node.id)
+    return symbols
+
+
+def _source_symbol_kinds(source: bytes | str, path: str) -> dict[str, str]:
+    """Return complete-source symbols with the Council lint category."""
+
+    if isinstance(source, bytes):
+        try:
+            source = source.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise SpecContextError(f"source is not UTF-8: {path}") from exc
+    if not isinstance(source, str):
+        raise SpecContextError(f"source is not text: {path}")
+    try:
+        tree = ast.parse(source, filename=path)
+    except SyntaxError as exc:
+        raise SpecContextError(f"complete source is not parseable: {path}") from exc
+    result: dict[str, str] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            result[node.name] = "definition"
+        elif isinstance(node, ast.arg):
+            result.setdefault(node.arg, "assignment")
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                result.setdefault(alias.asname or alias.name.split(".", 1)[0], "assignment")
+        elif isinstance(node, ast.ImportFrom):
+            for alias in node.names:
+                if alias.name != "*":
+                    result.setdefault(alias.asname or alias.name, "assignment")
+        elif isinstance(node, ast.ExceptHandler) and node.name:
+            result.setdefault(node.name, "assignment")
+        elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
+            result.setdefault(node.id, "assignment")
+    return result
+
+
+def introduced_symbols_v2_from_sources(
+    parent_sources: Mapping[str, bytes | str], child_sources: Mapping[str, bytes | str]
+) -> tuple[str, ...]:
+    """Compare complete AST symbol tables; never infer symbols from diff lines."""
+
+    parent_paths = {_safe_source_path(path) for path in parent_sources}
+    child_paths = {_safe_source_path(path) for path in child_sources}
+    if parent_paths != child_paths:
+        raise SpecContextError("parent/child source path sets differ")
+    introduced: set[str] = set()
+    for path in sorted(parent_paths):
+        introduced.update(
+            _source_symbol_table(child_sources[path], path)
+            - _source_symbol_table(parent_sources[path], path)
+        )
+    return tuple(sorted(introduced))
+
+
+def _identifier_occurs_exact(text: str, identifier: str) -> bool:
+    return re.search(r"(?<![A-Za-z0-9_])" + re.escape(identifier) + r"(?![A-Za-z0-9_])", text) is not None
+
+
+def _identifier_occurs_code_styled(text: str, identifier: str) -> bool:
+    return re.search(r"(?:`|['\"])" + re.escape(identifier) + r"(?:`|['\"])", text) is not None
+
+
+def spec_leaks_v2_from_sources(
+    spec_text: str,
+    parent_sources: Mapping[str, bytes | str],
+    child_sources: Mapping[str, bytes | str],
+) -> list[str]:
+    if not isinstance(spec_text, str):
+        raise TypeError("spec_text must be a string")
+    parent_paths = {_safe_source_path(path) for path in parent_sources}
+    child_paths = {_safe_source_path(path) for path in child_sources}
+    if parent_paths != child_paths:
+        raise SpecContextError("parent/child source path sets differ")
+    parent_tables = {
+        path: _source_symbol_kinds(parent_sources[path], path) for path in parent_sources
+    }
+    child_tables = {
+        path: _source_symbol_kinds(child_sources[path], path) for path in child_sources
+    }
+    introduced = {
+        name: kind
+        for path in child_tables
+        for name, kind in child_tables[path].items()
+        if name not in parent_tables[path]
+    }
+    leaked = []
+    for identifier, kind in sorted(introduced.items()):
+        # Definitions/classes are exact identifier evidence. Assignment/local
+        # identifiers use Council's conservative code-style/distinctiveness
+        # rule; ordinary prose words therefore remain non-leaks.
+        if kind == "definition":
+            if _identifier_occurs_exact(spec_text, identifier):
+                leaked.append(identifier)
+            continue
+        distinctive = "_" in identifier or any(char.isupper() for char in identifier)
+        if _identifier_occurs_code_styled(spec_text, identifier) or (
+            distinctive and _identifier_occurs_exact(spec_text, identifier)
+        ):
+            leaked.append(identifier)
+    return sorted(set(leaked))
+
+
+def persist_v4_freeze(path: Path | str, record: Mapping[str, Any]) -> str:
+    target = Path(path)
+    payload = dict(record)
+    expected = payload.get("freeze_sha256")
+    body = dict(payload)
+    body.pop("freeze_sha256", None)
+    actual = hashlib.sha256(_canonical_json_bytes(body)).hexdigest()
+    if expected != actual:
+        raise SpecContextError("freeze record hash mismatch before persistence")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with target.open("xb") as handle:
+        data = (_canonical_json_bytes(payload) + b"\n")
+        handle.write(data)
+        handle.flush()
+    return actual
+
+
+def load_verified_v4_freeze(
+    path: Path | str,
+    *,
+    experiment_id: str,
+    expected_controller_sha256: str | None = None,
+    expected_profile_sha256: str | None = None,
+) -> dict[str, Any]:
+    target = Path(path)
+    if not target.is_file():
+        raise SpecContextError("verified persisted v4 freeze record does not exist")
+    try:
+        record = json.loads(target.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, ValueError) as exc:
+        raise SpecContextError("persisted v4 freeze record is unreadable") from exc
+    if not isinstance(record, dict) or record.get("schema_version") not in {1, 2}:
+        raise SpecContextError("persisted v4 freeze schema mismatch")
+    expected = record.get("freeze_sha256")
+    body = dict(record)
+    body.pop("freeze_sha256", None)
+    if not isinstance(expected, str) or hashlib.sha256(_canonical_json_bytes(body)).hexdigest() != expected:
+        raise SpecContextError("persisted v4 freeze hash mismatch")
+    allowed_ids = {SPEC_INPUT_EXPERIMENT_ID, ALTERNATE_EXPERIMENT_ID}
+    if experiment_id not in allowed_ids:
+        raise SpecContextError("v4 freeze requires an exact preregistered experiment ID")
+    if (
+        record.get("context_version") != CONTEXT_VERSION
+        or record.get("tokenizer_identity") != dict(TOKENIZER_IDENTITY)
+        or record.get("tokenizer_sha256") != TOKENIZER_SHA256
+        or record.get("tokenizer_artifact_sha256") != TOKENIZER_ARTIFACT_SHA256
+        or record.get("caps") != CONTEXT_LIMITS
+    ):
+        raise SpecContextError("persisted v4 context/tokenizer identity mismatch")
+    if expected_controller_sha256 is not None and record.get("controller_sha256") != expected_controller_sha256:
+        raise SpecContextError("persisted v4 controller identity mismatch")
+    if expected_profile_sha256 is not None and record.get("profile_sha256") != expected_profile_sha256:
+        raise SpecContextError("persisted v4 profile identity mismatch")
+    cases = record.get("cases")
+    if not isinstance(cases, list) or len(cases) != 3:
+        raise SpecContextError("persisted v4 freeze must contain exactly three cases")
+    if experiment_id == SPEC_INPUT_EXPERIMENT_ID and record.get("spec_input_experiment_id") != experiment_id:
+        raise SpecContextError("persisted v4 spec freeze identity mismatch")
+    if experiment_id == ALTERNATE_EXPERIMENT_ID and record.get("alternate_experiment_id") != experiment_id:
+        raise SpecContextError("persisted v4 alternate freeze identity mismatch")
+    for index, case in enumerate(cases):
+        if not isinstance(case, dict):
+            raise SpecContextError("persisted v4 case is malformed")
+        for field in ("capsule_sha", "parent_sha", "child_sha", "prompt_sha256", "context_sha256", "source_diff_sha256"):
+            if field.endswith("sha"):
+                _require_git_sha(case.get(field), f"case.{field}")
+            elif not isinstance(case.get(field), str) or not re.fullmatch(r"[0-9a-f]{64}", case[field]):
+                raise SpecContextError(f"case.{field} is not a SHA-256")
+        if case.get("child_sha") != case.get("capsule_sha"):
+            raise SpecContextError("persisted v4 child/capsule identity mismatch")
+        if case.get("slot") != ("small_single", "large_single", "multi")[index]:
+            raise SpecContextError("persisted v4 case order/stratum mismatch")
+        if len(case.get("source_paths", ())) > CONTEXT_LIMITS["regions_total"]:
+            raise SpecContextError("persisted v4 case exceeds changed-path cap")
+        if isinstance(case.get("prompt_tokens"), bool) or not isinstance(case.get("prompt_tokens"), int) or case["prompt_tokens"] > CONTEXT_LIMITS["prompt_tokens"]:
+            raise SpecContextError("persisted v4 prompt token cap mismatch")
+        for field in ("subject_sha256", "source_diff_sha256", "exact_messages_sha256", "chat_template_sha256", "provenance_sha256"):
+            if not isinstance(case.get(field), str) or not re.fullmatch(r"[0-9a-f]{64}", case[field]):
+                raise SpecContextError(f"case.{field} is not a SHA-256")
+        if not isinstance(case.get("context_text"), str) or not isinstance(case.get("prompt"), str):
+            raise SpecContextError("persisted v4 rendered context/prompt is missing")
+        if hashlib.sha256(case["context_text"].encode("utf-8")).hexdigest() != case["context_sha256"]:
+            raise SpecContextError("persisted v4 context hash mismatch")
+        if hashlib.sha256(case["prompt"].encode("utf-8")).hexdigest() != case["prompt_sha256"]:
+            raise SpecContextError("persisted v4 prompt hash mismatch")
+        if not isinstance(case.get("canonical_reference_diff"), str) or hashlib.sha256(case["canonical_reference_diff"].encode("utf-8")).hexdigest() != case["source_diff_sha256"]:
+            raise SpecContextError("persisted v4 source diff hash mismatch")
+        if not isinstance(case.get("source_paths"), list) or not case["source_paths"]:
+            raise SpecContextError("persisted v4 source paths are missing")
+        for path_name in case["source_paths"]:
+            _safe_source_path(path_name)
+        for map_name in ("parent_file_sha256", "child_file_sha256"):
+            hashes = case.get(map_name)
+            if not isinstance(hashes, dict) or set(hashes) != set(case["source_paths"]):
+                raise SpecContextError(f"persisted v4 {map_name} keys mismatch")
+            for path_name, digest in hashes.items():
+                if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+                    raise SpecContextError(f"persisted v4 {map_name} digest mismatch: {path_name}")
+        if isinstance(case.get("token_ids_count"), bool) or not isinstance(case.get("token_ids_count"), int) or case["token_ids_count"] < 0:
+            raise SpecContextError("persisted v4 token ID count is invalid")
+        if case.get("lint_version") != LINT_V2_VERSION or case.get("lint_sha256") != prompts.SPEC_LEAK_LINT_V2_SHA256:
+            raise SpecContextError("persisted v4 lint identity mismatch")
     return record

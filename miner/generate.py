@@ -32,7 +32,7 @@ import hashlib
 import json
 import os
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 import re
 import subprocess
@@ -72,7 +72,9 @@ def prompt_sha256(prompt_text):
     return hashlib.sha256(prompt_text.encode("utf-8")).hexdigest()
 
 
-def _spec_leak_fields(experiment_id, spec_text, reference_diff, unclear):
+def _spec_leak_fields(
+    experiment_id, spec_text, reference_diff, unclear, parent_sources=None, child_sources=None
+):
     """Apply only the explicitly versioned lint to new v4 handoffs."""
     if experiment_id == V4_SPEC_INPUT_EXPERIMENT_ID:
         lint_version = prompts.SPEC_LEAK_LINT_V2_VERSION
@@ -88,7 +90,13 @@ def _spec_leak_fields(experiment_id, spec_text, reference_diff, unclear):
             "leak_lint_sha256": lint_sha256,
         }
     if experiment_id == V4_SPEC_INPUT_EXPERIMENT_ID:
-        leaked = prompts.spec_leaks_v2(spec_text, reference_diff)
+        leaked = (
+            qwen_spec_context.spec_leaks_v2_from_sources(
+                spec_text, parent_sources, child_sources
+            )
+            if parent_sources is not None and child_sources is not None
+            else prompts.spec_leaks_v2(spec_text, reference_diff)
+        )
         return {
             "leaked": bool(leaked),
             "symbols_leaked": leaked,
@@ -104,9 +112,18 @@ def _spec_leak_fields(experiment_id, spec_text, reference_diff, unclear):
     }
 
 
-def build_v4_spec_context(*args, **kwargs):
-    """Expose the frozen v4 pre-provider context builder to phase tooling."""
-    return qwen_spec_context.build_bounded_spec_context(*args, **kwargs)
+def build_v4_spec_context(bundle, *, tokenizer, tokenizer_attestation, recipe=None):
+    """Build v4 context from a verified controller-bound git source bundle.
+
+    The old text/diff builder remains available only to historical v1-v3
+    tests.  It is intentionally not a v4 dispatch fallback.
+    """
+    return qwen_spec_context.build_bounded_spec_context_from_bundle(
+        bundle,
+        tokenizer=tokenizer,
+        tokenizer_attestation=tokenizer_attestation,
+        recipe=recipe,
+    )
 
 
 def patches_root_for(capsules_path, experiment_id=None):
@@ -408,6 +425,9 @@ class _QwenCapsuleContext:
     operator_mutants: tuple
     frozen_spec_text: Optional[str]
     frozen_exclusion: Optional[str]
+    child_sources: object = field(default_factory=dict)
+    spec_prompt: Optional[str] = None
+    v4_case: object = None
 
 
 def _load_frozen_alternate_source(path):
@@ -949,13 +969,18 @@ def _render_semantic_context(repo, parent, sha, code_paths):
     )
 
 
-def _prepare_qwen_contexts(capsules, validated_records, frozen_source, family):
+def _prepare_qwen_contexts(capsules, validated_records, frozen_source, family, v4_freeze=None):
     """Build all prompt/context inputs before the first provider dispatch."""
 
     needs_spec = family in (None, "spec")
     needs_semantic = family in (None, "semantic")
     needs_alternate = family in (None, "alternate")
     contexts = []
+    v4_cases = {
+        case["capsule_sha"]: case for case in (v4_freeze or {}).get("cases", [])
+    }
+    if v4_freeze is not None and set(v4_cases) != {row["sha"] for row in capsules}:
+        raise ValueError("v4 freeze cases do not exactly match the selected capsules")
     for capsule in capsules:
         sha = capsule["sha"]
         parent = capsule["parent"]
@@ -965,19 +990,43 @@ def _prepare_qwen_contexts(capsules, validated_records, frozen_source, family):
         _test_paths, code_paths = validate.split_paths(full_files)
         code_paths = tuple(code_paths)
 
+        v4_case = dict(v4_cases[sha]) if sha in v4_cases else None
+        if v4_case is not None and v4_freeze is not None:
+            v4_case["freeze_sha256"] = v4_freeze["freeze_sha256"]
+        v4_bundle = None
+        if v4_case is not None:
+            v4_bundle = qwen_spec_context.build_git_bound_source_bundle(record.REPO, capsule)
+            if (
+                v4_case.get("parent_sha") != v4_bundle.parent_sha256
+                or v4_case.get("child_sha") != v4_bundle.child_sha256
+                or tuple(v4_case.get("source_paths", ())) != tuple(v4_bundle.source_paths)
+                or v4_case.get("source_diff_sha256") != v4_bundle.source_diff_sha256
+                or v4_case.get("parent_file_sha256") != dict(v4_bundle.parent_file_sha256)
+                or v4_case.get("child_file_sha256") != dict(v4_bundle.child_file_sha256)
+            ):
+                raise ValueError("v4 freeze source/diff identity does not match exact git objects")
+
         spec_ref_diff = ""
         spec_regions_text = ""
+        spec_prompt = None
         if needs_spec:
-            spec_ref_diff = validate.make_patch(record.REPO, parent, sha, code_paths)
-            spec_sources, spec_skipped = readable_parent_paths(record.REPO, parent, code_paths)
-            if spec_skipped:
-                print(
-                    "  [spec] skipped %d unreadable-at-parent path(s): %s"
-                    % (len(spec_skipped), ", ".join(sorted(spec_skipped)))
+            if v4_case is not None and v4_bundle is not None:
+                spec_ref_diff = v4_bundle.source_diff
+                spec_regions_text = v4_case["context_text"]
+                spec_prompt = v4_case["prompt"]
+                if hashlib.sha256(spec_prompt.encode("utf-8")).hexdigest() != v4_case["prompt_sha256"]:
+                    raise ValueError("v4 freeze prompt hash mismatch")
+            else:
+                spec_ref_diff = validate.make_patch(record.REPO, parent, sha, code_paths)
+                spec_sources, spec_skipped = readable_parent_paths(record.REPO, parent, code_paths)
+                if spec_skipped:
+                    print(
+                        "  [spec] skipped %d unreadable-at-parent path(s): %s"
+                        % (len(spec_skipped), ", ".join(sorted(spec_skipped)))
+                    )
+                spec_regions_text = _render_spec_regions(
+                    spec_sources, code_paths, record.REPO, parent, sha
                 )
-            spec_regions_text = _render_spec_regions(
-                spec_sources, code_paths, record.REPO, parent, sha
-            )
 
         semantic_ref_diff = ""
         semantic_regions_text = ""
@@ -1002,6 +1051,20 @@ def _prepare_qwen_contexts(capsules, validated_records, frozen_source, family):
                 semantic_ref_diff = validate.make_patch(
                     record.REPO, parent, sha, mutable_paths
                 )
+
+        if v4_bundle is not None:
+            sources_parent = MappingProxyType(
+                {
+                    path: value.decode("utf-8")
+                    for path, value in v4_bundle.parent_sources.items()
+                }
+            )
+            child_sources = MappingProxyType(
+                {
+                    path: value.decode("utf-8")
+                    for path, value in v4_bundle.child_sources.items()
+                }
+            )
 
         operator_mutants = []
         if family in (None, "operator"):
@@ -1041,6 +1104,9 @@ def _prepare_qwen_contexts(capsules, validated_records, frozen_source, family):
                 operator_mutants=tuple(operator_mutants),
                 frozen_spec_text=frozen_spec_text,
                 frozen_exclusion=frozen_exclusion,
+                child_sources=child_sources if v4_bundle is not None else MappingProxyType({}),
+                spec_prompt=spec_prompt,
+                v4_case=v4_case,
             )
         )
     return tuple(contexts)
@@ -1234,7 +1300,12 @@ def _persist_qwen_spec_outcome(outcome, context, metadata, run, specs_root):
         spec_text = data.get("spec", "")
         unclear = data.get("unclear", False)
         leak_fields = _spec_leak_fields(
-            run.experiment_id, spec_text, context.spec_ref_diff, unclear
+            run.experiment_id,
+            spec_text,
+            context.spec_ref_diff,
+            unclear,
+            context.sources_parent if context.v4_case is not None else None,
+            context.child_sources if context.v4_case is not None else None,
         )
         spec_data = {
             "sha": context.sha,
@@ -1248,6 +1319,26 @@ def _persist_qwen_spec_outcome(outcome, context, metadata, run, specs_root):
             "validation_reason": None,
             "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
         }
+    if run.experiment_id == V4_SPEC_INPUT_EXPERIMENT_ID:
+        if context.v4_case is None:
+            raise ValueError("v4 specification outcome has no persisted freeze case")
+        spec_data.update(
+            {
+                "task6_importable": False,
+                "context_version": qwen_spec_context.CONTEXT_VERSION,
+                "context_sha256": context.v4_case["context_sha256"],
+                "provenance_sha256": context.v4_case["provenance_sha256"],
+                "source_diff_sha256": context.v4_case["source_diff_sha256"],
+                "freeze_sha256": context.v4_case["freeze_sha256"],
+                "spec_sha256": hashlib.sha256(
+                    str(spec_data.get("spec") or "").encode("utf-8")
+                ).hexdigest(),
+                "capsule_sha256": context.v4_case["capsule_sha"],
+                "parent_sha256": context.v4_case["parent_sha"],
+                "child_sha256": context.v4_case["child_sha"],
+                "terminal": True,
+            }
+        )
     spec_data.update(
         _qwen_result_fields(run, result, call_info["request_id"], call_info["prompt"])
     )
@@ -1568,8 +1659,22 @@ def _run_qwen_generation(
     capsules_path,
     jobs,
     pipeline_mode=False,
+    v4_context_freeze=None,
 ):
     """Run the Qwen pipeline with explicit controller-owned stage barriers."""
+
+    if experiment_id in {
+        qwen_spec_context.SPEC_INPUT_EXPERIMENT_ID,
+        qwen_spec_context.ALTERNATE_EXPERIMENT_ID,
+    }:
+        if v4_context_freeze is None:
+            raise ValueError(
+                "v4 Qwen dispatch requires a verified persisted BoundedSpecContext freeze"
+            )
+        qwen_spec_context.load_verified_v4_freeze(
+            v4_context_freeze,
+            experiment_id=experiment_id,
+        )
 
     frozen_source = _load_frozen_alternate_source(alternate_specs) if alternate_specs else None
     patches_root = patches_root_for(capsules_path, experiment_id)
@@ -1580,13 +1685,15 @@ def _run_qwen_generation(
         if resume
         else set()
     )
-    qwen_run = _start_qwen_run(
-        recipe,
-        experiment_id,
-        capsules_path=capsules_path,
-        frozen_source=frozen_source,
-        jobs=jobs,
-    )
+    v4_freeze = None
+    if experiment_id in {
+        qwen_spec_context.SPEC_INPUT_EXPERIMENT_ID,
+        qwen_spec_context.ALTERNATE_EXPERIMENT_ID,
+    }:
+        v4_freeze = qwen_spec_context.load_verified_v4_freeze(
+            v4_context_freeze,
+            experiment_id=experiment_id,
+        )
     patches_rel = (
         Path(ROOT.name)
         / record.OUT.name
@@ -1594,7 +1701,16 @@ def _run_qwen_generation(
         / experiment_id
         / "patches"
     ).as_posix()
-    contexts = _prepare_qwen_contexts(capsules, validated_records, frozen_source, family)
+    contexts = _prepare_qwen_contexts(
+        capsules, validated_records, frozen_source, family, v4_freeze=v4_freeze
+    )
+    qwen_run = _start_qwen_run(
+        recipe,
+        experiment_id,
+        capsules_path=capsules_path,
+        frozen_source=frozen_source,
+        jobs=jobs,
+    )
     context_by_sha = {context.sha: context for context in contexts}
     metadata_by_sequence = {}
     next_sequence = 0
@@ -1640,7 +1756,7 @@ def _run_qwen_generation(
         for context in contexts:
             if (context.sha, "spec", 1) in qwen_clean:
                 continue
-            prompt = prompts.build_spec_prompt(
+            prompt = context.spec_prompt if context.spec_prompt is not None else prompts.build_spec_prompt(
                 context.subject, context.spec_ref_diff, context.spec_regions_text
             )
             spec_jobs.append(add_job(context.sha, "spec", None, 1, prompt))
@@ -1907,6 +2023,7 @@ def run_generation(pilot=True, family=None, limit=None, dry_run=False,
                    capsules_path=None, resume=False, provider="claude",
                    recipe=None, experiment_id=None, alternate_specs=None,
                    jobs=1, pipeline=False, semantic_selection=None,
+                   v4_context_freeze=None,
                    stage_transports=None):
     """Run generation driver or plan dry-run."""
     if provider not in ("claude", "qwen"):
@@ -1919,6 +2036,24 @@ def run_generation(pilot=True, family=None, limit=None, dry_run=False,
         raise ValueError("Qwen live runs require an explicit recipe")
     if provider == "qwen" and not dry_run and not experiment_id:
         raise ValueError("Qwen live runs require an explicit experiment ID")
+    if (
+        provider == "qwen"
+        and not dry_run
+        and experiment_id in {
+            qwen_spec_context.SPEC_INPUT_EXPERIMENT_ID,
+            qwen_spec_context.ALTERNATE_EXPERIMENT_ID,
+        }
+        and not v4_context_freeze
+    ):
+        raise ValueError("v4 Qwen dispatch requires --v4-context-freeze")
+    if (
+        pipeline
+        and experiment_id in {
+            qwen_spec_context.SPEC_INPUT_EXPERIMENT_ID,
+            qwen_spec_context.ALTERNATE_EXPERIMENT_ID,
+        }
+    ):
+        raise ValueError("v4 Qwen dispatch uses the verified freeze-aware direct coordinator")
 
     capsules = load_pilot_capsules(capsules_path)
     validated_records = record.read_all(record.VALIDATED)
@@ -1956,6 +2091,7 @@ def run_generation(pilot=True, family=None, limit=None, dry_run=False,
             alternate_specs=alternate_specs,
             capsules_path=capsules_path,
             jobs=jobs,
+            v4_context_freeze=v4_context_freeze,
         )
 
     qwen_run = None
@@ -2696,6 +2832,8 @@ def main():
                         help="Stable Qwen experiment ID; required for Qwen live calls.")
     parser.add_argument("--alternate-specs", default=None,
                         help="Read-only frozen SHA-to-spec source for Qwen alternates.")
+    parser.add_argument("--v4-context-freeze", default=None,
+                        help="Verified persisted v4 BoundedSpecContext freeze record.")
     parser.add_argument("--jobs", type=int, default=1,
                         help="Provider concurrency, from 1 through 64 (Claude supports 1 only).")
     parser.add_argument("--pipeline", action="store_true",
@@ -2718,7 +2856,7 @@ def main():
                        resume=args.resume, provider=args.provider,
                        recipe=args.recipe, experiment_id=args.experiment_id,
                        alternate_specs=args.alternate_specs, jobs=args.jobs,
-                       pipeline=args.pipeline)
+                       pipeline=args.pipeline, v4_context_freeze=args.v4_context_freeze)
     except SessionLimitReached as exc:
         # Quota exhausted. Exit cleanly instead of letting every remaining
         # call refuse: measured at ~0.4 refusals/second, 69 then 70 of them on

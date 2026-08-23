@@ -1,24 +1,28 @@
-# Qwen DSH bounded-read treatment — Phase 1
+# Qwen DSH bounded-read treatment — Phase 1/v4
 
 This document freezes the local implementation for the council-approved
 bounded-read alternate treatment. Phase 1 is implementation and no-model
 preflight only. It does not select capsules, create live evidence roots, run
 SSH/Lambda, rerun the old specification canary, or make a model request.
 
-The exact fresh IDs are:
+The active fresh IDs for this v4 continuation are:
 
-- `qwen38-task5-alternate-bounded-read-spec-input-v1`
-- `qwen38-task5-alternate-bounded-read-3case-v1`
+- `qwen38-task5-alternate-bounded-read-spec-input-v4`
+- `qwen38-task5-alternate-bounded-read-3case-v4`
 
 They are prerequisites for a later fresh panel only. Their specifications can
 never be imported into Task 6. The existing Task 5 raw root and outcomes stay
 immutable and are not resumed, regenerated, or repaired.
 
+The v1, v2, and v3 bounded-read identities and records are historical only.
+They are excluded from v4 selection and are not accepted as v4 handoffs.
+
 The no-model pinned `defineTool` preflight found a schema incompatibility before
 any valid outcome: the runtime requires `oneOf` for nullable values and an
 explicit `additionalProperties` boolean for object-valued output properties.
-The subsequent review wave is recorded under fresh apparatus identity
-`qwen38-task5-alternate-bounded-read-preflight-v3`; it adds the contract
+The subsequent review waves are recorded under historical apparatus identities
+`qwen38-task5-alternate-bounded-read-preflight-v3` and the v4 continuation;
+they add the contract
 transport, serialized controller, provenance, terminal telemetry, identity,
 and pinned finalization controls below. No logical panel ID or model outcome
 was consumed.
@@ -45,14 +49,14 @@ The launcher checks this exact digest against the preregistration. Case
 finalization always runs from that image with `--network none`; host Node is
 not an accepted finalizer.
 
-## Model-facing contract
+## Historical v1-v3 model-facing contract
 
 The full buggy-parent source remains mounted. The information boundary is the
 subject, accepted new-panel specification, and source through the controller;
 the fix, tests, oracle, reference diff, execution feedback, Git, network, and
 interpreter hunting are unavailable.
 
-The controller contract is schema version 2, implemented by
+The historical controller contract was schema version 2, implemented by
 `ops/dsh/benchme-bounded-read-core.mjs`:
 
 ```json
@@ -87,6 +91,12 @@ image. Subject/spec text is hash-bound; changed-region excerpts are
 recomputed from the mounted parent source and frozen enclosing coordinates.
 Reference diff/fix/test/oracle artifacts are rejected as paths, while
 legitimate prose containing those words is not scanned or rejected.
+
+For the active v4 alternate, the DSH contract is schema 3 and adds a
+`v4_spec_context` object plus child/source-diff/context/provenance/freeze
+identities. Its durable handoff must be Qwen, clear, lint-v2-clean,
+single-attempt, terminal, and `task6_importable=false`; a generic nonempty
+specification or any v1-v3 handoff is rejected before DSH startup.
 
 Only four tools are registered:
 
@@ -123,15 +133,16 @@ bounded ranges, make the smallest edit, and call `finish_edit`. No prose,
 tests, execution, Git, network, interpreter hunting, or unbounded file view is
 allowed.
 
-## Phase 2 gates (frozen now)
+## Active v4 persisted-context and Phase 2 gates
 
-For the later three-case panel, require 3/3 finish/nonempty/syntax/allowlist/
+For the later v4 three-case panel, require 3/3 finish/nonempty/syntax/allowlist/
 apply, at least 2/3 blinded source-correct, zero length/blocked/forbidden/
 retry outcomes, p95 at most 89.32 seconds, total panel output at most 16,000
 tokens, and read-budget compliance in all three sessions. Failure stops DSH
 alternate development; it does not authorize tuning or selective retry.
 
-Before any later panel call, materialize the controller contract, mechanically
+Before any later panel call, materialize the verified v4 BoundedSpecContext
+freeze and controller contract, mechanically
 select fresh capsules by the preregistered strata, prove the new IDs/roots and
 logical keys are absent, and preserve the existing Task 5 evidence. Run no
 model in Phase 1.
@@ -157,6 +168,13 @@ Secondary omissions have explicit deterministic markers. A required path or
 token budget that cannot fit is `context_overflow` before the provider and
 makes that capsule ineligible with zero calls.
 
+The controller obtains both parent and child bytes from the exact frozen Git
+objects named by the capsule, recomputes every per-path hash, and replays the
+Git diff against the parent before freezing it. Header paths, hunk starts,
+counts, body lines, and complete child bytes must all match. The v4 dispatch
+loader requires this persisted freeze record and passes its exact rendered
+prompt; the legacy arbitrary-text builder is not a dispatch fallback.
+
 The tokenizer identity is pinned to Qwen/Qwen3.8-27B revision
 `1d4bf0f2ff6012fd82039f2fa52739d0dd7c60c0`, vLLM `0.27.1` commit
 `6e448d0ea9bf3d88d898b65449ca6dc2aec170ac`, and tokenizer identity hash
@@ -171,6 +189,11 @@ targets require exact code styling or a distinctive underscore/dunder/capital
 identifier. Ordinary prose such as aliases, defaults, names, initialization,
 parameters, and signatures is not treated as leakage unless the introduced
 identifier itself is exact code-styled evidence.
+
+Lint-v2 reconstructs complete parent/child AST symbol tables controller-side,
+including multiline/tuple/walrus/loop/with/except/comprehension assignments
+and import aliases. Those symbols and child/reference source are never added
+to the model prompt; lint runs only after the durable response is received.
 
 The v4 freeze helper applies the existing source-size/file-count policy only
 after context preflight: minimum unexcluded small single-file source, maximum
