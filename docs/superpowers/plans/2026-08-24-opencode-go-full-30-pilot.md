@@ -34,8 +34,9 @@ BenchMe `patchrun.py` validator.
   reference fix, oracle, Git history, credentials, network, or feedback.
 - Semantic context is gold-applied source plus reference diff and one frozen
   angle, with no tests, oracle, Git history, credentials, network, or feedback.
-- Model tools are limited to guarded source-tree read/list/glob/grep and exact
-  allowlisted existing-file edit. Shell, web, task/subagent, skills, LSP, MCP,
+- Model tools are limited to guarded native source-tree read/glob/grep and exact
+  allowlisted existing-file edit. Native `read` may inspect an existing file or
+  directory. Shell, web, task/subagent, skills, LSP, MCP,
   question, todo, write/create, and patch tools are denied.
 - Raw attempts, sessions, terminal rows, and attempted physical roots are
   append-only. Never regenerate or overwrite a completed logical outcome.

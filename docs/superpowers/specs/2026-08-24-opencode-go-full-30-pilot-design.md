@@ -120,8 +120,9 @@ The OpenCode process uses:
 - prompts sent through stdin, never a Windows command-line argument;
 - raw JSON event output and a per-session title containing the immutable key.
 
-The guard plugin accepts only `read`, `list`, `glob`, `grep`, and `edit` tool
-attempts. It canonicalizes every path, rejects escapes and symlink targets,
+The guard plugin accepts only OpenCode 1.18.15's native `read`, `glob`, `grep`,
+and `edit` tools. `read` may inspect an existing file or directory. The guard
+canonicalizes every path, rejects escapes and symlink targets,
 requires reads/searches to remain under the staged workspace, requires edits to
 target an existing file on the exact write allowlist, and rejects all other
 tool names before execution. It appends every allowed or denied attempt to a
@@ -132,6 +133,13 @@ after the session. It rejects created/deleted files, forbidden changed paths,
 non-UTF-8 changes, malformed patches, and any tree identity mismatch. Extra
 in-workspace writes are therefore rejected even if an OpenCode permission or
 plugin regression occurred.
+
+The disposable workspace is immutable to every host/controller process while
+a session is running. The model has no create, delete, rename, shell, or link
+tool, so it cannot replace a checked path between guard validation and the
+native tool operation. This runtime invariant, plus the independent after-tree
+audit, is the TOCTOU boundary; the pilot does not claim protection against a
+separate malicious host process mutating the bind mount concurrently.
 
 The container is the outer filesystem/process boundary; the plugin and native
 permissions are independent inner controls. The remote provider still needs
