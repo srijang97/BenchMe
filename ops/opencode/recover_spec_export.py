@@ -170,7 +170,11 @@ def recover(args: argparse.Namespace) -> dict[str, object]:
         raise RuntimeError(f"recovered specification is unusable: {reason}")
 
     derivative_case = derivative / binding["physical_root"]
-    shutil.copytree(case_root, derivative_case)
+    derivative_case.mkdir(parents=True)
+    for name in ("workspace", "config", "evidence", "raw", "audit"):
+        shutil.copytree(case_root / name, derivative_case / name)
+    for name in ("benchme-guard.js", "terminal.json", "metadata.json", "hashes.json", "authoritative.patch"):
+        shutil.copy2(case_root / name, derivative_case / name)
     (derivative_case / "raw" / "export.json").write_bytes(exported)
     clean_terminal = {
         "terminal": True,

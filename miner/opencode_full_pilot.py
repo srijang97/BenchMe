@@ -990,12 +990,10 @@ class PilotController:
             ):
                 raise PersistenceError("import source static case inputs are not treatment-equivalent")
 
-            for name in ("data", "cache", "evidence"):
-                source_child = source_case / name
-                target_child = case.attempt.case_root / name
-                if any(target_child.iterdir()):
-                    raise PersistenceError("import target runtime directory is not empty")
-                shutil.copytree(source_child, target_child, dirs_exist_ok=True)
+            target_evidence = case.attempt.case_root / "evidence"
+            if any(target_evidence.iterdir()):
+                raise PersistenceError("import target evidence directory is not empty")
+            shutil.copytree(source_case / "evidence", target_evidence, dirs_exist_ok=True)
             for name in ("raw", "audit"):
                 shutil.copytree(source_case / name, case.attempt.case_root / name)
             for name in ("terminal.json", "metadata.json", "hashes.json", "authoritative.patch"):
