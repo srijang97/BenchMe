@@ -956,6 +956,7 @@ class OpenCodeAttempt:
     image: str
     title: str
     agent: str
+    tool_profile: str = "source_edit"
     provider_id: str = OPEN_CODE_PROVIDER
     model_id: str = OPEN_CODE_MODEL
 
@@ -972,6 +973,10 @@ class OpenCodeAttempt:
             raise ValueError("OpenCode Go pilot agent is fixed to benchme")
         if self.title != self.logical_key:
             raise ValueError("OpenCode Go pilot title must equal the immutable logical key")
+        if self.tool_profile not in {"none", "source_edit"}:
+            raise ValueError("OpenCode Go pilot tool profile is unknown")
+        if self.tool_profile == "none" and self.write_allowlist:
+            raise ValueError("tool-free OpenCode attempts cannot have a write allowlist")
         for field_name in ("title", "agent"):
             value = getattr(self, field_name)
             if not isinstance(value, str) or not value or "\x00" in value:
@@ -1223,7 +1228,7 @@ def _read_config_snapshot(config: Path) -> bytes:
     return (json.dumps(rows, ensure_ascii=False, sort_keys=True, separators=(",", ":")) + "\n").encode("utf-8")
 
 
-def _validate_native_config(snapshot: bytes) -> None:
+def _validate_native_config(snapshot: bytes, tool_profile: str) -> None:
     try:
         rows = json.loads(snapshot)
     except json.JSONDecodeError as exc:
@@ -1299,31 +1304,36 @@ def _validate_native_config(snapshot: bytes) -> None:
     ):
         raise OpenCodeParseError("native experimental profile is not frozen")
 
+    expected_enabled_tools = set() if tool_profile == "none" else set(OPEN_CODE_NATIVE_TOOLS)
+    expected_tool_map = {
+        "read": tool_profile == "source_edit",
+        "glob": tool_profile == "source_edit",
+        "grep": tool_profile == "source_edit",
+        "edit": tool_profile == "source_edit",
+        "bash": False,
+        "write": False,
+        "patch": False,
+        "task": False,
+        "webfetch": False,
+        "websearch": False,
+        "skill": False,
+        "lsp": False,
+        "question": False,
+        "todowrite": False,
+        "todoread": False,
+        "batch": False,
+    }
+    expected_permission = {"*": "deny", "external_directory": "deny"}
+    if tool_profile == "source_edit":
+        expected_permission.update({tool: "allow" for tool in OPEN_CODE_NATIVE_TOOLS})
+
     def validate_tools(value: Any, field: str) -> None:
         if not isinstance(value, Mapping) or any(not isinstance(enabled, bool) for enabled in value.values()):
             raise OpenCodeParseError(f"{field} tool boundary is malformed")
         enabled = {name for name, allowed in value.items() if allowed}
-        if enabled != set(OPEN_CODE_NATIVE_TOOLS):
+        if enabled != expected_enabled_tools:
             raise OpenCodeParseError(f"{field} tool boundary is not exact")
-        expected_tools = {
-            "read": True,
-            "glob": True,
-            "grep": True,
-            "edit": True,
-            "bash": False,
-            "write": False,
-            "patch": False,
-            "task": False,
-            "webfetch": False,
-            "websearch": False,
-            "skill": False,
-            "lsp": False,
-            "question": False,
-            "todowrite": False,
-            "todoread": False,
-            "batch": False,
-        }
-        if dict(value) != expected_tools:
+        if dict(value) != expected_tool_map:
             raise OpenCodeParseError(f"{field} tool boundary keys are not exact")
 
     def validate_permission(value: Any, field: str) -> None:
@@ -1332,16 +1342,9 @@ def _validate_native_config(snapshot: bytes) -> None:
         if value.get("*") != "deny" or value.get("external_directory") != "deny":
             raise OpenCodeParseError(f"{field} permission boundary must deny unlisted and external tools")
         allowed = {name for name, action in value.items() if action == "allow"}
-        if allowed != set(OPEN_CODE_NATIVE_TOOLS):
+        if allowed != expected_enabled_tools:
             raise OpenCodeParseError(f"{field} permission boundary is not exact")
-        if dict(value) != {
-            "*": "deny",
-            "read": "allow",
-            "glob": "allow",
-            "grep": "allow",
-            "edit": "allow",
-            "external_directory": "deny",
-        }:
+        if dict(value) != expected_permission:
             raise OpenCodeParseError(f"{field} permission boundary keys are not exact")
 
     validate_tools(config.get("tools"), "global")
@@ -1819,7 +1822,7 @@ class OpenCodeRunner:
                 _sanitize_contamination(attempt, before, self.secret_scanner, restore_workspace=False)
                 persistence_started = True
                 return _write_terminal_only(paths, _contamination_record(pre_match), self.secret_scanner)
-            _validate_native_config(config_snapshot)
+            _validate_native_config(config_snapshot, attempt.tool_profile)
             _reject_workspace_discovery_paths(before)
             invocation = build_docker_invocation(attempt, evidence_mount=guard_temp)
             run_started = self.monotonic()
@@ -2002,6 +2005,7 @@ class OpenCodeRunner:
                 "image": attempt.image,
                 "model": OPEN_CODE_FULL_MODEL,
                 "agent": attempt.agent,
+                "tool_profile": attempt.tool_profile,
                 "title": attempt.title,
                 "timeout_seconds": OPEN_CODE_TIMEOUT_SECONDS,
                 "output_token_cap": OPEN_CODE_OUTPUT_TOKEN_CAP,

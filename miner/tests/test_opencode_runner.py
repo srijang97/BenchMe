@@ -488,6 +488,24 @@ def test_committed_native_config_is_fail_closed_and_defines_the_frozen_agent():
     assert config["subagent_depth"] == 0
 
 
+def test_tool_free_specification_profile_has_no_enabled_or_allowed_model_tools(tmp_path):
+    root = Path(__file__).parents[2] / "ops" / "opencode"
+    source_snapshot = opencode_runner._read_config_snapshot(root / "config")
+    spec_snapshot = opencode_runner._read_config_snapshot(root / "config-spec")
+    opencode_runner._validate_native_config(source_snapshot, "source_edit")
+    opencode_runner._validate_native_config(spec_snapshot, "none")
+    with pytest.raises(OpenCodeParseError, match="tool|permission"):
+        opencode_runner._validate_native_config(source_snapshot, "none")
+    with pytest.raises(OpenCodeParseError, match="tool|permission"):
+        opencode_runner._validate_native_config(spec_snapshot, "source_edit")
+
+    attempt = _attempt(tmp_path)
+    with pytest.raises(ValueError, match="tool-free|allowlist"):
+        replace(attempt, tool_profile="none")
+    tool_free = replace(attempt, tool_profile="none", write_allowlist=())
+    assert tool_free.tool_profile == "none"
+
+
 def test_docker_invocation_keeps_prompt_on_stdin_and_enforces_the_guarded_contract(tmp_path):
     attempt = _attempt(tmp_path)
     invocation = build_docker_invocation(attempt)
