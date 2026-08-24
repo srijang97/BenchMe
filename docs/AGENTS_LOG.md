@@ -2716,3 +2716,27 @@ v7 apparatus identity. The conservative intersection is STOP. This is a
 provenance/governance conflict rather than an architecture conflict, so Fable
 was not invoked. Task 5 is reported as terminally blocked and Task 6 remains
 unauthorized.
+
+## Codex Agent 10 — 2026-08-24 — Qwen full 30-capsule pilot Task 5
+
+Completed the founder-approved Task 5 evidence gate at validation HEAD
+301a5e1. The immutable outcome store independently rechecks as 186 unique
+terminal rows: 30 specification, 36 alternate, and 120 semantic; all are
+structurally valid, apparatus_status=clean, one attempt, and zero retries.
+The 108 remaining semantic rows were recovered without a model rerun or
+logical-outcome overwrite.
+
+Fresh external-validation-v4 ran 60 NULL/GOLD controls and 145 structural
+candidates with jobs=4. Controls were 30/30 NULL=killed and 30/30
+GOLD=survived. Candidate validation was 145/145 applicable, with 71 hidden
+oracle kills, 28 regression kills, 46 survived, zero v4 apparatus rows, and
+zero unstable-GOLD identities. The v4 result and prior v1-v3 artifacts remain
+append-only and hash-recorded. DSH input/output/total token fields and exact
+full-run wall/cost remain null where unavailable.
+
+Wrote docs/miner/2026-08-23-qwen-dsh-full-30-pilot.md and updated the SDD
+ledger. Focused verification was 67 passed/1 skipped Python patch-runner
+tests, 5/5 Node contract tests, py_compile, and git diff --check. Qwen/DSH
+services, private network, and tunnel are stopped/absent; Lambda remains
+running. No model call, endpoint restart, prompt/settings change, broad full
+suite, push, PR, or merge occurred.
