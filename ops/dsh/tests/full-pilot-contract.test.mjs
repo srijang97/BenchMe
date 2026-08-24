@@ -118,6 +118,29 @@ test('batch executable fixture invokes the real case launcher through Git Bash p
   const result = spawnSync(bash, [join(dshRoot, 'run_batch_standard.sh'), '1', linux(manifest), linux(out)], { encoding:'utf8', env:{...process.env, PATH:`${linux(bin)}:${process.env.PATH}`, BENCHME_APPROVED_ROOTS:linux(fixtureRoot), RUN_CASE_COMMAND:linux(join(dshRoot, 'run_case_standard.sh')), DSH_IMAGE:'image@sha256:c3304cfddd2cd6e9d9598ebd20f3876cfcb7890881ef8d13cf542b06668e7be3'}})
   assert.equal(result.status, 0, result.stderr)
   const aggregate = JSON.parse(await readFile(join(out, 'aggregate.json'), 'utf8')); assert.equal(aggregate.cases[0].case_id, 'case-1')
+  const patchPath = join(out, 'cases', '0000', 'evidence', 'authoritative.patch')
+  const patch = await readFile(patchPath, 'utf8')
+  assert.match(patch, /^diff -ruN before-source\/src\/a\.py after-source\/src\/a\.py$/m)
+  assert.match(patch, /^--- before-source\/src\/a\.py\t/m)
+  assert.match(patch, /^\+\+\+ after-source\/src\/a\.py\t/m)
+  assert.doesNotMatch(patch, /\/opt\/benchme\/|\/workspace\//)
+  const applyRoot = join(fixtureRoot, 'apply-check')
+  await mkdir(join(applyRoot, 'src'), { recursive: true })
+  await writeFile(join(applyRoot, 'src', 'a.py'), 'old\n')
+  for (const args of [
+    ['init', '--quiet'],
+    ['config', 'core.autocrlf', 'false'],
+    ['config', 'user.email', 'benchme@example.invalid'],
+    ['config', 'user.name', 'BenchMe Test'],
+    ['add', 'src/a.py'],
+    ['commit', '--quiet', '-m', 'fixture'],
+  ]) {
+    const git = spawnSync('git', ['-C', applyRoot, ...args], { encoding: 'utf8' })
+    assert.equal(git.status, 0, git.stderr)
+  }
+  const apply = spawnSync('git', ['-C', applyRoot, 'apply', '--3way', patchPath], { encoding: 'utf8' })
+  assert.equal(apply.status, 0, apply.stderr)
+  assert.equal(await readFile(join(applyRoot, 'src', 'a.py'), 'utf8'), 'mutant\n')
 })
 
 test('semantic case finalization requires one claim and rejects canonical trees', async () => {

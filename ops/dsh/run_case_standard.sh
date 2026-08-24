@@ -44,7 +44,7 @@ set -e
 if test -d "$output_dir/dsh-home/sessions"; then cp -a -- "$output_dir/dsh-home/sessions"/. "$output_dir/raw-sessions"/; fi
 manifest "$workspace" > "$output_dir/after-manifest.tsv"
 cp -a -- "$workspace" "$output_dir/after-source"
-diff -ruN "$output_dir/before-source" "$workspace" > "$output_dir/authoritative.patch" || true
+(cd "$output_dir" && diff -ruN before-source after-source > authoritative.patch) || true
 python - "$output_dir/before-manifest.tsv" "$output_dir/after-manifest.tsv" "$allowlist_file" <<'PY' || status=2
 import sys
 def read_manifest(path):
