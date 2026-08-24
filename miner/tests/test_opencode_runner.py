@@ -270,6 +270,24 @@ def test_parse_run_events_and_export_into_typed_result():
     assert result.assistant_timings[0].completed == 1007
 
 
+def test_parse_preserves_guard_denied_outside_path_without_treating_it_as_executed():
+    events = copy.deepcopy(_run_events())
+    exported = copy.deepcopy(_export_payload())
+    for tool in (events[2]["part"], exported["messages"][1]["parts"][2]):
+        tool["state"] = {
+            "status": "error",
+            "input": {"filePath": "/plugin/benchme-guard.js"},
+            "error": "BenchMe guard denied tool execution: path is outside workspace",
+            "time": {"start": 1003, "end": 1004},
+        }
+
+    result = parse_opencode_result(_jsonl(events), exported)
+
+    assert result.tools[0].state == "error"
+    assert result.tools[0].path == "/plugin/benchme-guard.js"
+    assert result.tools[0].relative_path is None
+
+
 def test_parse_pinned_export_without_root_aggregates_accepts_empty_content_and_file_parts():
     exported = _export_payload()
     exported["info"].pop("cost")
@@ -814,6 +832,41 @@ def test_runner_persists_one_write_once_terminal_and_offline_export_without_retr
         OpenCodeRunner(process_runner=fake_process).run(attempt)
     assert (attempt.case_root / "terminal.json").read_bytes() == terminal_bytes
     assert len(calls) == 2
+
+
+def test_runner_exports_and_persists_a_guard_denied_outside_read(tmp_path):
+    attempt = replace(_attempt(tmp_path), write_allowlist=())
+    events = copy.deepcopy(_run_events())
+    exported = copy.deepcopy(_export_payload())
+    for tool in (events[2]["part"], exported["messages"][1]["parts"][2]):
+        tool["state"] = {
+            "status": "error",
+            "input": {"filePath": "/plugin/benchme-guard.js"},
+            "error": "BenchMe guard denied tool execution: path is outside workspace",
+            "time": {"start": 1003, "end": 1004},
+        }
+    calls = []
+
+    def fake_process(argv, **kwargs):
+        calls.append(tuple(argv))
+        if "export" in argv:
+            return subprocess.CompletedProcess(
+                argv, 0, stdout=json.dumps(exported).encode(), stderr=b""
+            )
+        _write_guard(argv, [_guard_event(decision="deny", tool="read")])
+        return subprocess.CompletedProcess(argv, 0, stdout=_jsonl(events), stderr=b"")
+
+    result = OpenCodeRunner(process_runner=fake_process).run(attempt)
+
+    assert result.record["terminal_status"] == "completed"
+    assert result.record["structural_status"] == "no_change"
+    assert result.parsed is not None
+    assert result.parsed.tools[0].state == "error"
+    assert result.parsed.tools[0].path == "/plugin/benchme-guard.js"
+    assert result.parsed.tools[0].relative_path is None
+    assert len(calls) == 2
+    assert "run" in calls[0] and "export" in calls[1]
+    assert (attempt.case_root / "raw" / "export.json").is_file()
 
 
 def test_process_and_parse_failures_still_create_terminal_apparatus_rows(tmp_path):

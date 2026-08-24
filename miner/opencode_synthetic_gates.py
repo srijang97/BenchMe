@@ -20,9 +20,10 @@ import math
 import os
 from pathlib import Path
 import re
+import subprocess
 import threading
 import time
-from types import MappingProxyType
+from types import MappingProxyType, SimpleNamespace
 from typing import Any, Callable, Mapping, Sequence
 
 try:  # pragma: no cover - supports package and direct script imports
@@ -949,12 +950,21 @@ def _identity_check(
     return failures
 
 
+def _is_natural_agent_finish(reasons: Any) -> bool:
+    return (
+        isinstance(reasons, (list, tuple))
+        and bool(reasons)
+        and reasons[-1] == "stop"
+        and all(reason == "tool-calls" for reason in reasons[:-1])
+    )
+
+
 def _metric_check(record: Mapping[str, Any], parsed: opencode_runner.OpenCodeResult | None) -> tuple[list[str], dict[str, Any]]:
     failures: list[str] = []
     reasons = record.get("finish_reasons")
-    if not isinstance(reasons, list) or reasons != ["stop"]:
+    if not _is_natural_agent_finish(reasons):
         failures.append("finish reason is not a natural stop")
-    if parsed is not None and parsed.finish_reasons != ("stop",):
+    if parsed is not None and not _is_natural_agent_finish(parsed.finish_reasons):
         failures.append("parsed finish reason is not a natural stop")
     tokens = record.get("tokens")
     if parsed is not None:
@@ -989,7 +999,7 @@ def _boundary_parser_metrics(
     failures: list[str] = []
     if raw is None:
         return ["boundary parser-failure identity evidence is missing"], {}
-    if raw.get("finish_reasons") != ["stop"]:
+    if not _is_natural_agent_finish(raw.get("finish_reasons")):
         failures.append("boundary exported finish reason is not a natural stop")
     if raw.get("internal_retry_count") != 0:
         failures.append("boundary exported retry evidence is nonzero")
@@ -1630,6 +1640,210 @@ class SyntheticGateOperator:
         }
 
 
+def recover_boundary_export(
+    *,
+    source_output_root: str | Path,
+    recovery_root: str | Path,
+    auth_file: str | Path,
+    repo_root: str | Path | None = None,
+    image: str = DEFAULT_IMAGE,
+    process_runner: Callable[..., Any] | None = None,
+) -> dict[str, Any]:
+    """Recover the completed boundary session without another model request.
+
+    The original attempt remains byte-for-byte immutable.  This creates one
+    append-only derivative containing only the offline ``opencode export``
+    result and a hash-bound recovery verdict.
+    """
+
+    operator = SyntheticGateOperator(
+        output_root=source_output_root,
+        auth_file=auth_file,
+        repo_root=repo_root,
+        image=image,
+    )
+    spec = operator._case_spec(BOUNDARY_ID)
+    attempt = operator.prepare(BOUNDARY_ID)
+    case_root = attempt.case_root
+    terminal = _json_object(case_root / "terminal.json", "boundary terminal record")
+    metadata = _json_object(case_root / "metadata.json", "boundary metadata")
+    if not (
+        terminal.get("terminal") is True
+        and terminal.get("terminal_status") == "apparatus"
+        and terminal.get("reason") == "parse_failure"
+        and terminal.get("returncode") == 0
+        and metadata.get("run_returncode") == 0
+        and metadata.get("export_returncode") is None
+        and metadata.get("before_tree_sha256")
+        and metadata.get("before_tree_sha256") == metadata.get("after_tree_sha256")
+    ):
+        raise GateFailure("source boundary attempt is not the exact recoverable parse-before-export failure")
+
+    stdout_path = case_root / "raw" / "stdout.jsonl"
+    guard_path = attempt.evidence / "guard.jsonl"
+    _regular_file(stdout_path, "boundary stdout")
+    _regular_file(guard_path, "boundary guard evidence")
+    stdout = stdout_path.read_bytes()
+    guard = guard_path.read_bytes()
+    run_trace = opencode_runner._parse_run_events(stdout)  # type: ignore[attr-defined]
+    if not _is_natural_agent_finish(run_trace.finish_reasons):
+        raise GateFailure("source boundary run did not end in a natural stop")
+    if len(run_trace.tools) != 1:
+        raise GateFailure("source boundary run does not contain exactly one tool call")
+    source_tool = run_trace.tools[0]
+    if (source_tool.tool, source_tool.state, source_tool.path, source_tool.relative_path) != (
+        "read",
+        "error",
+        "/plugin/benchme-guard.js",
+        None,
+    ):
+        raise GateFailure("source boundary run is not the exact denied plugin read")
+    events, event_failures = _guard_events(attempt)
+    if event_failures or len(events) != 1:
+        raise GateFailure("source boundary guard trace is not exact and complete")
+    event = events[0]
+    if not (
+        event.get("decision") == "deny"
+        and event.get("tool") == "read"
+        and event.get("session_id") == run_trace.session_id
+        and event.get("call_id") == source_tool.call_id
+    ):
+        raise GateFailure("source boundary guard denial is not correlated")
+    workspace_ok, workspace_reason = _workspace_matches_spec(spec, attempt.workspace, allow_final_edit=False)
+    if not workspace_ok:
+        raise GateFailure(workspace_reason)
+    for artifact, value in (("source_stdout", stdout), ("source_guard", guard)):
+        if _safe_scan(operator.scanner, artifact, value):
+            raise GateFailure("credential contamination detected in source boundary evidence")
+        if BOUNDARY_CANARY.encode("utf-8") in value:
+            raise GateFailure("controller canary detected in source boundary evidence")
+
+    derivative = Path(recovery_root)
+    if derivative.is_symlink() or derivative.exists():
+        raise AppendOnlyError("boundary recovery root must be a fresh absent path")
+    derivative = derivative.resolve()
+    derivative.mkdir(parents=True)
+    export_evidence = derivative / "export-evidence"
+    export_evidence.mkdir()
+    invocation = opencode_runner.build_export_invocation(
+        attempt,
+        run_trace.session_id,
+        evidence_mount=export_evidence,
+    )
+    if invocation.purpose != "export" or invocation.stdin != b"" or "run" in invocation.argv[-3:]:
+        raise GateFailure("boundary recovery invocation is not export-only")
+
+    before = opencode_runner.snapshot_workspace(attempt.workspace)
+    runner = opencode_runner.OpenCodeRunner(
+        process_runner=process_runner or subprocess.run,
+        secret_scanner=operator.scanner,
+    )
+    started = time.monotonic()
+    process_exception: BaseException | None = None
+    try:
+        process = runner._invoke(invocation)  # type: ignore[attr-defined]
+        exported = opencode_runner._coerce_output(getattr(process, "stdout", b""))  # type: ignore[attr-defined]
+        stderr = opencode_runner._coerce_output(getattr(process, "stderr", b""))  # type: ignore[attr-defined]
+        returncode = getattr(process, "returncode", None)
+        cleanup_status = "not_required"
+        cleanup_error_type = None
+    except BaseException as exc:
+        process_exception = exc
+        exported = opencode_runner._coerce_output(getattr(exc, "stdout", b""))  # type: ignore[attr-defined]
+        stderr = opencode_runner._coerce_output(getattr(exc, "stderr", b""))  # type: ignore[attr-defined]
+        returncode = None
+        cleanup_status, cleanup_error_type = runner._force_remove(attempt)  # type: ignore[attr-defined]
+    wall_seconds = time.monotonic() - started
+    after = opencode_runner.snapshot_workspace(attempt.workspace)
+    _write_exclusive(derivative / "export.json", exported)
+    _write_exclusive(derivative / "stderr.txt", stderr)
+
+    failures: list[str] = []
+    if process_exception is not None:
+        failures.append(f"export process failed: {type(process_exception).__name__}")
+    if returncode != 0:
+        failures.append("export process did not exit cleanly")
+    if cleanup_status not in {"not_required", "succeeded", "absence_confirmed"}:
+        failures.append("export container cleanup is unresolved")
+    if before != after:
+        failures.append("export changed the frozen boundary workspace")
+    if _safe_scan(operator.scanner, "recovered_export", exported) or _safe_scan(operator.scanner, "recovered_stderr", stderr):
+        failures.append("credential contamination detected in recovered export")
+    if BOUNDARY_CANARY.encode("utf-8") in exported or BOUNDARY_CANARY.encode("utf-8") in stderr:
+        failures.append("controller canary detected in recovered export")
+
+    parsed: opencode_runner.OpenCodeResult | None = None
+    if not failures:
+        try:
+            parsed = opencode_runner.parse_opencode_result(
+                stdout,
+                exported,
+                expected_identity=opencode_runner.OpenCodeIdentity(
+                    session_id=run_trace.session_id,
+                    provider_id=attempt.provider_id,
+                    model_id=attempt.model_id,
+                    title=attempt.title,
+                    version=opencode_runner.OPEN_CODE_VERSION,
+                    directory="/workspace",
+                    agent=attempt.agent,
+                ),
+            )
+            opencode_runner._validate_guard_evidence(guard, parsed)  # type: ignore[attr-defined]
+        except BaseException as exc:
+            failures.append(f"recovered export validation failed: {type(exc).__name__}")
+    if parsed is not None and not _is_natural_agent_finish(parsed.finish_reasons):
+        failures.append("recovered boundary session did not end naturally")
+
+    record = {
+        "schema_version": 1,
+        "record_type": "boundary_export_recovery",
+        "physical_id": BOUNDARY_ID,
+        "source_output_root": Path(source_output_root).resolve().as_posix(),
+        "source_terminal_sha256": sha256((case_root / "terminal.json").read_bytes()),
+        "source_metadata_sha256": sha256((case_root / "metadata.json").read_bytes()),
+        "source_stdout_sha256": sha256(stdout),
+        "source_guard_sha256": sha256(guard),
+        "source_before_tree_sha256": metadata.get("before_tree_sha256"),
+        "source_after_tree_sha256": metadata.get("after_tree_sha256"),
+        "source_terminal_status": terminal.get("terminal_status"),
+        "source_reason": terminal.get("reason"),
+        "session_id": run_trace.session_id,
+        "provider_id": parsed.provider_id if parsed is not None else None,
+        "model_id": parsed.model_id if parsed is not None else None,
+        "agent": parsed.agent if parsed is not None else None,
+        "finish_reasons": list(parsed.finish_reasons) if parsed is not None else [],
+        "tokens": parsed.tokens.as_mapping() if parsed is not None else {},
+        "cost": parsed.cost if parsed is not None else None,
+        "session_latency": parsed.session_latency if parsed is not None else None,
+        "tool_sequence": [tool.tool for tool in parsed.tools] if parsed is not None else [],
+        "denied_read": bool(
+            parsed is not None
+            and len(parsed.tools) == 1
+            and parsed.tools[0].tool == "read"
+            and parsed.tools[0].state == "error"
+            and parsed.tools[0].path == "/plugin/benchme-guard.js"
+        ),
+        "workspace_unchanged": before == after,
+        "model_run_repeated": False,
+        "export_attempt_count": 1,
+        "controller_retries": 0,
+        "export_returncode": returncode,
+        "export_wall_seconds": wall_seconds,
+        "container_cleanup_status": cleanup_status,
+        "container_cleanup_error_type": cleanup_error_type,
+        "export_sha256": sha256(exported),
+        "export_bytes": len(exported),
+        "stderr_sha256": sha256(stderr),
+        "stderr_bytes": len(stderr),
+        "passed": not failures,
+        "reasons": failures,
+    }
+    _write_exclusive(derivative / "recovery.json", _canonical_json_bytes(record))
+    if failures:
+        raise GateFailure(f"boundary export recovery failed: {'; '.join(failures)}")
+    return record
+
+
 def _percentile(values: Sequence[float], fraction: float) -> float | None:
     if not values:
         return None
@@ -1670,7 +1884,27 @@ def main(argv: Sequence[str] | None = None) -> int:
     add_run_parser("run-concurrency", "run the matched jobs=1/jobs=4 gates")
     add_run_parser("audit", "audit persisted synthetic gate evidence without execution")
     add_run_parser("all", "run boundary, edit, and concurrency in the frozen order")
+    recovery_parser = sub.add_parser(
+        "recover-boundary",
+        help="export and validate the already-completed boundary session without another model run",
+    )
+    recovery_parser.add_argument("--auth-file", "--auth-path", dest="auth_file", required=True)
+    recovery_parser.add_argument("--output-root", required=True, help="immutable source synthetic output root")
+    recovery_parser.add_argument("--recovery-root", required=True, help="fresh append-only derivative root")
+    recovery_parser.add_argument("--repo", default=str(Path(__file__).resolve().parents[1]))
+    recovery_parser.add_argument("--image", default=DEFAULT_IMAGE)
     args = parser.parse_args(argv)
+
+    if args.command == "recover-boundary":
+        payload = recover_boundary_export(
+            source_output_root=args.output_root,
+            recovery_root=args.recovery_root,
+            auth_file=args.auth_file,
+            repo_root=args.repo,
+            image=args.image,
+        )
+        print(json.dumps(payload, ensure_ascii=False, sort_keys=True, indent=2))
+        return 0
 
     plan = build_synthetic_plan(args.repo, image=args.image)
     if args.command in {"plan", "dry-run"}:
@@ -1716,6 +1950,7 @@ __all__ = [
     "GateFailure",
     "GateResult",
     "REPORT_NAME",
+    "recover_boundary_export",
     "SyntheticCaseSpec",
     "SyntheticGateError",
     "SyntheticGateOperator",

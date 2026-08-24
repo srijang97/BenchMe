@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import replace
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -375,6 +376,26 @@ def test_edit_gate_requires_exact_target_only_diff_and_metrics(tmp_path: Path):
     assert result.metrics["cost"] == pytest.approx(0.0125)
     assert result.metrics["session_latency"] == pytest.approx(10.0)
     assert calls == [gates.EDIT_ID]
+
+
+def test_natural_finish_allows_agent_tool_turns_before_the_final_stop(tmp_path: Path):
+    operator = _operator(tmp_path, lambda attempt, scanner: FakeRunner([]))
+    attempt = operator.prepare(gates.EDIT_ID)
+    parsed = replace(
+        _parsed(attempt),
+        finish_reasons=("tool-calls", "tool-calls", "stop"),
+    )
+    failures, metrics = gates._metric_check(
+        {
+            "finish_reasons": ["tool-calls", "tool-calls", "stop"],
+            "controller_run_wall_seconds": 1.0,
+            "controller_export_wall_seconds": 0.5,
+        },
+        parsed,
+    )
+
+    assert failures == []
+    assert metrics["natural_finish"] is True
 
 
 def test_write_alias_is_visible_but_only_correlated_guard_denial_passes(tmp_path: Path):

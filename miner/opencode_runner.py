@@ -287,7 +287,12 @@ def _parse_tool_part(part: Mapping[str, Any], *, field: str) -> OpenCodeToolCall
             else:
                 relative_path = canonical_relative_path(path)
         except ValueError as exc:
-            raise OpenCodeParseError(f"{field}.state.input.path is outside workspace") from exc
+            # A denied call is evidence about an attempted boundary crossing,
+            # not evidence that the path executed. Preserve its raw path so the
+            # guard trace can correlate the denial; completed calls still fail
+            # closed here.
+            if state_name != "error":
+                raise OpenCodeParseError(f"{field}.state.input.path is outside workspace") from exc
     return OpenCodeToolCall(tool, call_id, state_name, path, relative_path, part_id, message_id)
 
 
