@@ -24,24 +24,6 @@
   "plugin": [
     "/plugin/benchme-guard.js"
   ],
-  "tools": {
-    "read": true,
-    "glob": true,
-    "grep": true,
-    "edit": true,
-    "bash": false,
-    "write": false,
-    "patch": false,
-    "task": false,
-    "webfetch": false,
-    "websearch": false,
-    "skill": false,
-    "lsp": false,
-    "question": false,
-    "todowrite": false,
-    "todoread": false,
-    "batch": false
-  },
   "permission": {
     "*": "deny",
     "read": "allow",
@@ -56,24 +38,6 @@
       "mode": "primary",
       "model": "opencode-go/deepseek-v4-flash",
       "steps": 32,
-      "tools": {
-        "read": true,
-        "glob": true,
-        "grep": true,
-        "edit": true,
-        "bash": false,
-        "write": false,
-        "patch": false,
-        "task": false,
-        "webfetch": false,
-        "websearch": false,
-        "skill": false,
-        "lsp": false,
-        "question": false,
-        "todowrite": false,
-        "todoread": false,
-        "batch": false
-      },
       "permission": {
         "*": "deny",
         "read": "allow",

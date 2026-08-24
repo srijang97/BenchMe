@@ -1267,7 +1267,6 @@ def _validate_native_config(snapshot: bytes, tool_profile: str) -> None:
         "compaction",
         "experimental",
         "plugin",
-        "tools",
         "permission",
         "agent",
     }
@@ -1305,36 +1304,9 @@ def _validate_native_config(snapshot: bytes, tool_profile: str) -> None:
         raise OpenCodeParseError("native experimental profile is not frozen")
 
     expected_enabled_tools = set() if tool_profile == "none" else set(OPEN_CODE_NATIVE_TOOLS)
-    expected_tool_map = {
-        "read": tool_profile == "source_edit",
-        "glob": tool_profile == "source_edit",
-        "grep": tool_profile == "source_edit",
-        "edit": tool_profile == "source_edit",
-        "bash": False,
-        "write": False,
-        "patch": False,
-        "task": False,
-        "webfetch": False,
-        "websearch": False,
-        "skill": False,
-        "lsp": False,
-        "question": False,
-        "todowrite": False,
-        "todoread": False,
-        "batch": False,
-    }
     expected_permission = {"*": "deny", "external_directory": "deny"}
     if tool_profile == "source_edit":
         expected_permission.update({tool: "allow" for tool in OPEN_CODE_NATIVE_TOOLS})
-
-    def validate_tools(value: Any, field: str) -> None:
-        if not isinstance(value, Mapping) or any(not isinstance(enabled, bool) for enabled in value.values()):
-            raise OpenCodeParseError(f"{field} tool boundary is malformed")
-        enabled = {name for name, allowed in value.items() if allowed}
-        if enabled != expected_enabled_tools:
-            raise OpenCodeParseError(f"{field} tool boundary is not exact")
-        if dict(value) != expected_tool_map:
-            raise OpenCodeParseError(f"{field} tool boundary keys are not exact")
 
     def validate_permission(value: Any, field: str) -> None:
         if not isinstance(value, Mapping):
@@ -1347,7 +1319,6 @@ def _validate_native_config(snapshot: bytes, tool_profile: str) -> None:
         if dict(value) != expected_permission:
             raise OpenCodeParseError(f"{field} permission boundary keys are not exact")
 
-    validate_tools(config.get("tools"), "global")
     permission = config.get("permission")
     validate_permission(permission, "global")
     plugins = config.get("plugin")
@@ -1357,13 +1328,12 @@ def _validate_native_config(snapshot: bytes, tool_profile: str) -> None:
     agent = agents.get("benchme") if isinstance(agents, Mapping) else None
     if not isinstance(agent, Mapping):
         raise OpenCodeParseError("frozen benchme agent is missing")
-    if set(agents) != {"benchme"} or set(agent) != {"description", "mode", "model", "steps", "tools", "permission"}:
+    if set(agents) != {"benchme"} or set(agent) != {"description", "mode", "model", "steps", "permission"}:
         raise OpenCodeParseError("frozen benchme agent keys are not exact")
     if agent.get("description") != "BenchMe source-only guarded mutation operator":
         raise OpenCodeParseError("frozen benchme agent description is invalid")
     if agent.get("mode") != "primary" or agent.get("model") != OPEN_CODE_FULL_MODEL or agent.get("steps") != 32:
         raise OpenCodeParseError("frozen benchme agent identity or step limit is invalid")
-    validate_tools(agent.get("tools"), "agent")
     validate_permission(agent.get("permission"), "agent")
 
 

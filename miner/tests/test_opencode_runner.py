@@ -484,7 +484,8 @@ def test_committed_native_config_is_fail_closed_and_defines_the_frozen_agent():
     assert agent["model"] == MODEL
     assert agent["steps"] == 32
     assert agent["permission"] == config["permission"]
-    assert agent["tools"] == config["tools"]
+    assert "tools" not in config
+    assert "tools" not in agent
     assert config["subagent_depth"] == 0
 
 
@@ -1264,13 +1265,11 @@ def test_runner_rejects_a_nonfrozen_agent_or_runtime_profile_before_docker(tmp_p
             "mcp": {},
             "lsp": False,
             "formatter": False,
-            "tools": {"read": True, "glob": True, "grep": True, "edit": True, "bash": False},
             "agent": {
                 "benchme": {
                     "mode": "primary",
                     "model": MODEL,
                     "steps": 32,
-                    "tools": {"read": True, "glob": True, "grep": True, "edit": True, "bash": False},
                     "permission": dict(config["permission"]),
                 }
             },
@@ -1281,7 +1280,7 @@ def test_runner_rejects_a_nonfrozen_agent_or_runtime_profile_before_docker(tmp_p
     elif mutation == "wrong_steps":
         config["agent"]["benchme"]["steps"] = 33
     elif mutation == "extra_enabled_tool":
-        config["agent"]["benchme"]["tools"]["bash"] = True
+        config["agent"]["benchme"]["permission"]["bash"] = "allow"
     elif mutation == "snapshot_enabled":
         config["snapshot"] = True
     elif mutation == "extra_provider":

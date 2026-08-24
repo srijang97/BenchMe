@@ -61,11 +61,9 @@ def _json_output(attempt: opencode_runner.OpenCodeAttempt, command: tuple[str, .
         return b'{"version":"1.18.15"}\n'
     if command == ("debug", "config"):
         enabled = {tool: attempt.tool_profile == "source_edit" for tool in NATIVE_TOOLS}
-        permission = {
-            "*": "deny",
-            "external_directory": "deny",
-            **{tool: ("allow" if enabled[tool] else "deny") for tool in NATIVE_TOOLS},
-        }
+        permission = {"*": "deny", "external_directory": "deny"}
+        if attempt.tool_profile == "source_edit":
+            permission.update({tool: "allow" for tool in NATIVE_TOOLS})
         return (
             json.dumps(
                 {
@@ -80,7 +78,20 @@ def _json_output(attempt: opencode_runner.OpenCodeAttempt, command: tuple[str, .
             + b"\n"
         )
     if command == ("debug", "agent", "benchme"):
-        return b'{"name":"benchme","model":{"modelID":"deepseek-v4-flash","providerID":"opencode-go"},"steps":32}\n'
+        enabled = {tool: attempt.tool_profile == "source_edit" for tool in NATIVE_TOOLS}
+        enabled["write"] = attempt.tool_profile == "source_edit"
+        return (
+            json.dumps(
+                {
+                    "name": "benchme",
+                    "model": {"modelID": "deepseek-v4-flash", "providerID": "opencode-go"},
+                    "steps": 32,
+                    "tools": enabled,
+                },
+                sort_keys=True,
+            ).encode("utf-8")
+            + b"\n"
+        )
     if command == ("auth", "list"):
         return b'{"provider":"opencode-go","type":"api","key":"credential-value"}\n'
     if command == ("models", "opencode-go"):
@@ -170,7 +181,10 @@ def test_preflight_redacts_auth_and_keeps_only_whitelisted_fields(tmp_path: Path
     assert result["facts"]["provider"] == "opencode-go"
     assert result["facts"]["model"] == "opencode-go/deepseek-v4-flash"
     assert result["facts"]["agent"] == "benchme"
+    assert result["facts"]["steps"] == 32
     assert result["facts"]["enabled_tools"] == list(NATIVE_TOOLS)
+    assert result["facts"]["agent_enabled_tools"] == ["edit", "glob", "grep", "read", "write"]
+    assert result["facts"]["visible_but_guard_denied_tools"] == ["write"]
     assert result["facts"]["permissions"]["edit"] == "allow"
     assert result["commands"][3]["fields"] == {}
     encoded = record_path.read_bytes()
@@ -313,6 +327,7 @@ def test_debug_agent_parser_accepts_the_exact_1_18_15_model_object_shape():
 
     assert fields == {
         "agent": "benchme",
+        "agent_tools": [],
         "model": "opencode-go/deepseek-v4-flash",
         "provider": "opencode-go",
         "steps": 32,

@@ -185,6 +185,16 @@ def _parse_tools(value: Any) -> dict[str, bool]:
     raise PreflightParseError("tool inventory is malformed")
 
 
+def _parse_agent_tools(value: Any) -> list[str]:
+    if not isinstance(value, Mapping) or any(not isinstance(enabled, bool) for enabled in value.values()):
+        raise PreflightParseError("OpenCode agent tool inventory is malformed")
+    enabled = sorted(_normal_key(name) for name, allowed in value.items() if allowed)
+    allowed_visible = set(_NATIVE_TOOLS) | {"write"}
+    if any(name not in allowed_visible for name in enabled):
+        raise PreflightParseError("OpenCode agent exposes an unexpected enabled tool")
+    return enabled
+
+
 def _permission_key(value: Any) -> str:
     normalized = _normal_key(value)
     if value == "*" or normalized in {"wildcard", "all"}:
@@ -341,6 +351,7 @@ def _parse_output_fields(command: str, payload: bytes) -> dict[str, Any]:
             raise PreflightParseError("OpenCode agent step budget is malformed")
         return {
             "agent": _safe_string(agent, "agent"),
+            "agent_tools": _parse_agent_tools(root.get("tools")),
             "model": f"{_safe_string(provider, 'provider')}/{_safe_string(model_id, 'model')}",
             "provider": _safe_string(provider, "provider"),
             "steps": steps,
@@ -376,11 +387,10 @@ def _parse_output_fields(command: str, payload: bytes) -> dict[str, Any]:
 
 
 def _expected_permissions(profile: str) -> dict[str, str]:
-    return {
-        "*": "deny",
-        "external_directory": "deny",
-        **{tool: ("allow" if profile == "source_edit" else "deny") for tool in _NATIVE_TOOLS},
-    }
+    result = {"*": "deny", "external_directory": "deny"}
+    if profile == "source_edit":
+        result.update({tool: "allow" for tool in _NATIVE_TOOLS})
+    return result
 
 
 def _facts(profile: str, rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
@@ -412,8 +422,11 @@ def _facts(profile: str, rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     if agent != "benchme":
         raise PreflightParseError("OpenCode agent identity is not frozen")
     expected_tools = {tool: profile == "source_edit" for tool in _NATIVE_TOOLS}
-    if all_fields.get("tools") != expected_tools:
-        raise PreflightParseError("OpenCode enabled tool inventory is not exact")
+    expected_agent_tools = sorted(set(_NATIVE_TOOLS) | {"write"}) if profile == "source_edit" else []
+    if all_fields.get("agent_tools") != expected_agent_tools:
+        raise PreflightParseError("OpenCode agent tool inventory is not exact")
+    if all_fields.get("steps") != 32:
+        raise PreflightParseError("OpenCode agent step budget is not frozen")
     permissions = all_fields.get("permissions")
     if permissions != _expected_permissions(profile):
         raise PreflightParseError("OpenCode permission inventory is not exact")
@@ -425,7 +438,10 @@ def _facts(profile: str, rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
         "provider": provider,
         "model": model,
         "agent": agent,
+        "steps": 32,
         "enabled_tools": [tool for tool in _NATIVE_TOOLS if expected_tools[tool]],
+        "agent_enabled_tools": expected_agent_tools,
+        "visible_but_guard_denied_tools": [tool for tool in expected_agent_tools if tool not in _NATIVE_TOOLS],
         "permissions": dict(sorted(permissions.items())),
     }
     plugin = all_fields.get("plugin")
