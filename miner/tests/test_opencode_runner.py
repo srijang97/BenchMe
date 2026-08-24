@@ -777,6 +777,7 @@ def test_runner_persists_one_write_once_terminal_and_offline_export_without_retr
 
     def fake_process(argv, **kwargs):
         calls.append((tuple(argv), kwargs))
+        assert (attempt.data / "state" / "opencode").is_dir()
         if "export" in argv:
             return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(_export_payload()).encode(), stderr=b"")
         _write_guard(argv)

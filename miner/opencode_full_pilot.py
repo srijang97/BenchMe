@@ -57,7 +57,7 @@ JOBS = 4
 ATTEMPTS_PER_KEY = 1
 CONTROLLER_RETRIES = 0
 SEMANTIC_ANGLES = tuple(prompts.ANGLES)
-CASE_VERSION = "v1"
+CASE_VERSION = "v2"
 STAGE_ORDER = (
     "spec_tripwire",
     "spec_remaining",
@@ -422,6 +422,7 @@ def _treatment_descriptors(project_root: Path, hashes: Mapping[str, str], image:
         "jobs": JOBS,
         "attempts_per_key": ATTEMPTS_PER_KEY,
         "controller_retries": CONTROLLER_RETRIES,
+        "physical_version": CASE_VERSION,
         "max_model_steps": 32,
         "max_response_tokens": opencode_runner.OPEN_CODE_OUTPUT_TOKEN_CAP,
         "wall_timeout_seconds": opencode_runner.OPEN_CODE_TIMEOUT_SECONDS,

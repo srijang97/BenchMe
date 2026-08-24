@@ -1463,6 +1463,12 @@ def _prepare_runtime_mounts(attempt: OpenCodeAttempt) -> None:
     state.mkdir(parents=True, exist_ok=True)
     if not state.is_dir():
         raise EvidenceError("OpenCode state mount must be a regular directory")
+    state_root = state / "opencode"
+    if _is_reparse_or_symlink(state_root):
+        raise EvidenceError("OpenCode state root must not be a symlink or reparse point")
+    state_root.mkdir(exist_ok=True)
+    if not state_root.is_dir():
+        raise EvidenceError("OpenCode state root must be a regular directory")
 
 
 def _write_exclusive(path: Path, content: bytes) -> None:
