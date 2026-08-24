@@ -916,6 +916,58 @@ def test_no_two_workers_assigned_same_quarter(tmp_path, monkeypatch):
     assert sorted(assigned_quarters) == ['2023Q3', '2023Q4', '2024Q1', '2024Q2']
 
 
+def test_run_pilot_builds_validation_image_with_frozen_capsule_core_pins(
+        tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    import patchrun
+    import quarters
+
+    results = tmp_path / 'patchruns.jsonl'
+    seen = []
+
+    def capture_build(repo, quarter, logs, *, required_core_pins=()):
+        seen.append((quarter, set(required_core_pins)))
+        return SimpleNamespace(tag=None, reason='no docker in test')
+
+    monkeypatch.setattr(quarters, 'build_quarter_image', capture_build)
+    capsules = [
+        {'sha': 'a' * 40, 'quarter': '2023Q3', 'core_pin': '2.7.0'},
+        {'sha': 'b' * 40, 'quarter': '2023Q3', 'core_pin': '2.10.0'},
+    ]
+
+    patchrun.run_pilot(capsules, patchruns_path=results)
+
+    assert seen == [('2023Q3', {'2.7.0', '2.10.0'})]
+
+
+def test_run_candidates_builds_validation_image_with_frozen_capsule_core_pins(
+        tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    import patchrun
+    import quarters
+
+    results = tmp_path / 'patchruns.jsonl'
+    seen = []
+
+    def capture_build(repo, quarter, logs, *, required_core_pins=()):
+        seen.append((quarter, set(required_core_pins)))
+        return SimpleNamespace(tag=None, reason='no docker in test')
+
+    monkeypatch.setattr(quarters, 'build_quarter_image', capture_build)
+    capsules = [
+        {'sha': 'a' * 40, 'quarter': '2023Q3', 'files': ['a.py'], 'f2p': ['t1'], 'core_pin': '2.7.0'},
+        {'sha': 'b' * 40, 'quarter': '2023Q3', 'files': ['b.py'], 'f2p': ['t2'], 'core_pin': '2.10.0'},
+    ]
+    candidates = [
+        {'sha': 'a' * 40, 'family': 'alternate', 'provenance': 'p1', 'patch_path': 'p1.patch', 'patch_sha256': '0' * 64},
+        {'sha': 'b' * 40, 'family': 'alternate', 'provenance': 'p2', 'patch_path': 'p2.patch', 'patch_sha256': '1' * 64},
+    ]
+
+    patchrun.run_candidates(capsules, candidates, patchruns_path=results)
+
+    assert seen == [('2023Q3', {'2.7.0', '2.10.0'})]
+
+
 # --------------------------------------------------------------------------
 # Task 7 -- explicit experiment manifest/results routing.  These tests are
 # intentionally written before the implementation: the CLI path contract is

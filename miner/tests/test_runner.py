@@ -1084,6 +1084,19 @@ def test_wheels_download_cmd_builds_uv_download(tmp_path, monkeypatch):
     assert "pip download" in cmd
 
 
+def test_wheels_download_cmd_includes_explicit_frozen_capsule_pins_when_candidate_store_is_empty(
+        tmp_path, monkeypatch):
+    cands_file = tmp_path / "candidates.jsonl"
+    cands_file.write_text("", encoding="utf-8")
+    monkeypatch.setattr(runner.quarters.record, "CANDIDATES", cands_file)
+
+    cmd = runner.quarters._wheels_download_cmd(
+        "2023Q3", required_core_pins={"2.7.0", "2.10.0"})
+
+    assert "pip download --dest /opt/miner/wheels pydantic-core==2.7.0" in cmd
+    assert "pip download --dest /opt/miner/wheels pydantic-core==2.10.0" in cmd
+
+
 def test_wheels_download_cmd_skips_not_minable_and_bad_lines(tmp_path,
                                                              monkeypatch):
     """The cache is built for candidates the validator will actually measure:

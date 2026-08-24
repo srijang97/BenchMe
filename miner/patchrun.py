@@ -698,6 +698,20 @@ def run_one(container, cap, provenance, patch_text, logs, gold_baseline,
             pass
 
 
+def _build_validation_image(quarter, capsules):
+    required_core_pins = {
+        capsule['core_pin'] for capsule in capsules if capsule.get('core_pin')
+    }
+    if required_core_pins:
+        return quarters.build_quarter_image(
+            record.REPO,
+            quarter,
+            record.LOGS,
+            required_core_pins=required_core_pins,
+        )
+    return quarters.build_quarter_image(record.REPO, quarter, record.LOGS)
+
+
 def run_pilot(capsules, dry_run=False, limit=None, patchruns_path=None,
               capsules_path=None, jobs=1):
     """Run every control patch for every pilot capsule, batched by quarter.
@@ -733,7 +747,7 @@ def run_pilot(capsules, dry_run=False, limit=None, patchruns_path=None,
         caps = by_quarter[q]
         if limit is not None:
             caps = caps[:limit]
-        img = quarters.build_quarter_image(record.REPO, q, record.LOGS)
+        img = _build_validation_image(q, caps)
         if img.tag is None:
             print('  %s: image unavailable (%s); booking apparatus for its '
                   'capsules' % (q, img.reason))
@@ -874,7 +888,7 @@ def run_candidates(capsules, candidate_records, dry_run=False, limit=None,
         if limit is not None:
             q_caps = q_caps[:limit]
 
-        img = quarters.build_quarter_image(record.REPO, q, record.LOGS)
+        img = _build_validation_image(q, q_caps)
         if img.tag is None:
             print('  [%s] image unavailable (%s); booking apparatus for candidate patches' % (q, img.reason), flush=True)
             for cap in q_caps:
