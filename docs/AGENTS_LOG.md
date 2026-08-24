@@ -41,6 +41,17 @@ model-independent.
 
 ## Session register
 
+### codex agent 10 - 2026-08-25 (guarded OpenCode Go full 30-capsule pilot)
+
+- **Model / surface**: Codex desktop orchestrator with GPT-5.6 Luna Max Fast/priority implementation and read-only review agents; treatment model `opencode-go/deepseek-v4-flash` through OpenCode Go 1.18.15.
+- **Scope**: Design, implement, safety-gate, run, externally validate, source-adjudicate, and compare the exact 30-specification / 36-alternate / 120-semantic OpenCode Go panel against Qwen DSH and the historical Claude arm.
+- **Inputs read**: frozen 30-capsule and callable manifests, existing DSH staging/prompt/validation contracts, historical Claude manifests/results, OpenCode 1.18.15 preflight/config/session exports, all v7 raw traces/guard ledgers/terminal rows, and DSH v4 external results.
+- **Artifacts produced**: guarded OpenCode controller/runner/plugin and focused tests; append-only evidence under `miner/out/opencode-go/`; `docs/miner/2026-08-24-opencode-go-full-30-pilot.md`; `docs/miner/2026-08-24-opencode-go-survivor-adjudication.jsonl`; `docs/miner/2026-08-24-opencode-go-full-30-pilot-evidence-inventory.json`; and verified local archive `miner/out/opencode-go/opencode-go-full30-complete-evidence-v1.tar.gz`.
+- **Decisions made**: freeze one attempt and zero retries per logical key; give specs no tools, alternates parent source plus fresh spec, and semantics gold source plus reference diff/angle; allow only guarded source read/glob/grep/edit; preserve every apparatus identity; continue through quality/no-change outcomes; validate all non-empty patches under fresh NULL/GOLD controls; count source correctness only after independent source-only adjudication.
+- **Conclusions overturned**: the earlier assumption that a direct structured/splice path was necessarily safer or more dependable is not supported by this panel. The guarded agentic OpenCode path completed 155 candidate patches without unsafe access or validation apparatus and materially exceeded the historical Claude arm's end-to-end patch yield.
+- **Open questions left**: one fresh Luna Max Fast/priority read-only final evidence/code review remains before delivery. DSH survivors still lack equivalent source-only adjudication, and subscription-amortized OpenCode cash cost/quotas are not exposed by the run artifacts.
+- **Verification / runtime**: exact v7 accounting is 186/186 unique clean terminal rows, 1 attempt each, 0 retries; v2 validation is 120 clean controls plus 155/155 applicable candidates with 66 hidden kills, 32 regression kills, 57 survivors, and 0 apparatus/unstable rows; independent source review classified 26/29 alternate survivors exact/equivalent and 28/28 semantic survivors valid mutants; all 186 exports and guard ledgers were audited; exact credential scan found 0 matches across 3,046 archived files; archive SHA-256 `9bf38a3ed72d1f4a29cd00069583a774c766d646cec8561f9d3537df340fbd18`. No push, PR, merge, GPU/VM work, or historical evidence mutation.
+
 ### codex agent 9 - 2026-08-23 (Task 5 v5 endpoint apparatus stop)
 
 - **Model / surface**: GPT-5 via Codex desktop.
