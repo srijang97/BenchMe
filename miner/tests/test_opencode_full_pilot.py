@@ -193,8 +193,8 @@ def test_plan_freezes_exact_historical_order_identities_angles_counts_and_hash()
         "fix the symptom rather than the cause",
         "handle one input type or shape but not another the fix covers",
     )
-    assert pilot.CASE_VERSION == "v4"
-    assert {treatment["physical_version"] for treatment in plan.treatment.values()} == {"v4"}
+    assert pilot.CASE_VERSION == "v5"
+    assert {treatment["physical_version"] for treatment in plan.treatment.values()} == {"v5"}
     assert plan.counts == {"spec": 30, "alternate": 36, "semantic": 120, "total": 186}
     assert len(plan.logical_keys) == 186
     assert len({key.as_mapping().__repr__() for key in plan.logical_keys}) == 186
@@ -538,6 +538,90 @@ def test_clean_spec_import_rebinds_equivalent_outcome_without_model_call(tmp_pat
     assert target.imported_outcomes_path.is_file()
 
 
+def test_downstream_evidence_import_recovers_guard_false_positive_without_model_call(
+    monkeypatch, tmp_path: Path
+):
+    source = _controller(tmp_path / "source", runner=FakeRunner(write=True))
+    _complete_specs(source)
+    source.run_stage("downstream_tripwire")
+    key = source.plan.alternate_keys[0]
+    source_rows = source.read_records()
+    source_row = next(row for row in source_rows if pilot.LogicalOutcomeKey.from_mapping(row) == key)
+    source_case = source.root / source_row["bindings"]["physical_root"]
+    candidate_row = next(
+        json.loads(line)
+        for line in source.candidate_manifest_path.read_text(encoding="utf-8").splitlines()
+        if pilot.LogicalOutcomeKey.from_mapping(json.loads(line)) == key
+    )
+    patch = (source.root / candidate_row["candidate_patch"]).read_bytes()
+    (source_case / "authoritative.patch").write_bytes(patch)
+    (source_case / "raw").mkdir(exist_ok=True)
+    (source_case / "raw" / "stdout.jsonl").write_text("{}\n", encoding="utf-8")
+    (source_case / "raw" / "export.json").write_text("{}\n", encoding="utf-8")
+    (source_case / "audit").mkdir(exist_ok=True)
+    (source_case / "audit" / "before-manifest.json").write_text("{}\n", encoding="utf-8")
+    (source_case / "audit" / "after-manifest.json").write_text("{}\n", encoding="utf-8")
+    (source_case / "evidence" / "guard.jsonl").write_text("{}\n", encoding="utf-8")
+    for name in ("metadata.json", "hashes.json"):
+        (source_case / name).write_text("{}\n", encoding="utf-8")
+
+    source_row.update(
+        {
+            "terminal_status": "apparatus",
+            "apparatus_status": "apparatus",
+            "structural_status": "changed",
+            "reason": "guard_evidence_failure",
+            "run_returncode": 0,
+            "export_returncode": 0,
+            "container_cleanup_status": "not_required",
+        }
+    )
+    (source_case / "terminal.json").write_bytes(pilot._json_line(source_row))
+    source.ledger_path.write_bytes(b"".join(pilot._json_line(row) for row in source_rows))
+
+    parsed = SimpleNamespace(
+        session_id="ses_recovered",
+        provider_id="opencode-go",
+        model_id="deepseek-v4-flash",
+        agent="benchme",
+        title=pilot._case_id(key),
+        version=pilot.opencode_runner.OPEN_CODE_VERSION,
+        directory="/workspace",
+        steps=(),
+        tools=(),
+        finish_reasons=("stop",),
+        tokens=SimpleNamespace(
+            as_mapping=lambda: {"input": 1, "output": 1, "reasoning": 0, "cache": {"read": 0, "write": 0}}
+        ),
+        cost=0.01,
+        final_text="done",
+        internal_events=(),
+        session_created=1.0,
+        session_updated=2.0,
+        session_latency=1.0,
+        assistant_timings=(),
+    )
+    monkeypatch.setattr(pilot.opencode_runner, "parse_opencode_result", lambda *_args, **_kwargs: parsed)
+    monkeypatch.setattr(pilot.opencode_runner, "_validate_guard_evidence", lambda *_args, **_kwargs: None)
+
+    target_runner = FakeRunner()
+    target = _controller(tmp_path / "target", runner=target_runner)
+    _complete_specs(target)
+    calls_before_import = list(target_runner.calls)
+    imported = target.import_downstream_outcomes(source.root, [key])
+
+    assert len(imported) == 1
+    assert target_runner.calls == calls_before_import
+    row = target._record_map()[key]
+    assert row["terminal_status"] == "completed"
+    assert row["apparatus_status"] == "clean"
+    assert row["model_run_repeated"] is False
+    assert row["imported_outcome"]["recovered_guard_evidence"] is True
+    assert row["bindings"]["physical_version"] == pilot.CASE_VERSION
+    assert (target.root / "candidates" / "alternate" / key.capsule_sha / "1" / "candidate.patch").read_bytes() == patch
+    assert (target.root / row["bindings"]["physical_root"] / "source-terminal.json").is_file()
+
+
 def test_exact_accounting_rejects_duplicates_and_requires_all_terminal_keys():
     plan = pilot.build_full_pilot_plan()
     rows = [key.as_mapping() | {"terminal": True} for key in plan.logical_keys]
@@ -634,6 +718,41 @@ def test_run_stage_cli_exposes_the_explicit_freeze_handoff_gate(monkeypatch, tmp
     ) == 0
     assert observed == ["freeze_handoff"]
     assert json.loads(capsys.readouterr().out)["handoff_sha256"] == "f" * 64
+
+
+def test_import_downstream_cli_resolves_frozen_logical_keys(monkeypatch, tmp_path: Path, capsys):
+    plan = pilot.build_full_pilot_plan()
+    key = plan.alternate_keys[0]
+    observed: list[tuple[Path, tuple[pilot.LogicalOutcomeKey, ...]]] = []
+
+    class FakeController:
+        def __init__(self, supplied_plan, *args, **kwargs):
+            assert supplied_plan.plan_sha256 == plan.plan_sha256
+
+        def import_downstream_outcomes(self, source_root, keys):
+            observed.append((Path(source_root), tuple(keys)))
+            return ({"logical_key": pilot._case_id(keys[0])},)
+
+    monkeypatch.setattr(pilot, "build_full_pilot_plan", lambda *args, **kwargs: plan)
+    monkeypatch.setattr(pilot, "PilotController", FakeController)
+
+    assert pilot.main(
+        [
+            "import-downstream",
+            "--root",
+            str(tmp_path / "run"),
+            "--auth-file",
+            str(tmp_path / "auth.json"),
+            "--repo",
+            str(tmp_path / "repo"),
+            "--source-root",
+            str(tmp_path / "source"),
+            "--logical-key",
+            pilot._case_id(key),
+        ]
+    ) == 0
+    assert observed == [(tmp_path / "source", (key,))]
+    assert json.loads(capsys.readouterr().out)["model_runs"] == 0
 
 
 def test_runner_exception_is_persistently_attempted_and_never_retried(tmp_path: Path):
