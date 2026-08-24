@@ -828,6 +828,8 @@ class PilotController:
         self.plan = plan
         self.root = Path(root)
         self.repo = Path(repo).resolve()
+        if source_loader is None and not self.repo.is_dir():
+            raise FileNotFoundError(f"source repository is missing: {self.repo}")
         self.auth_file = Path(auth_file).resolve() if auth_file is not None else None
         if self.auth_file is None and auth_json is not None:
             raise ValueError("auth_json requires an external auth_file path")
@@ -1666,7 +1668,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     def add_runtime_args(runtime_parser: argparse.ArgumentParser) -> None:
         runtime_parser.add_argument("--root", required=True)
         runtime_parser.add_argument("--auth-file", required=True)
-        runtime_parser.add_argument("--repo", default=str(REPO))
+        runtime_parser.add_argument("--repo", required=True)
         runtime_parser.add_argument("--capsules", default=str(CAPSULE_SOURCE_PATH))
         runtime_parser.add_argument("--callable-source", default=str(CALLABLE_SOURCE_PATH))
         runtime_parser.add_argument("--image", default=DEFAULT_IMAGE)
@@ -1679,7 +1681,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     run_parser.add_argument("--stage", choices=("spec_tripwire", "spec_remaining", "downstream_tripwire", "downstream_remaining"), required=True)
     audit_parser = sub.add_parser("audit", help="audit persisted terminal accounting")
     audit_parser.add_argument("--root", required=True)
-    audit_parser.add_argument("--repo", default=str(REPO))
+    audit_parser.add_argument("--repo", required=True)
     audit_parser.add_argument("--capsules", default=str(CAPSULE_SOURCE_PATH))
     audit_parser.add_argument("--callable-source", default=str(CALLABLE_SOURCE_PATH))
     audit_parser.add_argument("--image", default=DEFAULT_IMAGE)

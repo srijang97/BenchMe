@@ -477,6 +477,16 @@ def test_git_source_paths_are_limited_to_the_frozen_changed_source_roots(monkeyp
     assert paths == ("pydantic/_internal/helper.py", "pydantic/main.py")
 
 
+def test_default_source_loader_fails_fast_when_the_explicit_repository_is_missing(tmp_path: Path):
+    with pytest.raises(FileNotFoundError, match="source repository"):
+        pilot.PilotController(
+            pilot.build_full_pilot_plan(),
+            tmp_path / "run",
+            repo=tmp_path / "missing-pydantic-repo",
+            auth_file=_auth(tmp_path),
+        )
+
+
 def test_exact_accounting_rejects_duplicates_and_requires_all_terminal_keys():
     plan = pilot.build_full_pilot_plan()
     rows = [key.as_mapping() | {"terminal": True} for key in plan.logical_keys]
