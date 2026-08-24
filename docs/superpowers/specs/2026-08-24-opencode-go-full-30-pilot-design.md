@@ -92,8 +92,9 @@ Every logical model call has a case root containing sibling `workspace`,
 OpenCode project. The model cannot read the prompt/config/runtime/evidence
 siblings through tools.
 
-The controller launches the CLI-only OpenCode `1.18.15` official image by exact
-platform digest with a read-only root filesystem, dropped Linux capabilities,
+The controller launches the CLI-only OpenCode `1.18.15` official Linux/amd64
+image `ghcr.io/anomalyco/opencode@sha256:2f2e2256fd67fe73c62c60a5a0fd0784836df08373d57e08ab3d62c8a9a47190`
+with a read-only root filesystem, dropped Linux capabilities,
 `no-new-privileges`, bounded PIDs, and only these explicit mounts:
 
 - source-only `workspace` read/write;

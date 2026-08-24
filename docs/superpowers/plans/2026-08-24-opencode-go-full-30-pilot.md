@@ -42,8 +42,9 @@ BenchMe `patchrun.py` validator.
   corrupt persistence, missing transport, or unknown frozen treatment do.
 - No broad full suite during ordinary task work. No push, PR, merge, or
   historical evidence mutation.
-- Use the pinned official OpenCode `1.18.15` Linux image by exact platform
-  digest, read-only root, dropped capabilities, `no-new-privileges`, bounded
+- Use pinned official OpenCode `1.18.15` Linux/amd64 image
+  `ghcr.io/anomalyco/opencode@sha256:2f2e2256fd67fe73c62c60a5a0fd0784836df08373d57e08ab3d62c8a9a47190`,
+  read-only root, dropped capabilities, `no-new-privileges`, bounded
   PIDs, read-only auth/config/plugin mounts, and separate writable
   workspace/runtime/evidence mounts.
 
