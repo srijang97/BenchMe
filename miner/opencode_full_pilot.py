@@ -57,7 +57,7 @@ JOBS = 4
 ATTEMPTS_PER_KEY = 1
 CONTROLLER_RETRIES = 0
 SEMANTIC_ANGLES = tuple(prompts.ANGLES)
-CASE_VERSION = "v2"
+CASE_VERSION = "v3"
 STAGE_ORDER = (
     "spec_tripwire",
     "spec_remaining",

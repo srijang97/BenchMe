@@ -559,8 +559,6 @@ def test_docker_invocation_keeps_prompt_on_stdin_and_enforces_the_guarded_contra
         "--mount",
         f"type=bind,src={attempt.cache.resolve()},dst=/home/opencode/.cache/opencode",
         "--mount",
-        f"type=bind,src={(attempt.data / 'state').resolve()},dst=/home/opencode/.local/state",
-        "--mount",
         f"type=bind,src={attempt.evidence.resolve()},dst=/evidence",
         "--mount",
         f"type=bind,src={attempt.config.resolve()},dst=/home/opencode/.config/opencode,readonly",
@@ -577,7 +575,7 @@ def test_docker_invocation_keeps_prompt_on_stdin_and_enforces_the_guarded_contra
         "--env",
         "XDG_CACHE_HOME=/home/opencode/.cache",
         "--env",
-        "XDG_STATE_HOME=/home/opencode/.local/state",
+        "XDG_STATE_HOME=/home/opencode/.local/share/opencode/state",
         "--env",
         "OPENCODE_CONFIG_DIR=/home/opencode/.config/opencode",
         "--env",
@@ -626,7 +624,6 @@ def test_docker_invocation_keeps_prompt_on_stdin_and_enforces_the_guarded_contra
             "/workspace",
             "/home/opencode/.local/share/opencode",
             "/home/opencode/.cache/opencode",
-            "/home/opencode/.local/state",
             "/evidence",
             "/home/opencode/.config/opencode",
             "/plugin/benchme-guard.js",
@@ -643,7 +640,8 @@ def test_docker_invocation_keeps_prompt_on_stdin_and_enforces_the_guarded_contra
     assert env["XDG_CONFIG_HOME"] == "/home/opencode/.config"
     assert env["XDG_DATA_HOME"] == "/home/opencode/.local/share"
     assert env["XDG_CACHE_HOME"] == "/home/opencode/.cache"
-    assert env["XDG_STATE_HOME"] == "/home/opencode/.local/state"
+    assert env["XDG_STATE_HOME"] == "/home/opencode/.local/share/opencode/state"
+    assert not any("dst=/home/opencode/.local/state" in item for item in argv)
     assert env["OPENCODE_CONFIG_DIR"] == "/home/opencode/.config/opencode"
     assert [argv[argv.index(flag) + 1] for flag in ("--model", "--agent", "--title", "--dir")] == [MODEL, "benchme", LOGICAL_KEY, "/workspace"]
     assert "run" in argv and "--format" in argv and argv[argv.index("--format") + 1] == "json"

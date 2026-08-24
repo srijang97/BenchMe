@@ -193,8 +193,8 @@ def test_plan_freezes_exact_historical_order_identities_angles_counts_and_hash()
         "fix the symptom rather than the cause",
         "handle one input type or shape but not another the fix covers",
     )
-    assert pilot.CASE_VERSION == "v2"
-    assert {treatment["physical_version"] for treatment in plan.treatment.values()} == {"v2"}
+    assert pilot.CASE_VERSION == "v3"
+    assert {treatment["physical_version"] for treatment in plan.treatment.values()} == {"v3"}
     assert plan.counts == {"spec": 30, "alternate": 36, "semantic": 120, "total": 186}
     assert len(plan.logical_keys) == 186
     assert len({key.as_mapping().__repr__() for key in plan.logical_keys}) == 186

@@ -1017,7 +1017,6 @@ def _container_name(attempt: OpenCodeAttempt) -> str:
 
 def _docker_prefix(attempt: OpenCodeAttempt, *, evidence_mount: Path | None = None) -> tuple[list[str], dict[str, str]]:
     evidence = evidence_mount or attempt.evidence
-    state = attempt.data / "state"
     argv = [
         "docker",
         "run",
@@ -1043,8 +1042,6 @@ def _docker_prefix(attempt: OpenCodeAttempt, *, evidence_mount: Path | None = No
         "--mount",
         _mount(attempt.cache, "/home/opencode/.cache/opencode", "rw"),
         "--mount",
-        _mount(state, "/home/opencode/.local/state", "rw"),
-        "--mount",
         _mount(evidence, "/evidence", "rw"),
         "--mount",
         _mount(attempt.config, "/home/opencode/.config/opencode", "ro"),
@@ -1059,7 +1056,7 @@ def _docker_prefix(attempt: OpenCodeAttempt, *, evidence_mount: Path | None = No
         "XDG_CONFIG_HOME": "/home/opencode/.config",
         "XDG_DATA_HOME": "/home/opencode/.local/share",
         "XDG_CACHE_HOME": "/home/opencode/.cache",
-        "XDG_STATE_HOME": "/home/opencode/.local/state",
+        "XDG_STATE_HOME": "/home/opencode/.local/share/opencode/state",
         "OPENCODE_CONFIG_DIR": "/home/opencode/.config/opencode",
         "OPENCODE_DISABLE_CLAUDE_CODE": "1",
         "OPENCODE_EXPERIMENTAL_OUTPUT_TOKEN_MAX": str(OPEN_CODE_OUTPUT_TOKEN_CAP),
