@@ -231,7 +231,7 @@ Recovery evidence:
 - canonical-hash-recovery-v1/persistence.json:
   fb1da584daf169a6d4a17bb8c9826e38b5fb5945b3371763c93951518ea28978
 - audits/remaining-semantic.json:
-  999058a49c0f968d961ad20af9f2c6fe70ebdee8d149fccb9c915ce7
+  999058a49c0f968d961ad20f98354530716fc4fe70ebdee8d149fccb9c915ce7
 - canonical-hash-recovery-v1/recover_remaining_semantic.py:
   3dac0768051920e6ef30bd39ba13eca4a1b1bc56e935b8bedbaf48a61340c1ab
 
