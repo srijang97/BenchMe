@@ -81,6 +81,7 @@ BenchMe `patchrun.py` validator.
 
 - Create: `miner/opencode_runner.py`
 - Create: `miner/tests/test_opencode_runner.py`
+- Create: `ops/opencode/Dockerfile`
 
 **Steps:**
 
@@ -88,21 +89,24 @@ BenchMe `patchrun.py` validator.
    model/session identity, step/tool counts, final text, finish reasons,
    input/output/reasoning/cache tokens, exported cost, tool path/call IDs, and
    malformed or incomplete event streams.
-2. Write RED tests for the exact Docker argv/mount/environment contract:
-   stdin prompt bytes, no prompt in argv, pinned image digest, read-only root,
-   dropped capabilities, isolated config/data/cache, read-only auth and plugin,
+2. Write RED tests for a minimal derived image whose pinned official base is
+   exact and whose only change is an unprivileged `opencode` user and home.
+3. Write RED tests for the exact Docker argv/mount/environment contract:
+   stdin prompt bytes, no prompt in argv, derived image digest, read-only root,
+   named non-root user, dropped capabilities, isolated config/data/cache,
+   read-only auth and plugin,
    disabled Claude rules, 16,384 output-token cap, exact
    model/agent/title/directory, JSON events, deadline, and no `--auto`.
-3. Write RED tests for before/after snapshots, authoritative repository-relative
+4. Write RED tests for before/after snapshots, authoritative repository-relative
    diffs, target-only validation, no-change, created/deleted files, and terminal
    evidence written with exclusive creation under one logical key.
-4. Write RED tests for secret-safe capture: load credential string values only
+5. Write RED tests for secret-safe capture: load credential string values only
    through an injectable scanner, reject/quarantine any matching artifact, and
    never serialize the credential source or values.
-5. Implement the runner with an injectable subprocess boundary. Capture raw
+6. Implement the runner with an injectable subprocess boundary. Capture raw
    stdout/stderr, parse the session ID, export the exact session, join guard and
    tree evidence, and return a typed terminal result. Do not add retries.
-6. Run focused tests, compile, and diff checks; commit and report.
+7. Run focused tests, compile, and diff checks; commit and report.
 
 ## Task 3: Frozen 186-Row Planner and Coordinator
 

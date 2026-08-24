@@ -92,14 +92,18 @@ Every logical model call has a case root containing sibling `workspace`,
 OpenCode project. The model cannot read the prompt/config/runtime/evidence
 siblings through tools.
 
-The controller launches the CLI-only OpenCode `1.18.15` official Linux/amd64
-image `ghcr.io/anomalyco/opencode@sha256:2f2e2256fd67fe73c62c60a5a0fd0784836df08373d57e08ab3d62c8a9a47190`
-with a read-only root filesystem, dropped Linux capabilities,
+The controller launches a locally derived CLI-only image whose sole change is
+an unprivileged `opencode` user with a real home directory. Its pinned
+Linux/amd64 base is the official OpenCode `1.18.15` image
+`ghcr.io/anomalyco/opencode@sha256:2f2e2256fd67fe73c62c60a5a0fd0784836df08373d57e08ab3d62c8a9a47190`.
+Record the derived image digest and Dockerfile hash. Run it with a read-only
+root filesystem, the named unprivileged user, dropped Linux capabilities,
 `no-new-privileges`, bounded PIDs, and only these explicit mounts:
 
 - source-only `workspace` read/write;
 - case config and guard plugin read-only;
-- host OpenCode Go auth file read-only at its exact runtime path;
+- host OpenCode Go auth file read-only at the unprivileged user's exact runtime
+  path;
 - case-local runtime/session/cache and evidence mounts writable but outside the
   model-visible project.
 
