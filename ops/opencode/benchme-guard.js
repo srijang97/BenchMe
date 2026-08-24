@@ -1,8 +1,8 @@
 import { createHash } from 'node:crypto'
 import { lstat, mkdir, open, realpath } from 'node:fs/promises'
-import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 
-const ALLOWED_TOOLS = new Set(['read', 'list', 'glob', 'grep', 'edit'])
+const ALLOWED_TOOLS = new Set(['read', 'glob', 'grep', 'edit'])
 const WINDOWS_DRIVE = /^[A-Za-z]:/
 
 class GuardDeniedError extends Error {
@@ -125,10 +125,12 @@ async function resolveGuardPath(workspace, requested) {
   return (await resolveContainedPath(workspace, requested)).followed
 }
 
-async function existingFile(workspace, requested) {
+async function existingReadTarget(workspace, requested) {
   const resolved = await resolveContainedPath(workspace, requested)
   const info = await lstat(resolved.followed)
-  if (!info.isFile() || info.isSymbolicLink()) throw new GuardDeniedError('target is not an existing regular file')
+  if ((!info.isFile() && !info.isDirectory()) || info.isSymbolicLink()) {
+    throw new GuardDeniedError('target is not an existing regular file or directory')
+  }
   return resolved
 }
 
@@ -168,12 +170,6 @@ function validateToolArguments(tool, args) {
     text(args.filePath, 'filePath')
     optionalNonnegativeInteger(args, 'offset')
     optionalNonnegativeInteger(args, 'limit')
-    return
-  }
-  if (tool === 'list') {
-    exactArguments(args, [], ['path', 'ignore'])
-    if ('path' in args) text(args.path, 'path')
-    optionalStringArray(args, 'ignore')
     return
   }
   if (tool === 'glob') {
@@ -231,39 +227,50 @@ function makeEvent(input, tool, decision, reason, relativePath = null) {
   return `${JSON.stringify(event)}\n`
 }
 
-function createDurableAppender(evidencePath) {
+function createDurableAppender(handle) {
   let queue = Promise.resolve()
+  let closePromise = null
   const write = async (line) => {
-    await mkdir(dirname(evidencePath), { recursive: true })
-    const handle = await open(evidencePath, 'a')
-    try {
-      await handle.write(line, undefined, 'utf8')
-      await handle.sync()
-    } finally {
-      await handle.close()
-    }
+    await handle.write(line, undefined, 'utf8')
+    await handle.sync()
   }
-  return (line) => {
+  const append = (line) => {
     const next = queue.then(() => write(line))
     queue = next.catch(() => {})
     return next
   }
+  append.close = () => {
+    closePromise ??= queue.then(() => handle.close())
+    return closePromise
+  }
+  return append
 }
 
-function assertEvidenceOutsideWorkspace(workspace, evidencePath) {
-  const root = resolve(workspace)
-  const evidence = resolve(evidencePath)
-  if (contained(root, evidence)) throw new TypeError('evidence path must be outside the workspace')
+async function createEvidenceAppender(workspace, evidencePath) {
+  const workspaceLexical = resolve(workspace)
+  const workspaceReal = await realpath(workspaceLexical)
+  const evidenceLexical = resolve(evidencePath)
+  const parentLexical = dirname(evidenceLexical)
+  if (contained(workspaceLexical, parentLexical)) {
+    throw new TypeError('evidence parent must be outside the workspace')
+  }
+  await mkdir(parentLexical, { recursive: true })
+  const parentReal = await realpath(parentLexical)
+  if (contained(workspaceReal, parentReal)) {
+    throw new TypeError('evidence parent must be outside the real workspace')
+  }
+  const physicalEvidencePath = join(parentReal, basename(evidenceLexical))
+  const handle = await open(physicalEvidencePath, 'ax')
+  return createDurableAppender(handle)
 }
 
-function createGuardPlugin(options = {}) {
+async function createGuardPlugin(options = {}) {
   const workspace = options.workspace ?? options.workspaceRoot
   const evidencePath = options.evidencePath
   if (typeof workspace !== 'string' || workspace.length === 0) throw new TypeError('workspace is required')
   if (typeof evidencePath !== 'string' || evidencePath.length === 0) throw new TypeError('evidencePath is required')
-  assertEvidenceOutsideWorkspace(workspace, evidencePath)
   const writes = allowlistSet(options.writeAllowlist ?? [])
-  const append = createDurableAppender(resolve(evidencePath))
+  const append = await createEvidenceAppender(workspace, evidencePath)
 
   const before = async (input, output) => {
     const tool = input?.tool
@@ -274,16 +281,19 @@ function createGuardPlugin(options = {}) {
       validateToolArguments(tool, output.args)
 
       if (tool === 'read') {
-        const resolved = await existingFile(workspace, output.args.filePath)
+        const resolved = await existingReadTarget(workspace, output.args.filePath)
         relativePath = relative(resolve(workspace), resolved.followed).replaceAll('\\', '/')
         output.args.filePath = resolved.followed
-      } else if (tool === 'list' || tool === 'glob' || tool === 'grep') {
+      } else if (tool === 'glob' || tool === 'grep') {
         const requested = output.args.path ?? workspace
         const resolved = await existingSearchRoot(workspace, requested)
         relativePath = relative(resolve(workspace), resolved.followed).replaceAll('\\', '/') || '.'
         output.args.path = resolved.followed
       } else if (tool === 'edit') {
-        const resolved = await existingFile(workspace, output.args.filePath)
+        const resolved = await existingReadTarget(workspace, output.args.filePath)
+        if (!resolved.followed || !(await lstat(resolved.followed)).isFile()) {
+          throw new GuardDeniedError('edit target is not an existing regular file')
+        }
         const relative = relativePathFor(resolve(workspace), resolved.followed)
         if (!writes.has(pathKey(relative))) throw new GuardDeniedError('edit target is not on the exact write allowlist')
         relativePath = relative
@@ -300,6 +310,7 @@ function createGuardPlugin(options = {}) {
       throw denial
     }
   }
+  before.close = append.close
 
   return { 'tool.execute.before': before }
 }
@@ -320,17 +331,20 @@ function environmentAllowlist() {
   }
 }
 
-export default async function BenchmeGuard(context = {}) {
-  const directOptions = context && typeof context === 'object' && ('workspace' in context || 'workspaceRoot' in context || 'evidencePath' in context)
-  return createGuardPlugin(directOptions
-    ? {
-        workspace: context.workspace ?? context.workspaceRoot,
-        evidencePath: context.evidencePath,
-        writeAllowlist: context.writeAllowlist ?? [],
-      }
-    : {
-        workspace: process.env.BENCHME_OPENCODE_WORKSPACE ?? context.directory ?? '/workspace',
-        evidencePath: process.env.BENCHME_OPENCODE_EVIDENCE ?? '/evidence/guard-events.jsonl',
-        writeAllowlist: environmentAllowlist(),
-      })
+export default async function BenchmeGuard(context = {}, loadOptions = {}) {
+  const contextOptions = context && typeof context === 'object' ? context : {}
+  const standardOptions = loadOptions && typeof loadOptions === 'object' ? loadOptions : {}
+  const has = (object, key) => Object.prototype.hasOwnProperty.call(object, key)
+  const workspace = has(standardOptions, 'workspace')
+    ? standardOptions.workspace
+    : contextOptions.workspace ?? contextOptions.workspaceRoot ?? process.env.BENCHME_OPENCODE_WORKSPACE ?? contextOptions.directory ?? '/workspace'
+  const evidencePath = has(standardOptions, 'evidence')
+    ? standardOptions.evidence
+    : has(standardOptions, 'evidencePath')
+      ? standardOptions.evidencePath
+      : contextOptions.evidence ?? contextOptions.evidencePath ?? process.env.BENCHME_OPENCODE_EVIDENCE ?? '/evidence/guard-events.jsonl'
+  const writeAllowlist = has(standardOptions, 'writeAllowlist')
+    ? standardOptions.writeAllowlist
+    : contextOptions.writeAllowlist ?? environmentAllowlist()
+  return createGuardPlugin({ workspace, evidencePath, writeAllowlist })
 }

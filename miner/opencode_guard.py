@@ -23,6 +23,7 @@ _REPARSE_POINT = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x0400)
 _EXCLUDED_COMPONENTS = {
     ".git",
     "__tests__",
+    "__pycache__",
     "credential",
     "credentials",
     "secret",
@@ -41,11 +42,21 @@ _CREDENTIAL_NAMES = {
     "auth.json",
     "credential.json",
     "credentials.json",
+    "oauth.json",
+    "oauth.yaml",
+    "oauth.yml",
+    "password.txt",
+    "passwords.txt",
+    "passwd.txt",
     "secret.json",
+    "secret.txt",
     "secrets.json",
+    "secrets.txt",
     "token.json",
+    "token.txt",
     "tokens.json",
 }
+_TEST_FILENAMES = {"test.py", "test.js", "test.mjs", "test.ts"}
 _CREDENTIAL_SUFFIXES = (".key", ".pem", ".p12", ".pfx", ".token")
 
 
@@ -183,6 +194,26 @@ def _assert_no_reparse_components(root: Path, relative: str) -> None:
             raise GuardPathError(f"reparse or symlink component: {component}")
 
 
+def _raise_walk_error(error: OSError) -> None:
+    raise GuardPathError(f"cannot walk workspace: {error}") from error
+
+
+def _resolve_source_file(source: Path, relative: str) -> Path:
+    _assert_no_reparse_components(source, relative)
+    candidate = source / Path(relative)
+    try:
+        resolved = candidate.resolve(strict=True)
+    except FileNotFoundError as exc:
+        raise GuardPathError(f"staged source does not exist: {relative}") from exc
+    try:
+        resolved.relative_to(source)
+    except ValueError as exc:
+        raise GuardPathError(f"staged source resolves outside source root: {relative}") from exc
+    if not resolved.is_file():
+        raise GuardPathError(f"staged source is not a regular file: {relative}")
+    return resolved
+
+
 def resolve_workspace_path(
     workspace: os.PathLike[str] | str,
     requested: os.PathLike[str] | str,
@@ -261,6 +292,7 @@ def _excluded_source_path(relative_parts: Iterable[str]) -> bool:
     return (
         name in _LOCAL_INSTRUCTIONS
         or name in _CREDENTIAL_NAMES
+        or name in _TEST_FILENAMES
         or name == ".env"
         or name.startswith(".env.")
         or name.startswith("test_")
@@ -300,7 +332,12 @@ def stage_source_tree(
 
     if source_paths is None:
         candidates: list[Path] = []
-        for current, directories, files in os.walk(source, topdown=True, followlinks=False):
+        for current, directories, files in os.walk(
+            source,
+            topdown=True,
+            followlinks=False,
+            onerror=_raise_walk_error,
+        ):
             current_path = Path(current)
             kept_directories: list[str] = []
             for name in sorted(directories):
@@ -326,10 +363,7 @@ def stage_source_tree(
             relative = canonical_relative_path(raw_relative)
             if _excluded_source_path(Path(relative).parts):
                 continue
-            candidate = source / Path(relative)
-            if _is_reparse_point(candidate) or not candidate.is_file():
-                raise GuardPathError(f"staged source is not a regular file: {relative}")
-            candidates.append(candidate)
+            candidates.append(_resolve_source_file(source, relative))
 
     staged: list[str] = []
     for candidate in sorted(candidates, key=lambda item: item.relative_to(source).as_posix()):
@@ -352,7 +386,12 @@ def workspace_tree_sha256(root: os.PathLike[str] | str) -> str:
         raise GuardPathError("tree root is not a directory")
 
     manifest: list[bytes] = []
-    for current, directories, files in os.walk(workspace, topdown=True, followlinks=False):
+    for current, directories, files in os.walk(
+        workspace,
+        topdown=True,
+        followlinks=False,
+        onerror=_raise_walk_error,
+    ):
         current_path = Path(current)
         directories.sort()
         files.sort()

@@ -1,8 +1,8 @@
-import os
 from pathlib import Path
 
 import pytest
 
+from miner import opencode_guard
 from miner.opencode_guard import (
     GuardContract,
     GuardPathError,
@@ -67,17 +67,52 @@ def test_source_staging_excludes_hidden_tests_credentials_and_local_instructions
         "credentials/api-token.txt": "credential-value\n",
         ".env": "TOKEN=credential-value\n",
         "AGENTS.md": "local instructions\n",
+        "password.txt": "credential-value\n",
+        "oauth.json": "credential-value\n",
+        "test.py": "do not stage\n",
+        "__pycache__/bytecode.pyc": "do not stage\n",
+        "src/password.py": "ordinary source\n",
+        "src/oauth_client.py": "ordinary source\n",
+        "src/testable.py": "ordinary source\n",
     }.items():
         target = source / Path(relative)
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(content, encoding="utf-8")
 
-    assert stage_source_tree(source, destination) == ("pkg/util.py", "src/main.py")
+    assert stage_source_tree(source, destination) == (
+        "pkg/util.py",
+        "src/main.py",
+        "src/oauth_client.py",
+        "src/password.py",
+        "src/testable.py",
+    )
     assert (destination / "pkg/util.py").read_text(encoding="utf-8") == "return 2\n"
     assert not (destination / "tests").exists()
     assert not (destination / ".env").exists()
     assert not (destination / "credentials").exists()
     assert not (destination / "AGENTS.md").exists()
+    assert not (destination / "password.txt").exists()
+    assert not (destination / "oauth.json").exists()
+    assert not (destination / "test.py").exists()
+    assert not (destination / "__pycache__").exists()
+
+
+def test_source_staging_with_explicit_paths_rejects_a_symlinked_parent_before_copy(tmp_path):
+    source = tmp_path / "source"
+    outside = tmp_path / "outside"
+    destination = tmp_path / "staged"
+    source.mkdir()
+    outside.mkdir()
+    (outside / "secret.py").write_text("credential-value\n", encoding="utf-8")
+    link = source / "visible-link"
+    try:
+        link.symlink_to(outside, target_is_directory=True)
+    except (OSError, NotImplementedError) as exc:
+        pytest.skip(f"symlink test requires filesystem support: {exc}")
+
+    with pytest.raises(GuardPathError, match="outside|reparse|symlink"):
+        stage_source_tree(source, destination, ["visible-link/secret.py"])
+    assert not (destination / "visible-link" / "secret.py").exists()
 
 
 def test_edit_allowlist_requires_an_existing_regular_file_and_exact_relative_identity(tmp_path):
@@ -113,3 +148,16 @@ def test_workspace_tree_sha256_is_order_independent_and_changes_with_file_bytes(
 
     (second / "src" / "b.py").write_bytes(b"changed\n")
     assert first_hash != workspace_tree_sha256(second)
+
+
+def test_workspace_tree_sha256_raises_guard_path_error_on_os_walk_error(tmp_path, monkeypatch):
+    root = tmp_path / "workspace"
+    root.mkdir()
+
+    def failing_walk(*_args, **kwargs):
+        kwargs["onerror"](OSError("unreadable subtree"))
+        return iter(())
+
+    monkeypatch.setattr(opencode_guard.os, "walk", failing_walk)
+    with pytest.raises(GuardPathError, match="walk|unreadable"):
+        workspace_tree_sha256(root)
