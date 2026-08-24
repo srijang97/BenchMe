@@ -210,6 +210,58 @@ def test_gold_identity_probe_returns_apparatus_on_status_change():
     )
 
 
+def test_run_one_applies_explicit_candidate_base_before_candidate(
+        tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    applied = []
+    oracle = "tests/test_module.py::test_oracle"
+    capsule = {
+        "sha": "a" * 40,
+        "quarter": "2023Q3",
+        "f2p": [oracle],
+    }
+
+    monkeypatch.setattr(patchrun, "_setup_state", lambda *args: ([oracle], None))
+    monkeypatch.setattr(
+        patchrun.runner,
+        "_apply",
+        lambda container, workdir, text, label: applied.append((label, text)),
+    )
+    monkeypatch.setattr(
+        patchrun.runner,
+        "_pytest",
+        lambda *args, **kwargs: ({oracle: outcomes.FAILURE}, [], [], ""),
+    )
+    monkeypatch.setattr(
+        patchrun,
+        "_stable_report_records",
+        lambda *args: ([], []),
+    )
+    monkeypatch.setattr(
+        patchrun.quarters,
+        "exec_in",
+        lambda *args, **kwargs: SimpleNamespace(returncode=0, stdout="", stderr=""),
+    )
+
+    result = patchrun.run_one(
+        "container",
+        capsule,
+        "semantic:explicit-gold-base",
+        "mutation patch",
+        tmp_path,
+        gold_baseline={},
+        patch_path="candidate.patch",
+        candidate_base_patch="gold source patch",
+    )
+
+    assert applied == [
+        ("candidate-base", "gold source patch"),
+        ("candidate", "mutation patch"),
+    ]
+    assert result["candidate_base_applied"] is True
+
+
 def test_run_candidates_blocks_candidate_after_unstable_two_gold_observations(
         tmp_path, monkeypatch):
     from types import SimpleNamespace
@@ -1019,6 +1071,86 @@ def _task7_fixture(root, *, experiment="qwen-arm-a"):
         "f2p": ["tests/test_module.py::test_oracle"],
     }
     return manifest, candidate, capsule, patch_text
+
+
+def test_manifest_gold_candidate_base_requires_semantic_family(
+        tmp_path, monkeypatch):
+    root = _task7_repo(tmp_path, monkeypatch)
+    manifest, candidate, _capsule, _patch_text = _task7_fixture(root)
+    candidate["family"] = "alternate"
+    candidate["candidate_base"] = "gold"
+    manifest.write_text(json.dumps(candidate) + "\n", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="candidate_base=gold requires family=semantic"):
+        patchrun.load_manifest_candidates(manifest)
+
+
+def test_run_candidates_passes_explicit_gold_base_to_semantic_candidate(
+        tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    root = _task7_repo(tmp_path, monkeypatch)
+    manifest, candidate, capsule, _patch_text = _task7_fixture(root)
+    candidate["candidate_base"] = "gold"
+    manifest.write_text(json.dumps(candidate) + "\n", encoding="utf-8")
+    results = root / "miner" / "out" / "gold-based-semantic.jsonl"
+    stable = [{
+        "nodeid": capsule["f2p"][0],
+        "stable_id": "stable::oracle",
+        "status": outcomes.PASSED,
+    }]
+    results.write_text(json.dumps({
+        "sha": capsule["sha"],
+        "quarter": capsule["quarter"],
+        "provenance": patchrun.CONTROL_GOLD,
+        "verdict": "survived",
+        "phase_reached": "phase2",
+        "phase2_after_map": {capsule["f2p"][0]: outcomes.PASSED},
+        "gold_stability_evidence": {
+            "observations": 2,
+            "status": "stable",
+            "first": stable,
+            "second": stable,
+        },
+    }) + "\n", encoding="utf-8")
+    monkeypatch.setattr(patchrun.record, "REPO", root / "source-repo")
+    monkeypatch.setattr(
+        patchrun.quarters,
+        "build_quarter_image",
+        lambda *args: SimpleNamespace(tag="image", reason=None),
+    )
+    monkeypatch.setattr(patchrun.quarters, "start_container", lambda *args: "container")
+    monkeypatch.setattr(patchrun.quarters, "install_reporter", lambda *args: None)
+    monkeypatch.setattr(patchrun.quarters, "stop_container", lambda *args: None)
+    monkeypatch.setattr(
+        patchrun.validate, "split_paths", lambda files: ([files[-1]], [files[0]])
+    )
+    monkeypatch.setattr(
+        patchrun.validate, "make_patch", lambda *args: "gold source patch"
+    )
+    seen = []
+
+    def fake_run_one(container, cap, provenance, patch_text, logs,
+                     gold_baseline, patch_path=None, candidate_base_patch=None):
+        seen.append(candidate_base_patch)
+        return {
+            "sha": cap["sha"],
+            "quarter": cap["quarter"],
+            "provenance": provenance,
+            "oracle_ids": list(cap["f2p"]),
+            "verdict": "killed",
+            "reason": None,
+            "phase_reached": "phase1",
+            "total_ms": 0,
+        }
+
+    monkeypatch.setattr(patchrun, "run_one", fake_run_one)
+    patchrun.run_candidates(
+        [capsule], patchrun.load_manifest_candidates(manifest),
+        patchruns_path=results,
+    )
+
+    assert seen == ["gold source patch"]
 
 
 def test_manifest_override_requires_candidates(tmp_path, monkeypatch, capsys):

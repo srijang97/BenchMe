@@ -224,7 +224,10 @@ _WINDOWS_DEVICE_NAMES = {
 _CANDIDATE_PROVENANCE_FIELDS = (
     'experiment_id', 'run_id', 'request_id', 'provider',
     'model_repository', 'model_revision', 'served_model_alias',
-    'recipe_hash',
+    'recipe_hash', 'candidate_base', 'candidate_base_revision',
+    'source_patch_path',
+    'source_patch_sha256', 'patch_adapter', 'patch_adapter_paths',
+    'patch_adapter_blocks',
 )
 
 record_lock = threading.Lock()
@@ -521,6 +524,14 @@ def load_manifest_candidates(manifest_path=MANIFEST):
                 rec = json.loads(line)
                 if rec.get('patch_path'):
                     _manifest_patch_path(rec['patch_path'], p)
+                    candidate_base = rec.get('candidate_base')
+                    if candidate_base not in (None, 'parent', 'gold'):
+                        raise ValueError(
+                            'manifest candidate_base must be parent or gold')
+                    if candidate_base == 'gold' \
+                            and rec.get('family') != 'semantic':
+                        raise ValueError(
+                            'candidate_base=gold requires family=semantic')
                     records.append(rec)
     return records
 
@@ -560,10 +571,17 @@ def control_patches(repo, cap):
 
     Returns [(provenance, patch_text, required_verdict)].
     """
-    _tests, code_paths = validate.split_paths(cap['files'])
-    gold = validate.make_patch(repo, cap['parent'], cap['sha'], code_paths)
+    gold = _gold_source_patch(cap, repo=repo)
     return [(CONTROL_NULL, '', 'killed'),
             (CONTROL_GOLD, gold, 'survived')]
+
+
+def _gold_source_patch(cap, *, repo=None):
+    """Return the capsule's source-only parent-to-gold patch."""
+    _tests, code_paths = validate.split_paths(cap['files'])
+    return validate.make_patch(
+        record.REPO if repo is None else repo,
+        cap['parent'], cap['sha'], code_paths)
 
 
 def _oracle_args(oracle_ids):
@@ -607,7 +625,7 @@ def _setup_state(container, cap, workdir):
 
 
 def run_one(container, cap, provenance, patch_text, logs, gold_baseline,
-            patch_path=None):
+            patch_path=None, candidate_base_patch=None):
     """Run ONE patch against ONE capsule; return a result record.
 
     Two phases (design spec 3.2). Phase 1 runs the oracle node ids only,
@@ -638,6 +656,24 @@ def run_one(container, cap, provenance, patch_text, logs, gold_baseline,
                        setup_ms=int((time.monotonic() - t0) * 1000))
             return out
         out['setup_ms'] = int((time.monotonic() - t0) * 1000)
+
+        if candidate_base_patch is not None:
+            tb = time.monotonic()
+            fail = runner._apply(
+                container, workdir, candidate_base_patch, 'candidate-base')
+            out['candidate_base_ms'] = int((time.monotonic() - tb) * 1000)
+            if fail:
+                out.update(
+                    verdict=(fail.status if fail.status == 'error'
+                             else 'apparatus'),
+                    reason=('candidate base: ' + str(fail.reason))[:300],
+                    candidate_base_applied=False,
+                    regressions=[],
+                    n_regressions=0,
+                    phase_reached='none',
+                )
+                return out
+            out['candidate_base_applied'] = True
 
         ta = time.monotonic()
         if patch_text:
@@ -1130,8 +1166,18 @@ def run_candidates(capsules, candidate_records, dry_run=False, limit=None,
                             q, sha[:12], cand_prov[:14], patch_name, 'apparatus', 0), flush=True)
                         continue
 
-                    rec = run_one(cid, cap, cand_prov, text_or_err, logs,
-                                  g_base, patch_path=cand_patch_path)
+                    candidate_base_patch = None
+                    if cand.get('candidate_base') == 'gold':
+                        candidate_base_patch = _gold_source_patch(cap)
+                    if candidate_base_patch is None:
+                        rec = run_one(
+                            cid, cap, cand_prov, text_or_err, logs,
+                            g_base, patch_path=cand_patch_path)
+                    else:
+                        rec = run_one(
+                            cid, cap, cand_prov, text_or_err, logs,
+                            g_base, patch_path=cand_patch_path,
+                            candidate_base_patch=candidate_base_patch)
                     rec['family'] = cand['family']
                     rec['angle'] = cand.get('angle')
                     rec['patch_sha256'] = cand['patch_sha256']
