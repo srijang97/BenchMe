@@ -382,6 +382,49 @@ def test_candidate_manifest_rows_follow_frozen_subset_order(tmp_path: Path):
     assert actual == expected
 
 
+def test_source_edit_final_text_is_not_revalidated_as_a_specification(tmp_path: Path):
+    class SourceFinalTextRunner(FakeRunner):
+        def run(self, attempt):
+            result = super().run(attempt)
+            family = attempt.logical_key.split(":")[-2]
+            if family == "spec":
+                return result
+            return SimpleNamespace(
+                record=result.record,
+                parsed=SimpleNamespace(final_text="Edits completed successfully."),
+            )
+
+    controller = _controller(tmp_path, runner=FakeRunner())
+    _complete_specs(controller)
+    controller.runner = SourceFinalTextRunner(write=False)
+
+    rows = controller.run_stage("downstream_tripwire")
+
+    assert len(rows) == 18
+    assert {row["terminal_status"] for row in rows} == {"completed"}
+    assert all("spec_validation_reason" not in row for row in rows)
+
+
+def test_auth_string_values_scan_credentials_but_not_auth_metadata():
+    values = pilot.auth_string_values(
+        json.dumps(
+            {
+                "opencode-go": {
+                    "type": "api",
+                    "key": "credential-value",
+                    "nested": {
+                        "access_token": "access-value",
+                        "refresh": "refresh-value",
+                    },
+                }
+            }
+        )
+    )
+
+    assert values == ("credential-value", "access-value", "refresh-value")
+    assert "api" not in values
+
+
 def test_exact_accounting_rejects_duplicates_and_requires_all_terminal_keys():
     plan = pilot.build_full_pilot_plan()
     rows = [key.as_mapping() | {"terminal": True} for key in plan.logical_keys]

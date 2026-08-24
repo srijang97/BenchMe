@@ -542,15 +542,19 @@ def _read_jsonl(path: Path) -> list[dict[str, Any]]:
 
 def _auth_string_values(value: Any) -> tuple[str, ...]:
     values: list[str] = []
-    def visit(item: Any) -> None:
-        if isinstance(item, str) and item:
+    credential_fields = {"access", "bearer", "credential", "key", "password", "refresh", "secret", "token"}
+
+    def visit(item: Any, *, credential_context: bool = False) -> None:
+        if isinstance(item, str) and item and credential_context:
             values.append(item)
         elif isinstance(item, Mapping):
-            for child in item.values():
-                visit(child)
+            for field, child in item.items():
+                normalized = re.sub(r"[^a-z0-9]+", "_", str(field).casefold()).strip("_")
+                is_credential = bool(set(normalized.split("_")) & credential_fields)
+                visit(child, credential_context=is_credential)
         elif isinstance(item, list):
             for child in item:
-                visit(child)
+                visit(child, credential_context=credential_context)
     visit(value)
     return tuple(dict.fromkeys(values))
 
@@ -558,7 +562,10 @@ def _auth_string_values(value: Any) -> tuple[str, ...]:
 def auth_string_values(auth_json: str) -> tuple[str, ...]:
     if not isinstance(auth_json, str):
         raise TypeError("auth JSON must be a string")
-    return _auth_string_values(json.loads(auth_json))
+    values = _auth_string_values(json.loads(auth_json))
+    if not values:
+        raise ValueError("auth JSON contains no recognized credential values to scan")
+    return values
 
 
 def _git_bytes(repo: Path, revision: str, path: str) -> bytes:
@@ -1387,7 +1394,7 @@ class PilotController:
         )
         if key.family != "spec":
             record["structural_status"] = structural_status
-        if parsed is not None and isinstance(getattr(parsed, "final_text", None), str):
+        if key.family == "spec" and parsed is not None and isinstance(getattr(parsed, "final_text", None), str):
             spec_text, reason, leaks = _accepted_spec(parsed.final_text, case.binding.get("reference_diff", ""), case.source_bundle)  # type: ignore[arg-type]
             record["spec_validation_reason"] = reason
             record["spec_leaks"] = list(leaks)
