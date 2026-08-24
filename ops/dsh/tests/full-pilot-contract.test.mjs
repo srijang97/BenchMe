@@ -164,3 +164,42 @@ test('semantic case finalization requires one claim and rejects canonical trees'
     else assert.equal(terminal.status, 'apparatus')
   }
 })
+
+test('semantic source identity uses canonical relative-path ordering for file-directory stem collisions', async () => {
+  const bash = 'C:/Program Files/Git/bin/bash.exe'
+  const linux = (p) => `/c/${p.replaceAll('\\', '/').replace(/^C:\//i, '')}`
+  const fixtureRoot = await mkdtemp(join(tmpdir(), 'dsh-semantic-order-'))
+  const bin = await writeExecutableFixture(fixtureRoot)
+  const fixture = await writeCaseFixture(fixtureRoot, { initial: 'gold\n', family: 'semantic', mode: 'semantic-valid' })
+  await writeFile(join(fixture.workspace, 'alpha.py'), 'top\n')
+  await mkdir(join(fixture.workspace, 'alpha'))
+  await writeFile(join(fixture.workspace, 'alpha/z.py'), 'nested\n')
+  const goldHash = 'b7e109349ad305e2e1db492aa4b490441488f814a8a2e9a5d0f68d9ce47351eb'
+  const buggyHash = '1c91c42c9e788e013bde4f4648ae108812f953fe30676d84da63a7a54ad8dadd'
+  const patchHash = createHash('sha256').update(await readFileBytes(fixture.patch)).digest('hex')
+  const image = 'image@sha256:c3304cfddd2cd6e9d9598ebd20f3876cfcb7890881ef8d13cf542b06668e7be3'
+  const evidence = join(fixtureRoot, 'evidence')
+  const result = spawnSync(
+    bash,
+    [linux(join(dshRoot, 'run_case_standard.sh')), linux(fixture.workspace), linux(fixture.prompt), linux(evidence), image, 'net', linux(fixture.allow)],
+    {
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        PATH: `${linux(bin)}:${process.env.PATH}`,
+        DSH_FAMILY: 'semantic',
+        DSH_IMAGE: image,
+        DSH_ALLOWLIST_SHA256: createHash('sha256').update(await readFileBytes(fixture.allow)).digest('hex'),
+        DSH_BUGGY_TREE_SHA256: buggyHash,
+        DSH_GOLD_TREE_SHA256: goldHash,
+        DSH_REFERENCE_PATCH_FILE: linux(fixture.patch),
+        DSH_REFERENCE_PATCH_SHA256: patchHash,
+        FAKE_MODE: 'semantic-valid',
+      },
+    },
+  )
+  assert.equal(result.status, 0, result.stderr)
+  const terminal = JSON.parse(await readFile(join(evidence, 'terminal.json'), 'utf8'))
+  assert.equal(terminal.before_tree_sha256, goldHash)
+  assert.equal(terminal.status, 'complete')
+})

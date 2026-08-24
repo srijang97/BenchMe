@@ -70,7 +70,7 @@ import hashlib, json, pathlib, sys
 root=pathlib.Path(sys.argv[1]); status=int(sys.argv[2]); family=sys.argv[3]
 def tree_hash(path):
     rows=[]
-    for p in sorted(x for x in path.rglob('*') if x.is_file()):
+    for p in sorted((x for x in path.rglob('*') if x.is_file()), key=lambda item: item.relative_to(path).as_posix()):
         rows.append(p.relative_to(path).as_posix().encode()+b'\0'+p.read_bytes())
     return hashlib.sha256(b''.join(rows)).hexdigest()
 files=sorted(str(p.relative_to(root)).replace('\\','/') for p in (root/'raw-sessions').rglob('*') if p.is_file())
