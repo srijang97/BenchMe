@@ -799,11 +799,16 @@ class DockerInvocation:
 
 
 def _mount(source: Path, destination: str, mode: str) -> str:
-    return f"type=bind,src={source.resolve()},dst={destination},{mode}"
+    if mode == "rw":
+        return f"type=bind,src={source.resolve()},dst={destination}"
+    if mode == "ro":
+        return f"type=bind,src={source.resolve()},dst={destination},readonly"
+    raise ValueError(f"unknown mount mode: {mode}")
 
 
 def _docker_prefix(attempt: OpenCodeAttempt, *, evidence_mount: Path | None = None) -> tuple[list[str], dict[str, str]]:
     evidence = evidence_mount or attempt.evidence
+    state = attempt.data / "state"
     argv = [
         "docker",
         "run",
@@ -816,32 +821,34 @@ def _docker_prefix(attempt: OpenCodeAttempt, *, evidence_mount: Path | None = No
         "--security-opt",
         "no-new-privileges",
         "--pids-limit",
-        "256",
+        "64",
         "--tmpfs",
-        "/tmp:rw,noexec,nosuid,size=64m",
+        "/tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777",
         "--mount",
         _mount(attempt.workspace, "/workspace", "rw"),
         "--mount",
-        _mount(attempt.data, "/data", "rw"),
+        _mount(attempt.data, "/home/opencode/.local/share/opencode", "rw"),
         "--mount",
-        _mount(attempt.cache, "/cache", "rw"),
+        _mount(attempt.cache, "/home/opencode/.cache/opencode", "rw"),
+        "--mount",
+        _mount(state, "/home/opencode/.local/state", "rw"),
         "--mount",
         _mount(evidence, "/evidence", "rw"),
         "--mount",
-        _mount(attempt.config, "/config", "ro"),
+        _mount(attempt.config, "/home/opencode/.config/opencode", "ro"),
         "--mount",
         _mount(attempt.plugin_file, "/plugin/benchme-guard.js", "ro"),
         "--mount",
-        _mount(attempt.auth_file, "/data/opencode/auth.json", "ro"),
+        _mount(attempt.auth_file, "/home/opencode/.local/share/opencode/auth.json", "ro"),
         "--workdir",
         "/workspace",
     ]
     env = {
-        "HOME": "/home/opencode",
-        "XDG_CONFIG_HOME": "/config",
-        "XDG_DATA_HOME": "/data",
-        "XDG_CACHE_HOME": "/cache",
-        "OPENCODE_CONFIG_DIR": "/config",
+        "XDG_CONFIG_HOME": "/home/opencode/.config",
+        "XDG_DATA_HOME": "/home/opencode/.local/share",
+        "XDG_CACHE_HOME": "/home/opencode/.cache",
+        "XDG_STATE_HOME": "/home/opencode/.local/state",
+        "OPENCODE_CONFIG_DIR": "/home/opencode/.config/opencode",
         "OPENCODE_DISABLE_CLAUDE_CODE": "1",
         "OPENCODE_EXPERIMENTAL_OUTPUT_TOKEN_MAX": str(OPEN_CODE_OUTPUT_TOKEN_CAP),
         "BENCHME_OPENCODE_WORKSPACE": "/workspace",
@@ -866,7 +873,6 @@ def build_docker_invocation(attempt: OpenCodeAttempt, *, evidence_mount: Path | 
     argv.extend(
         (
             attempt.image,
-            "opencode",
             "run",
             "--format",
             "json",
@@ -887,7 +893,7 @@ def build_docker_invocation(attempt: OpenCodeAttempt, *, evidence_mount: Path | 
 def build_export_invocation(attempt: OpenCodeAttempt, session_id: str, *, evidence_mount: Path | None = None) -> DockerInvocation:
     session = _text(session_id, "session_id")
     argv, env = _docker_prefix(attempt, evidence_mount=evidence_mount)
-    argv.extend((attempt.image, "opencode", "export", session))
+    argv.extend((attempt.image, "export", session))
     _assert_prompt_is_stdin_only(attempt, argv, env)
     return DockerInvocation(tuple(argv), MappingProxyType(env), b"", OPEN_CODE_TIMEOUT_SECONDS, 1, 0, "export")
 
@@ -942,11 +948,25 @@ def _validate_fresh_attempt(attempt: OpenCodeAttempt, paths: _AttemptPaths) -> N
     if _is_reparse_or_symlink(attempt.case_root) or not attempt.case_root.is_dir():
         raise EvidenceError("case root must be an existing regular directory")
     root = attempt.case_root.resolve()
-    for field_name in ("workspace", "config", "data", "cache", "evidence", "auth_file", "plugin_file"):
+    for field_name in ("workspace", "config", "data", "cache", "evidence", "plugin_file"):
         path = getattr(attempt, field_name)
         _inside(root, path, field_name)
         if not path.exists():
             raise EvidenceError(f"{field_name} does not exist")
+    auth = attempt.auth_file.absolute()
+    if not auth.exists() or _is_reparse_or_symlink(auth) or not auth.is_file():
+        raise EvidenceError("auth_file must be an existing regular file")
+    current = auth
+    while current.parent != current:
+        if current.exists() and _is_reparse_or_symlink(current):
+            raise EvidenceError("auth_file must not use a symlink or reparse ancestor")
+        current = current.parent
+    try:
+        auth.resolve(strict=True).relative_to(attempt.workspace.resolve(strict=True))
+    except ValueError:
+        pass
+    else:
+        raise EvidenceError("auth_file must stay outside the model workspace")
     for output_directory in (paths.raw, paths.audit, paths.evidence):
         if output_directory.exists():
             if _is_reparse_or_symlink(output_directory) or not output_directory.is_dir():
@@ -999,19 +1019,67 @@ def _validate_native_config(snapshot: bytes) -> None:
         raise OpenCodeParseError("native OpenCode config is malformed JSON") from exc
     if not isinstance(config, Mapping):
         raise OpenCodeParseError("native OpenCode config must be an object")
+
+    frozen_scalars = {
+        "model": OPEN_CODE_FULL_MODEL,
+        "default_agent": "benchme",
+        "share": "disabled",
+        "autoupdate": False,
+        "snapshot": False,
+        "subagent_depth": 0,
+        "lsp": False,
+        "formatter": False,
+    }
+    for field, expected in frozen_scalars.items():
+        if config.get(field) != expected:
+            raise OpenCodeParseError(f"native runtime field is not frozen: {field}")
+    if config.get("enabled_providers") != [OPEN_CODE_PROVIDER]:
+        raise OpenCodeParseError("native provider allowlist is not frozen")
+    if config.get("mcp") != {} or config.get("instructions") != []:
+        raise OpenCodeParseError("native external context must be empty")
+    if "small_model" in config or config.get("command") not in (None, {}):
+        raise OpenCodeParseError("native auxiliary model or command configuration is forbidden")
+    compaction = config.get("compaction")
+    if not isinstance(compaction, Mapping) or compaction.get("auto") is not False or compaction.get("prune") is not False:
+        raise OpenCodeParseError("native compaction profile is not frozen")
+    experimental = config.get("experimental")
+    if (
+        not isinstance(experimental, Mapping)
+        or experimental.get("batch_tool") is not False
+        or experimental.get("continue_loop_on_deny") is not False
+    ):
+        raise OpenCodeParseError("native experimental profile is not frozen")
+
+    def validate_tools(value: Any, field: str) -> None:
+        if not isinstance(value, Mapping) or any(not isinstance(enabled, bool) for enabled in value.values()):
+            raise OpenCodeParseError(f"{field} tool boundary is malformed")
+        enabled = {name for name, allowed in value.items() if allowed}
+        if enabled != set(OPEN_CODE_NATIVE_TOOLS):
+            raise OpenCodeParseError(f"{field} tool boundary is not exact")
+
+    def validate_permission(value: Any, field: str) -> None:
+        if not isinstance(value, Mapping):
+            raise OpenCodeParseError(f"{field} permission boundary is missing")
+        if value.get("*") != "deny" or value.get("external_directory") != "deny":
+            raise OpenCodeParseError(f"{field} permission boundary must deny unlisted and external tools")
+        allowed = {name for name, action in value.items() if action == "allow"}
+        if allowed != set(OPEN_CODE_NATIVE_TOOLS):
+            raise OpenCodeParseError(f"{field} permission boundary is not exact")
+
+    validate_tools(config.get("tools"), "global")
     permission = config.get("permission")
-    if not isinstance(permission, Mapping):
-        raise OpenCodeParseError("native permission boundary is missing")
-    if permission.get("*") != "deny":
-        raise OpenCodeParseError("native permission boundary must deny unlisted tools")
-    if permission.get("external_directory") != "deny":
-        raise OpenCodeParseError("native external_directory permission must be deny")
-    missing = sorted(tool for tool in OPEN_CODE_NATIVE_TOOLS if permission.get(tool) != "allow")
-    if missing:
-        raise OpenCodeParseError(f"native permission boundary does not allow exact tools: {missing}")
+    validate_permission(permission, "global")
     plugins = config.get("plugin")
-    if not isinstance(plugins, list) or "/plugin/benchme-guard.js" not in plugins:
+    if plugins != ["/plugin/benchme-guard.js"]:
         raise OpenCodeParseError("approved guard plugin is missing from native config")
+    agents = config.get("agent")
+    agent = agents.get("benchme") if isinstance(agents, Mapping) else None
+    if not isinstance(agent, Mapping):
+        raise OpenCodeParseError("frozen benchme agent is missing")
+    if agent.get("mode") != "primary" or agent.get("model") != OPEN_CODE_FULL_MODEL or agent.get("steps") != 32:
+        raise OpenCodeParseError("frozen benchme agent identity or step limit is invalid")
+    validate_tools(agent.get("tools"), "agent")
+    validate_permission(agent.get("permission"), "agent")
 
 
 def _coerce_output(value: Any) -> bytes:
@@ -1025,12 +1093,15 @@ def _coerce_output(value: Any) -> bytes:
 
 
 def _prepare_runtime_mounts(attempt: OpenCodeAttempt) -> None:
-    auth_parent = attempt.data / "opencode"
-    if _is_reparse_or_symlink(auth_parent):
-        raise EvidenceError("OpenCode data auth parent must not be a symlink")
-    auth_parent.mkdir(parents=True, exist_ok=True)
-    if not auth_parent.is_dir():
-        raise EvidenceError("OpenCode data auth parent must be a directory")
+    for name, path in (("data", attempt.data), ("cache", attempt.cache)):
+        if _is_reparse_or_symlink(path) or not path.is_dir():
+            raise EvidenceError(f"OpenCode {name} mount must be a regular directory")
+    state = attempt.data / "state"
+    if _is_reparse_or_symlink(state):
+        raise EvidenceError("OpenCode state mount must not be a symlink or reparse point")
+    state.mkdir(parents=True, exist_ok=True)
+    if not state.is_dir():
+        raise EvidenceError("OpenCode state mount must be a regular directory")
 
 
 def _write_exclusive(path: Path, content: bytes) -> None:

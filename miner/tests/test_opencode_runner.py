@@ -16,6 +16,7 @@ from miner.opencode_runner import (
     WorkspaceAuditError,
     audit_workspace_change,
     build_docker_invocation,
+    build_export_invocation,
     parse_opencode_result,
     snapshot_workspace,
 )
@@ -153,19 +154,13 @@ def _attempt(tmp_path, *, prompt=PROMPT):
         directory.mkdir()
     (workspace / "src").mkdir()
     (workspace / "src" / "target.py").write_text("value = 1\n", encoding="utf-8")
-    (config / "opencode.json").write_text(
-        json.dumps(
-            {
-                "permission": {"*": "deny", "read": "allow", "glob": "allow", "grep": "allow", "edit": "allow", "external_directory": "deny"},
-                "plugin": ["/plugin/benchme-guard.js"],
-            },
-            sort_keys=True,
-        ),
-        encoding="utf-8",
-    )
+    committed_config = Path(__file__).parents[2] / "ops" / "opencode" / "config" / "opencode.json"
+    (config / "opencode.json").write_text(committed_config.read_text(encoding="utf-8"), encoding="utf-8")
     plugin = case / "benchme-guard.js"
     plugin.write_text("// synthetic approved plugin\n", encoding="utf-8")
-    auth = case / "auth.json"
+    # The real credential file is a read-only host input, not a copied artifact
+    # inside the immutable attempt root.
+    auth = tmp_path / "host-auth.json"
     auth.write_text('{"token":"auth-value"}\n', encoding="utf-8")
     return OpenCodeAttempt(
         logical_key=LOGICAL_KEY,
@@ -299,9 +294,50 @@ def test_dockerfile_is_a_minimal_pinned_non_root_derivation():
     assert any(line.startswith("RUN ") for line in lines)
     assert "addgroup" in text and "adduser" in text
     assert "10001" in text and "/home/opencode" in text
+    assert "/home/opencode/.local/share/opencode" in text
+    assert "/home/opencode/.local/state/opencode" in text
+    assert "/home/opencode/.config/opencode" in text
+    assert "/home/opencode/.cache/opencode" in text
     assert "USER opencode" in text
+    assert "ENV HOME" not in text
     assert "apk add" not in text and "apt-get" not in text and "npm " not in text
     assert "ENTRYPOINT" not in text and "CMD " not in text
+
+
+def test_committed_native_config_is_fail_closed_and_defines_the_frozen_agent():
+    path = Path(__file__).parents[2] / "ops" / "opencode" / "config" / "opencode.json"
+    gitignore = path.parent / ".gitignore"
+    assert gitignore.read_text(encoding="utf-8").splitlines() == [
+        "node_modules",
+        "package.json",
+        "package-lock.json",
+        "bun.lock",
+    ]
+    config = json.loads(path.read_text(encoding="utf-8"))
+    assert config["model"] == MODEL
+    assert config["default_agent"] == "benchme"
+    assert config["share"] == "disabled"
+    assert config["autoupdate"] is False
+    assert config["snapshot"] is False
+    assert config["mcp"] == {}
+    assert config["lsp"] is False
+    assert config["formatter"] is False
+    assert config["permission"]["*"] == "deny"
+    assert config["permission"]["external_directory"] == "deny"
+    assert {name for name, action in config["permission"].items() if action == "allow"} == {
+        "read",
+        "glob",
+        "grep",
+        "edit",
+    }
+    assert config["plugin"] == ["/plugin/benchme-guard.js"]
+    agent = config["agent"]["benchme"]
+    assert agent["mode"] == "primary"
+    assert agent["model"] == MODEL
+    assert agent["steps"] == 32
+    assert agent["permission"] == config["permission"]
+    assert agent["tools"] == config["tools"]
+    assert config["subagent_depth"] == 0
 
 
 def test_docker_invocation_keeps_prompt_on_stdin_and_enforces_the_guarded_contract(tmp_path):
@@ -319,17 +355,35 @@ def test_docker_invocation_keeps_prompt_on_stdin_and_enforces_the_guarded_contra
     assert argv[argv.index("--user") + 1] == "opencode"
     assert argv[argv.index("--cap-drop") + 1] == "ALL"
     assert "--security-opt" in argv and "no-new-privileges" in argv
-    assert argv[argv.index("--pids-limit") + 1] == "256"
-    assert "--tmpfs" in argv and argv[argv.index("--tmpfs") + 1].startswith("/tmp:")
-    assert all(f"dst={target}" in ",".join(argv) for target in ("/workspace", "/data", "/cache", "/evidence", "/config", "/plugin/benchme-guard.js"))
-    assert any("dst=/config" in item and item.endswith(",ro") for item in argv)
-    assert any("dst=/plugin/benchme-guard.js" in item and item.endswith(",ro") for item in argv)
-    assert any("auth.json" in item and item.endswith(",ro") for item in argv)
+    assert argv[argv.index("--pids-limit") + 1] == "64"
+    assert "--tmpfs" in argv
+    tmpfs = argv[argv.index("--tmpfs") + 1]
+    assert tmpfs.startswith("/tmp:") and "nodev" in tmpfs and "mode=1777" in tmpfs
+    assert all(
+        f"dst={target}" in ",".join(argv)
+        for target in (
+            "/workspace",
+            "/home/opencode/.local/share/opencode",
+            "/home/opencode/.cache/opencode",
+            "/home/opencode/.local/state",
+            "/evidence",
+            "/home/opencode/.config/opencode",
+            "/plugin/benchme-guard.js",
+        )
+    )
+    assert any("dst=/home/opencode/.config/opencode" in item and item.endswith(",readonly") for item in argv)
+    assert any("dst=/plugin/benchme-guard.js" in item and item.endswith(",readonly") for item in argv)
+    assert any("auth.json" in item and item.endswith(",readonly") for item in argv)
+    assert not any(item.endswith(",rw") or item.endswith(",ro") for item in argv)
     assert "--workdir" in argv and argv[argv.index("--workdir") + 1] == "/workspace"
     assert env["OPENCODE_DISABLE_CLAUDE_CODE"] == "1"
     assert env["OPENCODE_EXPERIMENTAL_OUTPUT_TOKEN_MAX"] == "16384"
-    assert env["XDG_CONFIG_HOME"] == "/config"
-    assert env["OPENCODE_CONFIG_DIR"] == "/config"
+    assert "HOME" not in env
+    assert env["XDG_CONFIG_HOME"] == "/home/opencode/.config"
+    assert env["XDG_DATA_HOME"] == "/home/opencode/.local/share"
+    assert env["XDG_CACHE_HOME"] == "/home/opencode/.cache"
+    assert env["XDG_STATE_HOME"] == "/home/opencode/.local/state"
+    assert env["OPENCODE_CONFIG_DIR"] == "/home/opencode/.config/opencode"
     assert [argv[argv.index(flag) + 1] for flag in ("--model", "--agent", "--title", "--dir")] == [MODEL, "benchme", LOGICAL_KEY, "/workspace"]
     assert "run" in argv and "--format" in argv and argv[argv.index("--format") + 1] == "json"
     assert "--auto" not in argv and "--yolo" not in argv
@@ -337,6 +391,13 @@ def test_docker_invocation_keeps_prompt_on_stdin_and_enforces_the_guarded_contra
     assert invocation.timeout_seconds == 1800
     assert invocation.controller_attempts == 1
     assert invocation.controller_retries == 0
+    image_index = argv.index(attempt.image)
+    assert argv[image_index + 1] == "run", "the image already has ENTRYPOINT [opencode]"
+    assert argv[image_index + 1] != "opencode"
+
+    export = build_export_invocation(attempt, SESSION_ID)
+    export_image_index = export.argv.index(attempt.image)
+    assert export.argv[export_image_index + 1 : export_image_index + 3] == ("export", SESSION_ID)
 
 
 def test_docker_builder_rejects_a_prompt_embedded_in_any_model_visible_argument(tmp_path):
@@ -512,6 +573,60 @@ def test_runner_requires_native_config_to_deny_unlisted_tools(tmp_path):
     result = OpenCodeRunner(process_runner=should_not_start).run(attempt)
     assert calls == []
     assert result.record["terminal_status"] == "apparatus"
+
+
+@pytest.mark.parametrize(
+    "mutation",
+    ["wrong_default_agent", "wrong_steps", "extra_enabled_tool", "snapshot_enabled", "extra_provider"],
+)
+def test_runner_rejects_a_nonfrozen_agent_or_runtime_profile_before_docker(tmp_path, mutation):
+    attempt = _attempt(tmp_path)
+    config_path = attempt.config / "opencode.json"
+    config = json.loads(config_path.read_text(encoding="utf-8"))
+    config.update(
+        {
+            "model": MODEL,
+            "default_agent": "benchme",
+            "enabled_providers": ["opencode-go"],
+            "share": "disabled",
+            "autoupdate": False,
+            "snapshot": False,
+            "subagent_depth": 0,
+            "mcp": {},
+            "lsp": False,
+            "formatter": False,
+            "tools": {"read": True, "glob": True, "grep": True, "edit": True, "bash": False},
+            "agent": {
+                "benchme": {
+                    "mode": "primary",
+                    "model": MODEL,
+                    "steps": 32,
+                    "tools": {"read": True, "glob": True, "grep": True, "edit": True, "bash": False},
+                    "permission": dict(config["permission"]),
+                }
+            },
+        }
+    )
+    if mutation == "wrong_default_agent":
+        config["default_agent"] = "build"
+    elif mutation == "wrong_steps":
+        config["agent"]["benchme"]["steps"] = 33
+    elif mutation == "extra_enabled_tool":
+        config["agent"]["benchme"]["tools"]["bash"] = True
+    elif mutation == "snapshot_enabled":
+        config["snapshot"] = True
+    elif mutation == "extra_provider":
+        config["enabled_providers"].append("anthropic")
+    config_path.write_text(json.dumps(config), encoding="utf-8")
+    calls = []
+
+    def should_not_start(argv, **kwargs):
+        calls.append(argv)
+        raise AssertionError("nonfrozen runtime profile must stop before Docker")
+
+    result = OpenCodeRunner(process_runner=should_not_start).run(attempt)
+    assert result.record["terminal_status"] == "apparatus"
+    assert calls == []
 
 
 def test_runner_rejects_a_nonempty_prior_physical_output_root_without_overwrite(tmp_path):
