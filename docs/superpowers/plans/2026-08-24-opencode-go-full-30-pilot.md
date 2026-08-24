@@ -96,10 +96,13 @@ BenchMe `patchrun.py` validator.
 3. Write RED tests for before/after snapshots, authoritative repository-relative
    diffs, target-only validation, no-change, created/deleted files, and terminal
    evidence written with exclusive creation under one logical key.
-4. Implement the runner with an injectable subprocess boundary. Capture raw
+4. Write RED tests for secret-safe capture: load credential string values only
+   through an injectable scanner, reject/quarantine any matching artifact, and
+   never serialize the credential source or values.
+5. Implement the runner with an injectable subprocess boundary. Capture raw
    stdout/stderr, parse the session ID, export the exact session, join guard and
    tree evidence, and return a typed terminal result. Do not add retries.
-5. Run focused tests, compile, and diff checks; commit and report.
+6. Run focused tests, compile, and diff checks; commit and report.
 
 ## Task 3: Frozen 186-Row Planner and Coordinator
 
@@ -137,11 +140,15 @@ BenchMe `patchrun.py` validator.
    official Linux image platform digest, plugin/config/controller/prompt/schema
    hashes, capsule/callable/angle hashes, and the exact 186-row plan before a
    benchmark call.
-2. Run the planner in dry-run mode and independently recount every logical key,
+2. In the exact container/mount/environment contract, persist redacted
+   `opencode debug config`, `opencode debug agent build`, `opencode auth list`,
+   and model inventory outputs. Verify the effective tool inventory and native
+   permissions; store sampling/backend/revision fields or explicit nulls.
+3. Run the planner in dry-run mode and independently recount every logical key,
    path allowlist, context boundary, and candidate base.
-3. Directly invoke guard hooks for allowed and denied paths on Windows and
+4. Directly invoke guard hooks for allowed and denied paths on Windows and
    verify no model call is made.
-4. Run one fresh GPT-5.6 Luna max Fast/priority read-only review of Tasks 1-3.
+5. Run one fresh GPT-5.6 Luna max Fast/priority read-only review of Tasks 1-3.
    Fix only concrete Critical/Important apparatus defects in one bounded TDD
    wave and one focused recheck.
 
@@ -217,3 +224,6 @@ BenchMe `patchrun.py` validator.
    Luna max Fast/priority read-only final evidence/code review.
 6. Resolve at most one bounded Critical/Important apparatus finding wave, rerun
    only the focused validation it affects, audit clean status, and deliver.
+7. Create one immutable local raw-evidence archive plus a committed
+   path/size/SHA-256 inventory. Verify the archive, retain it through delivery,
+   and keep credentials absent by exact controller-side secret scan.

@@ -134,7 +134,10 @@ permissions are independent inner controls. The remote provider still needs
 network egress, but the model receives no shell, web, or arbitrary network tool.
 The provider request itself is not counted as model-visible browsing. This is a
 strict local test-blindness boundary, not a claim that the provider or OpenCode
-runtime is safe against malicious operator-supplied native code.
+runtime is safe against malicious operator-supplied native code. Docker egress
+is not domain-firewalled in this first version, so the report must not call it a
+provider-only network sandbox; the narrower evidence-backed claim is that no
+model-callable network tool exists and every model tool invocation is audited.
 
 ## Treatment and Evidence
 
@@ -154,6 +157,21 @@ reason, tokens, cache tokens, latency, exported cost, and structural status.
 Raw artifacts and attempted physical run roots are append-only. A pre-outcome
 apparatus repair receives a fresh versioned physical root. A completed model
 outcome is never regenerated, selectively retried, or overwritten.
+
+Before live work, run `opencode debug config`, `opencode debug agent build`,
+`opencode auth list`, and the model inventory inside the exact container and
+mount contract. Persist the redacted outputs, effective tool inventory, and
+hashes. Record sampling parameters, provider backend, and backend revision from
+authoritative runtime evidence when available; store explicit null plus a
+comparability limitation when OpenCode Go does not expose them.
+
+The host auth file is mounted read-only and is never copied into the case root
+or evidence. Before accepting any terminal artifact, load credential string
+values only in controller memory and reject/quarantine the case if any appears
+in stdout, stderr, guard logs, resolved config, session export, patch, or report.
+Do not persist the credential values or their source JSON. Raw evidence stays
+under the ignored append-only experiment root; commit a complete path/size/hash
+inventory and retain one immutable local archive through final delivery.
 
 Use a 32-step ceiling and 1,800-second wall deadline as a generous measurement
 envelope matching DSH, not as an asserted optimum. Record natural completion
