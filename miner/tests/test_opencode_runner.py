@@ -798,6 +798,10 @@ def test_runner_persists_one_write_once_terminal_and_offline_export_without_retr
     ]
     assert result.record["controller_run_wall_seconds"] == pytest.approx(2.5)
     assert result.record["controller_export_wall_seconds"] == pytest.approx(0.75)
+    assert result.record["run_returncode"] == 0
+    assert result.record["export_returncode"] == 0
+    assert result.record["container_cleanup_status"] == "not_required"
+    assert result.record["container_cleanup_error_type"] is None
     assert result.parsed is not None and result.parsed.final_text == "value = 2"
     assert result.audit is not None and result.audit.status == "changed"
     assert len(calls) == 2

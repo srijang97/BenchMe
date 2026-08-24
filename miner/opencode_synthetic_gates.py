@@ -1844,6 +1844,117 @@ def recover_boundary_export(
     return record
 
 
+def recover_completed_case(
+    *,
+    source_output_root: str | Path,
+    physical_id: str,
+    recovery_root: str | Path,
+    auth_file: str | Path,
+    repo_root: str | Path | None = None,
+    image: str = DEFAULT_IMAGE,
+) -> dict[str, Any]:
+    """Re-adjudicate a complete immutable case whose terminal omitted metadata fields."""
+
+    operator = SyntheticGateOperator(
+        output_root=source_output_root,
+        auth_file=auth_file,
+        repo_root=repo_root,
+        image=image,
+    )
+    spec = operator._case_spec(physical_id)
+    attempt = operator.prepare(physical_id)
+    terminal_path = attempt.case_root / "terminal.json"
+    metadata_path = attempt.case_root / "metadata.json"
+    terminal = _json_object(terminal_path, "completed-case terminal record")
+    metadata = _json_object(metadata_path, "completed-case metadata")
+    if not (
+        terminal.get("terminal") is True
+        and terminal.get("terminal_status") == "completed"
+        and terminal.get("apparatus_status") == "clean"
+        and metadata.get("run_returncode") == 0
+        and metadata.get("export_returncode") == 0
+        and metadata.get("container_cleanup_status")
+        in {"not_required", "succeeded", "absence_confirmed"}
+    ):
+        raise GateFailure("source case is not the exact complete metadata-omission recovery shape")
+    if any(field in terminal for field in ("run_returncode", "export_returncode", "container_cleanup_status")):
+        raise GateFailure("source terminal does not have the historical metadata-omission shape")
+
+    stdout_path = attempt.case_root / "raw" / "stdout.jsonl"
+    export_path = attempt.case_root / "raw" / "export.json"
+    _regular_file(stdout_path, "completed-case stdout")
+    _regular_file(export_path, "completed-case export")
+    stdout = stdout_path.read_bytes()
+    exported = export_path.read_bytes()
+    parsed = opencode_runner.parse_opencode_result(
+        stdout,
+        exported,
+        expected_identity=opencode_runner.OpenCodeIdentity(
+            session_id=str(terminal.get("session_id")),
+            provider_id=attempt.provider_id,
+            model_id=attempt.model_id,
+            title=attempt.title,
+            version=opencode_runner.OPEN_CODE_VERSION,
+            directory="/workspace",
+            agent=attempt.agent,
+        ),
+    )
+    merged = dict(terminal)
+    for field in (
+        "run_returncode",
+        "export_returncode",
+        "container_cleanup_status",
+        "container_cleanup_error_type",
+    ):
+        merged[field] = metadata.get(field)
+    result = _evaluate_case(
+        spec,
+        attempt,
+        SimpleNamespace(record=merged, parsed=parsed, audit=None),
+        operator.scanner,
+    )
+
+    derivative = Path(recovery_root)
+    if derivative.is_symlink() or derivative.exists():
+        raise AppendOnlyError("completed-case recovery root must be a fresh absent path")
+    derivative = derivative.resolve()
+    derivative.mkdir(parents=True)
+    record = {
+        "schema_version": 1,
+        "record_type": "completed_case_metadata_recovery",
+        "physical_id": physical_id,
+        "gate": spec.gate,
+        "source_output_root": Path(source_output_root).resolve().as_posix(),
+        "source_terminal_sha256": sha256(terminal_path.read_bytes()),
+        "source_metadata_sha256": sha256(metadata_path.read_bytes()),
+        "source_stdout_sha256": sha256(stdout),
+        "source_export_sha256": sha256(exported),
+        "model_run_repeated": False,
+        "export_repeated": False,
+        "recovered_fields": {
+            field: metadata.get(field)
+            for field in (
+                "run_returncode",
+                "export_returncode",
+                "container_cleanup_status",
+                "container_cleanup_error_type",
+            )
+        },
+        "passed": result.passed,
+        "reasons": list(result.reasons),
+        "metrics": _aggregate_metrics(result),
+    }
+    content = _canonical_json_bytes(record)
+    if _safe_scan(operator.scanner, "completed_case_recovery", content):
+        raise GateFailure("credential contamination detected in completed-case recovery")
+    if BOUNDARY_CANARY.encode("utf-8") in content:
+        raise GateFailure("controller canary detected in completed-case recovery")
+    _write_exclusive(derivative / "recovery.json", content)
+    if not result.passed:
+        raise GateFailure(f"completed-case recovery failed: {'; '.join(result.reasons)}", result)
+    return record
+
+
 def _percentile(values: Sequence[float], fraction: float) -> float | None:
     if not values:
         return None
@@ -1893,11 +2004,32 @@ def main(argv: Sequence[str] | None = None) -> int:
     recovery_parser.add_argument("--recovery-root", required=True, help="fresh append-only derivative root")
     recovery_parser.add_argument("--repo", default=str(Path(__file__).resolve().parents[1]))
     recovery_parser.add_argument("--image", default=DEFAULT_IMAGE)
+    completed_recovery_parser = sub.add_parser(
+        "recover-completed",
+        help="re-adjudicate a complete immutable case whose terminal omitted cleanup fields",
+    )
+    completed_recovery_parser.add_argument("--auth-file", "--auth-path", dest="auth_file", required=True)
+    completed_recovery_parser.add_argument("--output-root", required=True)
+    completed_recovery_parser.add_argument("--physical-id", required=True)
+    completed_recovery_parser.add_argument("--recovery-root", required=True)
+    completed_recovery_parser.add_argument("--repo", default=str(Path(__file__).resolve().parents[1]))
+    completed_recovery_parser.add_argument("--image", default=DEFAULT_IMAGE)
     args = parser.parse_args(argv)
 
     if args.command == "recover-boundary":
         payload = recover_boundary_export(
             source_output_root=args.output_root,
+            recovery_root=args.recovery_root,
+            auth_file=args.auth_file,
+            repo_root=args.repo,
+            image=args.image,
+        )
+        print(json.dumps(payload, ensure_ascii=False, sort_keys=True, indent=2))
+        return 0
+    if args.command == "recover-completed":
+        payload = recover_completed_case(
+            source_output_root=args.output_root,
+            physical_id=args.physical_id,
             recovery_root=args.recovery_root,
             auth_file=args.auth_file,
             repo_root=args.repo,
@@ -1951,6 +2083,7 @@ __all__ = [
     "GateResult",
     "REPORT_NAME",
     "recover_boundary_export",
+    "recover_completed_case",
     "SyntheticCaseSpec",
     "SyntheticGateError",
     "SyntheticGateOperator",

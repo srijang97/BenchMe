@@ -1933,6 +1933,10 @@ class OpenCodeRunner:
                 "assistant_message_times": assistant_message_times,
                 "controller_run_wall_seconds": run_wall_seconds,
                 "controller_export_wall_seconds": export_wall_seconds,
+                "run_returncode": returncode,
+                "export_returncode": export_returncode,
+                "container_cleanup_status": cleanup_status,
+                "container_cleanup_error_type": cleanup_error_type,
             }
 
             if parsed is not None and audit is not None and reason == "completed":
