@@ -1742,18 +1742,27 @@ def recover_boundary_export(
     process_exception: BaseException | None = None
     try:
         process = runner._invoke(invocation)  # type: ignore[attr-defined]
-        exported = opencode_runner._coerce_output(getattr(process, "stdout", b""))  # type: ignore[attr-defined]
+        captured_export = opencode_runner._coerce_output(getattr(process, "stdout", b""))  # type: ignore[attr-defined]
         stderr = opencode_runner._coerce_output(getattr(process, "stderr", b""))  # type: ignore[attr-defined]
         returncode = getattr(process, "returncode", None)
         cleanup_status = "not_required"
         cleanup_error_type = None
     except BaseException as exc:
         process_exception = exc
-        exported = opencode_runner._coerce_output(getattr(exc, "stdout", b""))  # type: ignore[attr-defined]
+        captured_export = opencode_runner._coerce_output(getattr(exc, "stdout", b""))  # type: ignore[attr-defined]
         stderr = opencode_runner._coerce_output(getattr(exc, "stderr", b""))  # type: ignore[attr-defined]
         returncode = None
         cleanup_status, cleanup_error_type = runner._force_remove(attempt)  # type: ignore[attr-defined]
     wall_seconds = time.monotonic() - started
+    export_file = export_evidence / opencode_runner._EXPORT_FILE_NAME  # type: ignore[attr-defined]
+    if export_file.exists():
+        if opencode_runner._is_reparse_or_symlink(export_file) or not export_file.is_file():  # type: ignore[attr-defined]
+            raise GateFailure("boundary recovery export file is not regular")
+        exported = export_file.read_bytes()
+        export_transport = "bind_file"
+    else:
+        exported = captured_export
+        export_transport = "captured_stdout"
     after = opencode_runner.snapshot_workspace(attempt.workspace)
     _write_exclusive(derivative / "export.json", exported)
     _write_exclusive(derivative / "stderr.txt", stderr)
@@ -1828,6 +1837,7 @@ def recover_boundary_export(
         "export_attempt_count": 1,
         "controller_retries": 0,
         "export_returncode": returncode,
+        "export_transport": export_transport,
         "export_wall_seconds": wall_seconds,
         "container_cleanup_status": cleanup_status,
         "container_cleanup_error_type": cleanup_error_type,

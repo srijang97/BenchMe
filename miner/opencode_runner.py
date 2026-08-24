@@ -33,6 +33,7 @@ OPEN_CODE_TIMEOUT_SECONDS = 1800
 OPEN_CODE_OUTPUT_TOKEN_CAP = 16384
 OPEN_CODE_USER = "opencode"
 OPEN_CODE_NATIVE_TOOLS = frozenset({"read", "glob", "grep", "edit"})
+_EXPORT_FILE_NAME = "session-export.json"
 _CONFIG_GITIGNORE = b"node_modules\npackage.json\npackage-lock.json\nbun.lock\n"
 _IMAGE_DIGEST_RE = re.compile(r"@sha256:[0-9a-f]{64}\Z")
 _EVENT_TYPES = {
@@ -1102,7 +1103,19 @@ def build_docker_invocation(attempt: OpenCodeAttempt, *, evidence_mount: Path | 
 def build_export_invocation(attempt: OpenCodeAttempt, session_id: str, *, evidence_mount: Path | None = None) -> DockerInvocation:
     session = _text(session_id, "session_id")
     argv, env = _docker_prefix(attempt, evidence_mount=evidence_mount)
-    argv.extend((attempt.image, "export", session))
+    export_command = f'exec /usr/local/bin/opencode "$1" "$2" > /evidence/{_EXPORT_FILE_NAME}'
+    argv.extend(
+        (
+            "--entrypoint",
+            "/bin/sh",
+            attempt.image,
+            "-c",
+            export_command,
+            "sh",
+            "export",
+            session,
+        )
+    )
     _assert_prompt_is_stdin_only(attempt, argv, env)
     return DockerInvocation(tuple(argv), MappingProxyType(env), b"", OPEN_CODE_TIMEOUT_SECONDS, 1, 0, "export")
 
@@ -1776,6 +1789,7 @@ class OpenCodeRunner:
         returncode: int | None = None
         process_exception: BaseException | None = None
         export_returncode: int | None = None
+        export_transport: str | None = None
         run_wall_seconds: float | None = None
         export_wall_seconds: float | None = None
         cleanup_status = "not_required"
@@ -1839,19 +1853,30 @@ class OpenCodeRunner:
                     export_exception: BaseException | None = None
                     try:
                         export_process = self._invoke(export_invocation)
-                        exported = _coerce_output(getattr(export_process, "stdout", b""))
+                        captured_export = _coerce_output(getattr(export_process, "stdout", b""))
                         export_stderr = _coerce_output(getattr(export_process, "stderr", b""))
                         export_returncode = getattr(export_process, "returncode", None)
                     except BaseException as exc:
                         export_exception = exc
                         process_exception = exc
                         cleanup_status, cleanup_error_type = self._force_remove(attempt)
-                        exported = _coerce_output(getattr(exc, "stdout", b""))
+                        captured_export = _coerce_output(getattr(exc, "stdout", b""))
                         export_stderr = _coerce_output(getattr(exc, "stderr", b""))
                         if cleanup_status == "unresolved":
                             raise _ContainerCleanupUnresolved("container cleanup did not establish container absence")
                     finally:
                         export_wall_seconds = self._elapsed(export_started, "export")
+                    export_file = guard_temp / _EXPORT_FILE_NAME
+                    if export_file.exists():
+                        if _is_reparse_or_symlink(export_file) or not export_file.is_file():
+                            raise EvidenceError("OpenCode export file is not a regular file")
+                        exported = export_file.read_bytes()
+                        export_transport = "bind_file"
+                        if captured_export.strip():
+                            reason = "export_stdout_unexpected"
+                    else:
+                        exported = captured_export
+                        export_transport = "captured_stdout"
                     if export_stderr:
                         stderr += export_stderr
                     if export_exception is not None:
@@ -1940,6 +1965,7 @@ class OpenCodeRunner:
                 "export_returncode": export_returncode,
                 "container_cleanup_status": cleanup_status,
                 "container_cleanup_error_type": cleanup_error_type,
+                "export_transport": export_transport,
             }
 
             if parsed is not None and audit is not None and reason == "completed":

@@ -655,9 +655,24 @@ def test_docker_invocation_keeps_prompt_on_stdin_and_enforces_the_guarded_contra
     assert argv[image_index + 1] != "opencode"
 
     export = build_export_invocation(attempt, SESSION_ID)
-    assert export.argv == expected_prefix + (attempt.image, "export", SESSION_ID)
+    export_command = 'exec /usr/local/bin/opencode "$1" "$2" > /evidence/session-export.json'
+    assert export.argv == expected_prefix + (
+        "--entrypoint",
+        "/bin/sh",
+        attempt.image,
+        "-c",
+        export_command,
+        "sh",
+        "export",
+        SESSION_ID,
+    )
     export_image_index = export.argv.index(attempt.image)
-    assert export.argv[export_image_index + 1 : export_image_index + 3] == ("export", SESSION_ID)
+    assert export.argv[export_image_index + 1 : export_image_index + 5] == (
+        "-c",
+        export_command,
+        "sh",
+        "export",
+    )
 
 
 def test_docker_builder_rejects_a_prompt_embedded_in_any_model_visible_argument(tmp_path):
@@ -801,6 +816,7 @@ def test_runner_persists_one_write_once_terminal_and_offline_export_without_retr
     assert result.record["export_returncode"] == 0
     assert result.record["container_cleanup_status"] == "not_required"
     assert result.record["container_cleanup_error_type"] is None
+    assert result.record["export_transport"] == "captured_stdout"
     assert result.parsed is not None and result.parsed.final_text == "value = 2"
     assert result.audit is not None and result.audit.status == "changed"
     assert len(calls) == 2
@@ -835,6 +851,26 @@ def test_runner_persists_one_write_once_terminal_and_offline_export_without_retr
         OpenCodeRunner(process_runner=fake_process).run(attempt)
     assert (attempt.case_root / "terminal.json").read_bytes() == terminal_bytes
     assert len(calls) == 2
+
+
+def test_runner_prefers_complete_bind_file_export_over_stdout(tmp_path):
+    attempt = _attempt(tmp_path)
+    exported = json.dumps(_export_payload()).encode()
+
+    def fake_process(argv, **kwargs):
+        if "export" in argv:
+            evidence = _mount_source(argv, "/evidence")
+            (evidence / "session-export.json").write_bytes(exported)
+            return subprocess.CompletedProcess(argv, 0, stdout=b"", stderr=b"")
+        _write_guard(argv)
+        (attempt.workspace / "src" / "target.py").write_text("value = 2\n", encoding="utf-8")
+        return subprocess.CompletedProcess(argv, 0, stdout=_jsonl(_run_events()), stderr=b"")
+
+    result = OpenCodeRunner(process_runner=fake_process).run(attempt)
+
+    assert result.record["terminal_status"] == "completed"
+    assert result.record["export_transport"] == "bind_file"
+    assert (attempt.case_root / "raw" / "export.json").read_bytes() == exported
 
 
 def test_runner_exports_and_persists_a_guard_denied_outside_read(tmp_path):
