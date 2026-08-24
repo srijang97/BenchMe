@@ -57,7 +57,7 @@ JOBS = 4
 ATTEMPTS_PER_KEY = 1
 CONTROLLER_RETRIES = 0
 SEMANTIC_ANGLES = tuple(prompts.ANGLES)
-CASE_VERSION = "v5"
+CASE_VERSION = "v6"
 STAGE_ORDER = (
     "spec_tripwire",
     "spec_remaining",
@@ -939,13 +939,21 @@ class PilotController:
             source_row = source_by_key.get(key)
             if source_row is None:
                 raise PersistenceError(f"import source has no outcome: {_case_id(key)}")
+            clean_completed = (
+                source_row.get("terminal_status") == "completed"
+                and isinstance(source_row.get("accepted_spec"), str)
+                and bool(source_row.get("accepted_spec", "").strip())
+            )
+            clean_unusable = (
+                source_row.get("terminal_status") == "spec_unusable"
+                and source_row.get("structural_status") == "unusable_spec"
+                and "accepted_spec" not in source_row
+            )
             if not (
                 source_row.get("plan_sha256") == source_plan_sha
                 and source_row.get("terminal") is True
-                and source_row.get("terminal_status") == "completed"
                 and source_row.get("apparatus_status") == "clean"
-                and isinstance(source_row.get("accepted_spec"), str)
-                and source_row.get("accepted_spec", "").strip()
+                and (clean_completed or clean_unusable)
             ):
                 raise PersistenceError(f"import source outcome is not a clean specification: {_case_id(key)}")
             case = self.prepare_case(key)

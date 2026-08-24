@@ -193,8 +193,8 @@ def test_plan_freezes_exact_historical_order_identities_angles_counts_and_hash()
         "fix the symptom rather than the cause",
         "handle one input type or shape but not another the fix covers",
     )
-    assert pilot.CASE_VERSION == "v5"
-    assert {treatment["physical_version"] for treatment in plan.treatment.values()} == {"v5"}
+    assert pilot.CASE_VERSION == "v6"
+    assert {treatment["physical_version"] for treatment in plan.treatment.values()} == {"v6"}
     assert plan.counts == {"spec": 30, "alternate": 36, "semantic": 120, "total": 186}
     assert len(plan.logical_keys) == 186
     assert len({key.as_mapping().__repr__() for key in plan.logical_keys}) == 186
@@ -536,6 +536,35 @@ def test_clean_spec_import_rebinds_equivalent_outcome_without_model_call(tmp_pat
     assert row["bindings"]["physical_version"] == pilot.CASE_VERSION
     assert row["imported_outcome"]["source_plan_sha256"] == source.plan.plan_sha256
     assert target.imported_outcomes_path.is_file()
+
+
+def test_clean_spec_import_preserves_spec_unusable_without_model_call(tmp_path: Path):
+    plan = pilot.build_full_pilot_plan()
+    key = plan.spec_keys[0]
+    source_runner = FakeRunner(unusable={pilot._case_id(key)})
+    source = _controller(tmp_path / "source", runner=source_runner)
+    source.run_stage("spec_tripwire")
+    source_row = source._record_map()[key]
+    source_case = source.root / source_row["bindings"]["physical_root"]
+    for name in ("raw", "audit"):
+        (source_case / name).mkdir()
+        (source_case / name / "evidence.json").write_text("{}\n", encoding="utf-8")
+    for name in ("terminal.json", "metadata.json", "hashes.json"):
+        (source_case / name).write_text("{}\n", encoding="utf-8")
+    (source_case / "authoritative.patch").write_bytes(b"")
+
+    target_runner = FakeRunner()
+    target = _controller(tmp_path / "target", runner=target_runner)
+    imported = target.import_clean_spec_outcomes(source.root, [key.capsule_sha])
+
+    assert len(imported) == 1
+    assert target_runner.calls == []
+    row = target._record_map()[key]
+    assert row["terminal_status"] == "spec_unusable"
+    assert row["apparatus_status"] == "clean"
+    assert row["structural_status"] == "unusable_spec"
+    assert "accepted_spec" not in row
+    assert row["model_run_repeated"] is False
 
 
 def test_downstream_evidence_import_recovers_guard_false_positive_without_model_call(
