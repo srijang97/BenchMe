@@ -38,6 +38,9 @@ BenchMe `patchrun.py` validator.
   allowlisted existing-file edit. Native `read` may inspect an existing file or
   directory. Shell, web, task/subagent, skills, LSP, MCP,
   question, todo, write/create, and patch tools are denied.
+- Specification sessions use a separate frozen profile with every model tool
+  disabled and denied; the four guarded source tools exist only for alternate,
+  semantic, and explicit synthetic guard sessions.
 - Raw attempts, sessions, terminal rows, and attempted physical roots are
   append-only. Never regenerate or overwrite a completed logical outcome.
 - Quality failure and no-change do not stop the panel. Unsafe access/write,

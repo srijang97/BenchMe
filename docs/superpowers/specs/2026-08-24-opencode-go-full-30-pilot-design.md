@@ -128,6 +128,12 @@ target an existing file on the exact write allowlist, and rejects all other
 tool names before execution. It appends every allowed or denied attempt to a
 controller evidence log outside the model-visible workspace.
 
+Specification sessions mount a distinct frozen native config in which all
+tools, including those four, are disabled and denied. The plugin still loads
+and creates an empty durable guard log, proving that a tool-free specification
+session did not execute a model tool. Alternate, semantic, and explicit guard
+synthetic sessions use the source-edit profile above.
+
 The controller independently snapshots the complete workspace before and
 after the session. It rejects created/deleted files, forbidden changed paths,
 non-UTF-8 changes, malformed patches, and any tree identity mismatch. Extra
