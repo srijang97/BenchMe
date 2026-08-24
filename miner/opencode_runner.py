@@ -12,6 +12,7 @@ import shutil
 import stat
 import subprocess
 import tempfile
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
@@ -32,6 +33,7 @@ OPEN_CODE_TIMEOUT_SECONDS = 1800
 OPEN_CODE_OUTPUT_TOKEN_CAP = 16384
 OPEN_CODE_USER = "opencode"
 OPEN_CODE_NATIVE_TOOLS = frozenset({"read", "glob", "grep", "edit"})
+_CONFIG_GITIGNORE = b"node_modules\npackage.json\npackage-lock.json\nbun.lock\n"
 _IMAGE_DIGEST_RE = re.compile(r"@sha256:[0-9a-f]{64}\Z")
 _EVENT_TYPES = {
     "step_start": "step-start",
@@ -44,6 +46,7 @@ _EXPORT_PART_TYPES = frozenset(
     {
         "step-start",
         "reasoning",
+        "file",
         "tool",
         "text",
         "step-finish",
@@ -78,6 +81,7 @@ class OpenCodeIdentity:
     version: str | None = None
     project_id: str | None = None
     directory: str | None = None
+    agent: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -126,6 +130,16 @@ class OpenCodeInternalEvent:
 
 
 @dataclass(frozen=True, slots=True)
+class OpenCodeAssistantTiming:
+    message_id: str
+    created: float
+    completed: float
+
+    def as_mapping(self) -> dict[str, Any]:
+        return {"message_id": self.message_id, "created": self.created, "completed": self.completed}
+
+
+@dataclass(frozen=True, slots=True)
 class OpenCodeResult:
     session_id: str
     title: str
@@ -134,6 +148,7 @@ class OpenCodeResult:
     directory: str
     provider_id: str
     model_id: str
+    agent: str
     steps: tuple[OpenCodeStep, ...]
     tools: tuple[OpenCodeToolCall, ...]
     final_text: str
@@ -143,6 +158,10 @@ class OpenCodeResult:
     cost: float
     internal_events: tuple[OpenCodeInternalEvent, ...]
     event_count: int
+    session_created: float
+    session_updated: float
+    session_latency: float
+    assistant_timings: tuple[OpenCodeAssistantTiming, ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -160,6 +179,12 @@ class _RunTrace:
 def _text(value: Any, field: str) -> str:
     if not isinstance(value, str) or not value:
         raise OpenCodeParseError(f"{field} must be a non-empty string")
+    return value
+
+
+def _string(value: Any, field: str) -> str:
+    if not isinstance(value, str):
+        raise OpenCodeParseError(f"{field} must be a string")
     return value
 
 
@@ -282,6 +307,40 @@ def _event_error_message(value: Any, field: str) -> str:
     return name
 
 
+def _validate_file_part(part: Mapping[str, Any], *, field: str) -> None:
+    _string(part.get("mime"), f"{field}.mime")
+    _string(part.get("url"), f"{field}.url")
+    if "filename" in part:
+        _string(part.get("filename"), f"{field}.filename")
+    source = part.get("source")
+    if source is None:
+        return
+    if not isinstance(source, Mapping):
+        raise OpenCodeParseError(f"{field}.source must be an object")
+    source_type = _text(source.get("type"), f"{field}.source.type")
+    if source_type not in {"file", "symbol"}:
+        raise OpenCodeParseError(f"{field}.source.type is unknown")
+    _string(source.get("path"), f"{field}.source.path")
+    source_text = source.get("text")
+    if not isinstance(source_text, Mapping):
+        raise OpenCodeParseError(f"{field}.source.text must be an object")
+    _string(source_text.get("value"), f"{field}.source.text.value")
+    _count(source_text.get("start"), f"{field}.source.text.start")
+    _count(source_text.get("end"), f"{field}.source.text.end")
+    if source_type == "symbol":
+        _string(source.get("name"), f"{field}.source.name")
+        _count(source.get("kind"), f"{field}.source.kind")
+        source_range = source.get("range")
+        if not isinstance(source_range, Mapping):
+            raise OpenCodeParseError(f"{field}.source.range must be an object")
+        for endpoint in ("start", "end"):
+            position = source_range.get(endpoint)
+            if not isinstance(position, Mapping):
+                raise OpenCodeParseError(f"{field}.source.range.{endpoint} must be an object")
+            _count(position.get("line"), f"{field}.source.range.{endpoint}.line")
+            _count(position.get("character"), f"{field}.source.range.{endpoint}.character")
+
+
 def _parse_run_events(value: bytes | str) -> _RunTrace:
     text = _as_jsonl_bytes(value, "run events")
     events: list[Mapping[str, Any]] = []
@@ -306,6 +365,8 @@ def _parse_run_events(value: bytes | str) -> _RunTrace:
     reasoning_parts: list[str] = []
     finish_reasons: list[str] = []
     internal: list[OpenCodeInternalEvent] = []
+    part_ids: set[str] = set()
+    call_ids: set[str] = set()
 
     for index, event in enumerate(events, 1):
         event_type = event.get("type")
@@ -327,10 +388,15 @@ def _parse_run_events(value: bytes | str) -> _RunTrace:
             raise OpenCodeParseError(f"run event {index} part type mismatch")
         if _text(part.get("sessionID"), f"run event {index}.part.sessionID") != session_id:
             raise OpenCodeParseError("run part session identity mismatch")
+        part_id = _text(part.get("id"), f"run event {index}.part.id")
+        if part_id in part_ids:
+            raise OpenCodeParseError("run part identifier is duplicate")
+        part_ids.add(part_id)
+        message_id = _text(part.get("messageID"), f"run event {index}.part.messageID")
         if event_type == "step_start":
             if pending_start is not None:
                 raise OpenCodeParseError("run event stream has an unfinished step")
-            pending_start = (_text(part.get("id"), f"run event {index}.part.id"), _text(part.get("messageID"), f"run event {index}.part.messageID"))
+            pending_start = (part_id, message_id)
         elif event_type == "step_finish":
             if pending_start is None:
                 raise OpenCodeParseError("run step-finish has no step-start")
@@ -341,11 +407,21 @@ def _parse_run_events(value: bytes | str) -> _RunTrace:
             finish_reasons.append(reason)
             pending_start = None
         elif event_type == "text":
-            text_parts.append(_text(part.get("text"), f"run event {index}.part.text"))
+            if pending_start is None or message_id != pending_start[1]:
+                raise OpenCodeParseError("run text part is out of step order")
+            text_parts.append(_string(part.get("text"), f"run event {index}.part.text"))
         elif event_type == "reasoning":
-            reasoning_parts.append(_text(part.get("text"), f"run event {index}.part.text"))
+            if pending_start is None or message_id != pending_start[1]:
+                raise OpenCodeParseError("run reasoning part is out of step order")
+            reasoning_parts.append(_string(part.get("text"), f"run event {index}.part.text"))
         elif event_type == "tool_use":
-            tools.append(_parse_tool_part(part, field=f"run event {index}.part"))
+            if pending_start is None or message_id != pending_start[1]:
+                raise OpenCodeParseError("run tool part is out of step order")
+            tool = _parse_tool_part(part, field=f"run event {index}.part")
+            if tool.call_id in call_ids:
+                raise OpenCodeParseError("run tool call identifier is duplicate")
+            call_ids.add(tool.call_id)
+            tools.append(tool)
 
     if session_id is None or pending_start is not None or not steps:
         raise OpenCodeParseError("run event stream is incomplete")
@@ -372,6 +448,9 @@ class _ExportTrace:
     reasoning_text: str
     finish_reasons: tuple[str, ...]
     internal_events: tuple[OpenCodeInternalEvent, ...]
+    session_created: float
+    session_updated: float
+    assistant_timings: tuple[OpenCodeAssistantTiming, ...]
 
 
 def _parse_export(value: bytes | str | Mapping[str, Any]) -> _ExportTrace:
@@ -394,8 +473,8 @@ def _parse_export(value: bytes | str | Mapping[str, Any]) -> _ExportTrace:
     version = _text(info.get("version"), "export.info.version")
     project_id = _text(info.get("projectID"), "export.info.projectID")
     directory = _text(info.get("directory"), "export.info.directory")
-    cost = _number(info.get("cost"), "export.info.cost")
-    root_tokens = _tokens(info.get("tokens"), "export.info.tokens")
+    root_cost = None if info.get("cost") is None else _number(info.get("cost"), "export.info.cost")
+    root_tokens = None if info.get("tokens") is None else _tokens(info.get("tokens"), "export.info.tokens")
     declared_model = info.get("model")
     declared_provider_id: str | None = None
     declared_model_id: str | None = None
@@ -407,11 +486,14 @@ def _parse_export(value: bytes | str | Mapping[str, Any]) -> _ExportTrace:
     time = info.get("time")
     if not isinstance(time, Mapping):
         raise OpenCodeParseError("export.info.time must be an object")
-    _number(time.get("created"), "export.info.time.created")
-    _number(time.get("updated"), "export.info.time.updated")
+    session_created = _number(time.get("created"), "export.info.time.created")
+    session_updated = _number(time.get("updated"), "export.info.time.updated")
+    if session_updated < session_created:
+        raise OpenCodeParseError("export session updated time precedes created time")
 
     provider_id: str | None = None
     model_id: str | None = None
+    agent: str | None = None
     steps: list[OpenCodeStep] = []
     tools: list[OpenCodeToolCall] = []
     text_parts: list[str] = []
@@ -421,11 +503,18 @@ def _parse_export(value: bytes | str | Mapping[str, Any]) -> _ExportTrace:
     assistant_count = 0
     assistant_token_total = OpenCodeTokens(0, 0, 0, 0, 0)
     assistant_cost_total = 0.0
+    assistant_timings: list[OpenCodeAssistantTiming] = []
+    message_ids: set[str] = set()
+    part_ids: set[str] = set()
+    call_ids: set[str] = set()
     for message_index, message in enumerate(messages, 1):
         if not isinstance(message, Mapping) or not isinstance(message.get("info"), Mapping) or not isinstance(message.get("parts"), list):
             raise OpenCodeParseError(f"export message {message_index} is malformed")
         message_info = message["info"]
         message_id = _text(message_info.get("id"), f"export message {message_index}.info.id")
+        if message_id in message_ids:
+            raise OpenCodeParseError("export message identifier is duplicate")
+        message_ids.add(message_id)
         if _text(message_info.get("sessionID"), f"export message {message_index}.info.sessionID") != session_id:
             raise OpenCodeParseError("export message session identity mismatch")
         role = _text(message_info.get("role"), f"export message {message_index}.info.role")
@@ -435,10 +524,11 @@ def _parse_export(value: bytes | str | Mapping[str, Any]) -> _ExportTrace:
             assistant_count += 1
             message_provider = _text(message_info.get("providerID"), f"export message {message_index}.info.providerID")
             message_model = _text(message_info.get("modelID"), f"export message {message_index}.info.modelID")
+            message_agent = _text(message_info.get("mode"), f"export message {message_index}.info.mode")
             if provider_id is None:
-                provider_id, model_id = message_provider, message_model
-            elif (provider_id, model_id) != (message_provider, message_model):
-                raise OpenCodeParseError("export model/provider identity mismatch")
+                provider_id, model_id, agent = message_provider, message_model, message_agent
+            elif (provider_id, model_id, agent) != (message_provider, message_model, message_agent):
+                raise OpenCodeParseError("export model/provider/agent identity mismatch")
             if declared_provider_id is not None and (declared_provider_id, declared_model_id) != (message_provider, message_model):
                 raise OpenCodeParseError("export root model/provider identity mismatch")
             message_cost = _number(message_info.get("cost"), f"export message {message_index}.info.cost")
@@ -450,8 +540,11 @@ def _parse_export(value: bytes | str | Mapping[str, Any]) -> _ExportTrace:
             message_time = message_info.get("time")
             if not isinstance(message_time, Mapping):
                 raise OpenCodeParseError("assistant message time is malformed")
-            _number(message_time.get("created"), f"export message {message_index}.info.time.created")
-            _number(message_time.get("completed"), f"export message {message_index}.info.time.completed")
+            assistant_created = _number(message_time.get("created"), f"export message {message_index}.info.time.created")
+            assistant_completed = _number(message_time.get("completed"), f"export message {message_index}.info.time.completed")
+            if assistant_completed < assistant_created:
+                raise OpenCodeParseError("assistant message completed time precedes created time")
+            assistant_timings.append(OpenCodeAssistantTiming(message_id, assistant_created, assistant_completed))
             if message_info.get("error") is not None:
                 internal.append(OpenCodeInternalEvent("assistant_error", _event_error_message(message_info.get("error"), f"export message {message_index}.info.error")))
         else:
@@ -472,10 +565,16 @@ def _parse_export(value: bytes | str | Mapping[str, Any]) -> _ExportTrace:
             if _text(part.get("messageID"), f"export message {message_index} part {part_index}.messageID") != message_id:
                 raise OpenCodeParseError("export part message identity mismatch")
             field = f"export message {message_index} part {part_index}"
+            part_id = _text(part.get("id"), f"{field}.id")
+            if part_id in part_ids:
+                raise OpenCodeParseError("export part identifier is duplicate")
+            part_ids.add(part_id)
+            if role == "assistant" and part_type in {"reasoning", "tool", "text", "file", "retry"} and pending_start is None:
+                raise OpenCodeParseError(f"export {part_type} part is out of step order")
             if part_type == "step-start":
                 if role != "assistant" or pending_start is not None:
                     raise OpenCodeParseError("export step-start is out of order")
-                pending_start = (_text(part.get("id"), f"{field}.id"), message_id)
+                pending_start = (part_id, message_id)
             elif part_type == "step-finish":
                 if pending_start is None:
                     raise OpenCodeParseError("export step-finish has no step-start")
@@ -488,15 +587,20 @@ def _parse_export(value: bytes | str | Mapping[str, Any]) -> _ExportTrace:
                 tool = _parse_tool_part(part, field=field)
                 if tool.state in {"pending", "running"}:
                     raise OpenCodeParseError("export contains an incomplete tool call")
+                if tool.call_id in call_ids:
+                    raise OpenCodeParseError("export tool call identifier is duplicate")
+                call_ids.add(tool.call_id)
                 tools.append(tool)
             elif part_type == "text":
-                part_text = _text(part.get("text"), f"{field}.text")
+                part_text = _string(part.get("text"), f"{field}.text")
                 if role == "assistant":
                     text_parts.append(part_text)
             elif part_type == "reasoning":
-                part_text = _text(part.get("text"), f"{field}.text")
+                part_text = _string(part.get("text"), f"{field}.text")
                 if role == "assistant":
                     reasoning_parts.append(part_text)
+            elif part_type == "file":
+                _validate_file_part(part, field=field)
             elif part_type == "retry":
                 attempt = _count(part.get("attempt"), f"{field}.attempt")
                 error = part.get("error")
@@ -506,20 +610,25 @@ def _parse_export(value: bytes | str | Mapping[str, Any]) -> _ExportTrace:
         if pending_start is not None:
             raise OpenCodeParseError("export contains an unfinished step")
 
-    if assistant_count == 0 or provider_id is None or model_id is None or not steps or not finish_reasons:
+    if assistant_count == 0 or provider_id is None or model_id is None or agent is None or not steps or not finish_reasons:
         raise OpenCodeParseError("export has no complete assistant result")
-    if not _same_tokens(root_tokens, assistant_token_total) or not math.isclose(cost, assistant_cost_total, rel_tol=0, abs_tol=1e-12):
+    if root_tokens is not None and not _same_tokens(root_tokens, assistant_token_total):
+        raise OpenCodeParseError("export aggregate cost/token identity mismatch")
+    if root_cost is not None and not math.isclose(root_cost, assistant_cost_total, rel_tol=0, abs_tol=1e-12):
         raise OpenCodeParseError("export aggregate cost/token identity mismatch")
     return _ExportTrace(
-        OpenCodeIdentity(session_id, provider_id, model_id, title, version, project_id, directory),
-        root_tokens,
-        cost,
+        OpenCodeIdentity(session_id, provider_id, model_id, title, version, project_id, directory, agent),
+        assistant_token_total,
+        assistant_cost_total,
         tuple(steps),
         tuple(tools),
         "".join(text_parts),
         "".join(reasoning_parts),
         tuple(finish_reasons),
         tuple(internal),
+        session_created,
+        session_updated,
+        tuple(assistant_timings),
     )
 
 
@@ -537,7 +646,7 @@ def parse_opencode_result(
     if run.session_id != identity.session_id:
         raise OpenCodeParseError("run/export session identity mismatch")
     if expected_identity is not None:
-        for field in ("session_id", "provider_id", "model_id", "title", "version", "project_id", "directory"):
+        for field in ("session_id", "provider_id", "model_id", "title", "version", "project_id", "directory", "agent"):
             expected_value = getattr(expected_identity, field)
             if expected_value is not None and expected_value != getattr(identity, field):
                 raise OpenCodeParseError(f"expected identity mismatch for {field}")
@@ -575,6 +684,7 @@ def parse_opencode_result(
         directory=identity.directory or "",
         provider_id=identity.provider_id,
         model_id=identity.model_id,
+        agent=identity.agent or "",
         steps=exported.steps,
         tools=exported.tools,
         final_text=exported.final_text,
@@ -584,6 +694,10 @@ def parse_opencode_result(
         cost=exported.cost,
         internal_events=run.internal_events + exported.internal_events,
         event_count=run.event_count,
+        session_created=exported.session_created,
+        session_updated=exported.session_updated,
+        session_latency=exported.session_updated - exported.session_created,
+        assistant_timings=exported.assistant_timings,
     )
 
 
@@ -620,14 +734,22 @@ def _is_reparse_or_symlink(path: Path) -> bool:
     return stat.S_ISLNK(info.st_mode) or bool(getattr(info, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x0400))
 
 
+def _workspace_walk_error(error: OSError) -> None:
+    raise WorkspaceAuditError(f"cannot walk workspace: {error}") from error
+
+
 def snapshot_workspace(root: str | os.PathLike[str]) -> WorkspaceSnapshot:
     workspace = Path(root)
     if _is_reparse_or_symlink(workspace) or not workspace.is_dir():
         raise WorkspaceAuditError("workspace root is not a regular directory")
     manifest: list[WorkspaceManifestEntry] = []
-    hash_lines: list[bytes] = []
     files: list[tuple[str, bytes]] = []
-    for current, directories, names in os.walk(workspace, topdown=True, followlinks=False):
+    for current, directories, names in os.walk(
+        workspace,
+        topdown=True,
+        followlinks=False,
+        onerror=_workspace_walk_error,
+    ):
         current_path = Path(current)
         directories.sort()
         names.sort()
@@ -641,7 +763,6 @@ def snapshot_workspace(root: str | os.PathLike[str]) -> WorkspaceSnapshot:
             relative = candidate.relative_to(workspace).as_posix()
             kept.append(name)
             manifest.append(WorkspaceManifestEntry(relative, "directory", 0, ""))
-            hash_lines.append(f"d\0{relative}\n".encode("utf-8"))
         directories[:] = kept
         for name in names:
             candidate = current_path / name
@@ -652,13 +773,28 @@ def snapshot_workspace(root: str | os.PathLike[str]) -> WorkspaceSnapshot:
             digest = hashlib.sha256(content).hexdigest()
             manifest.append(WorkspaceManifestEntry(relative, "file", len(content), digest))
             files.append((relative, content))
-            hash_lines.append(f"f\0{relative}\0{len(content)}\0{digest}\n".encode("utf-8"))
+    sorted_manifest = tuple(sorted(manifest, key=lambda item: item.path))
+    hash_lines = [
+        (f"d\0{item.path}\n" if item.kind == "directory" else f"f\0{item.path}\0{item.size}\0{item.sha256}\n").encode("utf-8")
+        for item in sorted_manifest
+    ]
     return WorkspaceSnapshot(
         workspace.resolve(),
-        tuple(sorted(manifest, key=lambda item: item.path)),
+        sorted_manifest,
         hashlib.sha256(b"".join(hash_lines)).hexdigest(),
         tuple(sorted(files)),
     )
+
+
+def _reject_workspace_discovery_paths(snapshot: WorkspaceSnapshot) -> None:
+    forbidden_files = {"agents.md", "claude.md", "opencode.json", "opencode.jsonc"}
+    forbidden_directories = {".opencode", ".claude", ".agents"}
+    for entry in snapshot.manifest:
+        parts = tuple(part.casefold() for part in Path(entry.path).parts)
+        if not parts:
+            continue
+        if parts[-1] in forbidden_files or any(part in forbidden_directories for part in parts):
+            raise EvidenceError(f"workspace contains a forbidden OpenCode instruction/config discovery path: {entry.path}")
 
 
 @dataclass(frozen=True, slots=True)
@@ -670,11 +806,52 @@ class WorkspaceAudit:
     after_tree_sha256: str
 
 
+def _validated_manifest(snapshot: WorkspaceSnapshot, field: str) -> dict[str, WorkspaceManifestEntry]:
+    entries: dict[str, WorkspaceManifestEntry] = {}
+    for entry in snapshot.manifest:
+        if entry.path in entries:
+            raise WorkspaceAuditError(f"{field} manifest contains a duplicate path")
+        if entry.kind not in {"file", "directory"}:
+            raise WorkspaceAuditError(f"{field} manifest contains an unknown kind")
+        if entry.kind == "directory" and (entry.size != 0 or entry.sha256 != ""):
+            raise WorkspaceAuditError(f"{field} directory manifest entry is malformed")
+        entries[entry.path] = entry
+    files = snapshot.file_map()
+    if len(files) != len(snapshot.files):
+        raise WorkspaceAuditError(f"{field} file snapshot contains a duplicate path")
+    if {path for path, entry in entries.items() if entry.kind == "file"} != set(files):
+        raise WorkspaceAuditError(f"{field} manifest/file identity is malformed")
+    for path, content in files.items():
+        entry = entries[path]
+        if entry.size != len(content) or entry.sha256 != _digest(content):
+            raise WorkspaceAuditError(f"{field} manifest file measurement is malformed")
+    hash_lines = [
+        (f"d\0{entry.path}\n" if entry.kind == "directory" else f"f\0{entry.path}\0{entry.size}\0{entry.sha256}\n").encode("utf-8")
+        for entry in sorted(entries.values(), key=lambda item: item.path)
+    ]
+    if snapshot.tree_sha256 != _digest(b"".join(hash_lines)):
+        raise WorkspaceAuditError(f"{field} tree hash is malformed")
+    return entries
+
+
 def audit_workspace_change(
     before: WorkspaceSnapshot,
     after: WorkspaceSnapshot,
     allowed_paths: Iterable[str],
 ) -> WorkspaceAudit:
+    before_manifest = _validated_manifest(before, "before")
+    after_manifest = _validated_manifest(after, "after")
+    before_manifest_paths = set(before_manifest)
+    after_manifest_paths = set(after_manifest)
+    if before_manifest_paths != after_manifest_paths:
+        created = sorted(after_manifest_paths - before_manifest_paths)
+        deleted = sorted(before_manifest_paths - after_manifest_paths)
+        raise WorkspaceAuditError(f"created/deleted workspace paths: created={created}, deleted={deleted}")
+    kind_changes = sorted(
+        path for path in before_manifest_paths if before_manifest[path].kind != after_manifest[path].kind
+    )
+    if kind_changes:
+        raise WorkspaceAuditError(f"workspace path kind changed: {kind_changes}")
     before_files = before.file_map()
     after_files = after.file_map()
     before_paths = set(before_files)
@@ -685,6 +862,8 @@ def audit_workspace_change(
         raise WorkspaceAuditError(f"created/deleted workspace paths: created={created}, deleted={deleted}")
     changed = tuple(sorted(path for path in before_paths if before_files[path] != after_files[path]))
     if not changed:
+        if before.manifest != after.manifest or before.tree_sha256 != after.tree_sha256:
+            raise WorkspaceAuditError("no-change classification does not match the full workspace tree")
         return WorkspaceAudit("no_change", (), "", before.tree_sha256, after.tree_sha256)
     try:
         allowlist = {canonical_relative_path(path) for path in allowed_paths}
@@ -717,6 +896,7 @@ class SecretMatch:
     artifact: str
     sha256: str
     length: int
+    path_sha256: str | None = None
 
 
 class ExactValueScanner:
@@ -739,14 +919,15 @@ class ExactValueScanner:
             self._loaded = True
         return self._values
 
-    def scan(self, artifact: str, value: bytes | str) -> SecretMatch | None:
+    def scan(self, artifact: str, value: bytes | str, *, path: str | None = None) -> SecretMatch | None:
         if not isinstance(artifact, str) or not artifact:
             raise TypeError("artifact must be a non-empty string")
         payload = value.encode("utf-8") if isinstance(value, str) else value
         if not isinstance(payload, bytes):
             raise TypeError("artifact value must be bytes or text")
         if any(secret in payload for secret in self._load()):
-            return SecretMatch(artifact, _digest(payload), len(payload))
+            path_sha256 = _digest(path.encode("utf-8")) if path is not None else None
+            return SecretMatch(artifact, _digest(payload), len(payload), path_sha256)
         return None
 
 
@@ -806,6 +987,11 @@ def _mount(source: Path, destination: str, mode: str) -> str:
     raise ValueError(f"unknown mount mode: {mode}")
 
 
+def _container_name(attempt: OpenCodeAttempt) -> str:
+    identity = f"{attempt.case_root.resolve()}\0{attempt.logical_key}".encode("utf-8")
+    return f"benchme-opencode-{hashlib.sha256(identity).hexdigest()[:32]}"
+
+
 def _docker_prefix(attempt: OpenCodeAttempt, *, evidence_mount: Path | None = None) -> tuple[list[str], dict[str, str]]:
     evidence = evidence_mount or attempt.evidence
     state = attempt.data / "state"
@@ -813,6 +999,9 @@ def _docker_prefix(attempt: OpenCodeAttempt, *, evidence_mount: Path | None = No
         "docker",
         "run",
         "--rm",
+        "-i",
+        "--name",
+        _container_name(attempt),
         "--read-only",
         "--user",
         OPEN_CODE_USER,
@@ -981,25 +1170,22 @@ def _validate_fresh_attempt(attempt: OpenCodeAttempt, paths: _AttemptPaths) -> N
 def _read_config_snapshot(config: Path) -> bytes:
     if not config.is_dir():
         raise EvidenceError("config must be a directory")
+    try:
+        entries = sorted(config.iterdir(), key=lambda path: path.name)
+    except OSError as exc:
+        raise EvidenceError(f"cannot inspect config directory: {exc}") from exc
+    if {path.name for path in entries} != {".gitignore", "opencode.json"} or len(entries) != 2:
+        raise EvidenceError("config directory must contain exactly opencode.json and .gitignore")
     rows: list[dict[str, str]] = []
-    for current, directories, names in os.walk(config, topdown=True, followlinks=False):
-        current_path = Path(current)
-        directories.sort()
-        names.sort()
-        for name in directories:
-            if _is_reparse_or_symlink(current_path / name):
-                raise EvidenceError("config contains a symlink or reparse point")
-        for name in names:
-            path = current_path / name
-            if _is_reparse_or_symlink(path) or not path.is_file():
-                raise EvidenceError("config contains a non-regular file")
-            relative = path.relative_to(config).as_posix()
-            content = path.read_bytes()
-            try:
-                text = content.decode("utf-8")
-            except UnicodeDecodeError as exc:
-                raise EvidenceError("config snapshot is not UTF-8") from exc
-            rows.append({"path": relative, "sha256": _digest(content), "text": text})
+    for path in entries:
+        if _is_reparse_or_symlink(path) or not path.is_file():
+            raise EvidenceError("config contains a non-regular file")
+        content = path.read_bytes()
+        try:
+            text = content.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise EvidenceError("config snapshot is not UTF-8") from exc
+        rows.append({"path": path.name, "sha256": _digest(content), "text": text})
     return (json.dumps(rows, ensure_ascii=False, sort_keys=True, separators=(",", ":")) + "\n").encode("utf-8")
 
 
@@ -1010,6 +1196,12 @@ def _validate_native_config(snapshot: bytes) -> None:
         raise OpenCodeParseError("native OpenCode config snapshot is malformed JSON") from exc
     if not isinstance(rows, list):
         raise OpenCodeParseError("native OpenCode config snapshot is malformed")
+    if {row.get("path") for row in rows if isinstance(row, Mapping)} != {".gitignore", "opencode.json"} or len(rows) != 2:
+        raise OpenCodeParseError("native OpenCode config snapshot is not exact")
+    gitignore_row = next((row for row in rows if isinstance(row, Mapping) and row.get("path") == ".gitignore"), None)
+    gitignore_text = gitignore_row.get("text") if isinstance(gitignore_row, Mapping) else None
+    if not isinstance(gitignore_text, str) or gitignore_text.replace("\r\n", "\n") != _CONFIG_GITIGNORE.decode("utf-8"):
+        raise OpenCodeParseError("native OpenCode config .gitignore is not frozen")
     config_row = next((row for row in rows if isinstance(row, Mapping) and row.get("path") == "opencode.json"), None)
     if not isinstance(config_row, Mapping) or not isinstance(config_row.get("text"), str):
         raise OpenCodeParseError("native OpenCode config file is missing")
@@ -1019,6 +1211,29 @@ def _validate_native_config(snapshot: bytes) -> None:
         raise OpenCodeParseError("native OpenCode config is malformed JSON") from exc
     if not isinstance(config, Mapping):
         raise OpenCodeParseError("native OpenCode config must be an object")
+
+    expected_top_level = {
+        "$schema",
+        "model",
+        "default_agent",
+        "enabled_providers",
+        "share",
+        "autoupdate",
+        "snapshot",
+        "subagent_depth",
+        "instructions",
+        "mcp",
+        "lsp",
+        "formatter",
+        "compaction",
+        "experimental",
+        "plugin",
+        "tools",
+        "permission",
+        "agent",
+    }
+    if set(config) != expected_top_level or config.get("$schema") != "https://opencode.ai/config.json":
+        raise OpenCodeParseError("native runtime configuration keys are not exact")
 
     frozen_scalars = {
         "model": OPEN_CODE_FULL_MODEL,
@@ -1056,6 +1271,26 @@ def _validate_native_config(snapshot: bytes) -> None:
         enabled = {name for name, allowed in value.items() if allowed}
         if enabled != set(OPEN_CODE_NATIVE_TOOLS):
             raise OpenCodeParseError(f"{field} tool boundary is not exact")
+        expected_tools = {
+            "read": True,
+            "glob": True,
+            "grep": True,
+            "edit": True,
+            "bash": False,
+            "write": False,
+            "patch": False,
+            "task": False,
+            "webfetch": False,
+            "websearch": False,
+            "skill": False,
+            "lsp": False,
+            "question": False,
+            "todowrite": False,
+            "todoread": False,
+            "batch": False,
+        }
+        if dict(value) != expected_tools:
+            raise OpenCodeParseError(f"{field} tool boundary keys are not exact")
 
     def validate_permission(value: Any, field: str) -> None:
         if not isinstance(value, Mapping):
@@ -1065,6 +1300,15 @@ def _validate_native_config(snapshot: bytes) -> None:
         allowed = {name for name, action in value.items() if action == "allow"}
         if allowed != set(OPEN_CODE_NATIVE_TOOLS):
             raise OpenCodeParseError(f"{field} permission boundary is not exact")
+        if dict(value) != {
+            "*": "deny",
+            "read": "allow",
+            "glob": "allow",
+            "grep": "allow",
+            "edit": "allow",
+            "external_directory": "deny",
+        }:
+            raise OpenCodeParseError(f"{field} permission boundary keys are not exact")
 
     validate_tools(config.get("tools"), "global")
     permission = config.get("permission")
@@ -1076,6 +1320,10 @@ def _validate_native_config(snapshot: bytes) -> None:
     agent = agents.get("benchme") if isinstance(agents, Mapping) else None
     if not isinstance(agent, Mapping):
         raise OpenCodeParseError("frozen benchme agent is missing")
+    if set(agents) != {"benchme"} or set(agent) != {"description", "mode", "model", "steps", "tools", "permission"}:
+        raise OpenCodeParseError("frozen benchme agent keys are not exact")
+    if agent.get("description") != "BenchMe source-only guarded mutation operator":
+        raise OpenCodeParseError("frozen benchme agent description is invalid")
     if agent.get("mode") != "primary" or agent.get("model") != OPEN_CODE_FULL_MODEL or agent.get("steps") != 32:
         raise OpenCodeParseError("frozen benchme agent identity or step limit is invalid")
     validate_tools(agent.get("tools"), "agent")
@@ -1090,6 +1338,84 @@ def _coerce_output(value: Any) -> bytes:
     if isinstance(value, str):
         return value.encode("utf-8")
     raise EvidenceError("subprocess output must be bytes or text")
+
+
+def _validate_guard_evidence(value: bytes, parsed: OpenCodeResult) -> None:
+    try:
+        text = value.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise EvidenceError("guard evidence is not UTF-8") from exc
+    rows: list[tuple[str, str, str, str, str | None]] = []
+    seen_calls: set[tuple[str, str]] = set()
+    for line_number, line in enumerate(text.splitlines(), 1):
+        if not line.strip():
+            raise EvidenceError(f"guard evidence line {line_number} is blank")
+        try:
+            row = json.loads(line)
+        except json.JSONDecodeError as exc:
+            raise EvidenceError(f"guard evidence line {line_number} is malformed JSON") from exc
+        if not isinstance(row, Mapping):
+            raise EvidenceError(f"guard evidence line {line_number} is not an object")
+        required = {"schema_version", "event", "decision", "tool", "session_id", "call_id", "reason"}
+        if not required.issubset(row):
+            raise EvidenceError(f"guard evidence line {line_number} is missing required fields")
+        if row.get("schema_version") != 1 or row.get("event") != "guard_decision":
+            raise EvidenceError(f"guard evidence line {line_number} has a mismatched schema/event")
+        decision = _text(row.get("decision"), f"guard evidence line {line_number}.decision")
+        if decision not in {"allow", "deny"}:
+            raise EvidenceError(f"guard evidence line {line_number} has an unknown decision")
+        tool = _text(row.get("tool"), f"guard evidence line {line_number}.tool")
+        session_id = _text(row.get("session_id"), f"guard evidence line {line_number}.session_id")
+        call_id = _text(row.get("call_id"), f"guard evidence line {line_number}.call_id")
+        _text(row.get("reason"), f"guard evidence line {line_number}.reason")
+        if session_id != parsed.session_id:
+            raise EvidenceError("guard evidence session identity mismatch")
+        call_key = (session_id, call_id)
+        if call_key in seen_calls:
+            raise EvidenceError("guard evidence contains a duplicate call decision")
+        seen_calls.add(call_key)
+        path: str | None = None
+        if decision == "allow":
+            if tool not in OPEN_CODE_NATIVE_TOOLS or "path" not in row or "path_sha256" in row:
+                raise EvidenceError("guard allow event has a malformed tool/path boundary")
+            raw_path = row.get("path")
+            if not isinstance(raw_path, str):
+                raise EvidenceError(f"guard evidence line {line_number}.path must be a string")
+            try:
+                path = "." if raw_path in {"", "."} else canonical_relative_path(raw_path)
+            except ValueError as exc:
+                raise EvidenceError("guard allow event path is not canonical") from exc
+            if raw_path != "" and path != raw_path:
+                raise EvidenceError("guard allow event path is not canonical")
+        else:
+            if tool not in OPEN_CODE_NATIVE_TOOLS and tool != "<unknown>":
+                raise EvidenceError("guard deny event tool is malformed")
+            if ("path" in row) == ("path_sha256" in row):
+                raise EvidenceError("guard deny event path evidence is malformed")
+            if "path" in row:
+                raw_path = _text(row.get("path"), f"guard evidence line {line_number}.path")
+                try:
+                    path = "." if raw_path == "." else canonical_relative_path(raw_path)
+                except ValueError as exc:
+                    raise EvidenceError("guard deny event path is malformed") from exc
+            else:
+                path_digest = row.get("path_sha256")
+                if path_digest is not None and (
+                    not isinstance(path_digest, str) or re.fullmatch(r"[0-9a-f]{64}", path_digest) is None
+                ):
+                    raise EvidenceError("guard deny event path digest is malformed")
+        rows.append((decision, session_id, call_id, tool, path))
+
+    expected = {
+        (parsed.session_id, tool.call_id, tool.tool, tool.relative_path)
+        for tool in parsed.tools
+        if tool.state == "completed"
+    }
+    if any(path is None for _session, _call, _tool, path in expected):
+        raise EvidenceError("completed tool call has no canonical workspace path")
+    allowed = [(session_id, call_id, tool, path) for decision, session_id, call_id, tool, path in rows if decision == "allow"]
+    if len(allowed) != len(expected) or set(allowed) != expected:
+        raise EvidenceError("guard allow evidence does not exactly match completed tool calls")
 
 
 def _prepare_runtime_mounts(attempt: OpenCodeAttempt) -> None:
@@ -1157,8 +1483,125 @@ def _find_secret(scanner: ExactValueScanner, artifacts: Mapping[str, bytes]) -> 
     return None
 
 
+def _scan_snapshot(scanner: ExactValueScanner, snapshot: WorkspaceSnapshot) -> SecretMatch | None:
+    for relative, content in snapshot.files:
+        match = scanner.scan("workspace_file", content, path=relative)
+        if match is not None:
+            return match
+    return None
+
+
+def _scan_file(scanner: ExactValueScanner, artifact: str, path: Path, relative: str) -> SecretMatch | None:
+    if _is_reparse_or_symlink(path) or not path.is_file():
+        raise EvidenceError(f"{artifact} is not a regular file")
+    return scanner.scan(artifact, path.read_bytes(), path=relative)
+
+
+def _runtime_walk_error(error: OSError) -> None:
+    raise EvidenceError(f"cannot walk runtime evidence: {error}") from error
+
+
+def _scan_runtime_tree(scanner: ExactValueScanner, root: Path, artifact: str) -> SecretMatch | None:
+    for current, directories, names in os.walk(
+        root,
+        topdown=True,
+        followlinks=False,
+        onerror=_runtime_walk_error,
+    ):
+        current_path = Path(current)
+        directories.sort()
+        names.sort()
+        for name in directories:
+            candidate = current_path / name
+            if _is_reparse_or_symlink(candidate) or not candidate.is_dir():
+                raise EvidenceError(f"{artifact} tree contains a nonregular directory")
+        for name in names:
+            candidate = current_path / name
+            relative = candidate.relative_to(root).as_posix()
+            label = "state_file" if artifact == "data_file" and relative.split("/", 1)[0] == "state" else artifact
+            match = _scan_file(scanner, label, candidate, relative)
+            if match is not None:
+                return match
+    return None
+
+
+def _remove_tree_contents(root: Path) -> None:
+    if not root.exists():
+        return
+    if _is_reparse_or_symlink(root) or not root.is_dir():
+        raise EvidenceError("sanitized tree root is not a regular directory")
+    for child in tuple(root.iterdir()):
+        if _is_reparse_or_symlink(child):
+            if child.is_dir():
+                child.rmdir()
+            else:
+                child.unlink()
+        elif child.is_dir():
+            shutil.rmtree(child)
+        else:
+            child.unlink()
+
+
+def _restore_workspace(snapshot: WorkspaceSnapshot) -> None:
+    _remove_tree_contents(snapshot.root)
+    directories = sorted(
+        (entry for entry in snapshot.manifest if entry.kind == "directory"),
+        key=lambda entry: (len(Path(entry.path).parts), entry.path),
+    )
+    for entry in directories:
+        (snapshot.root / Path(entry.path)).mkdir()
+    for relative, content in snapshot.files:
+        target = snapshot.root / Path(relative)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(content)
+    restored = snapshot_workspace(snapshot.root)
+    if restored.manifest != snapshot.manifest or restored.tree_sha256 != snapshot.tree_sha256:
+        raise EvidenceError("workspace contamination restoration failed")
+
+
+def _remove_contaminated_case_files(attempt: OpenCodeAttempt, scanner: ExactValueScanner) -> None:
+    contaminated: list[Path] = []
+    for current, directories, names in os.walk(
+        attempt.case_root,
+        topdown=True,
+        followlinks=False,
+        onerror=_runtime_walk_error,
+    ):
+        current_path = Path(current)
+        directories.sort()
+        names.sort()
+        for name in directories:
+            candidate = current_path / name
+            if _is_reparse_or_symlink(candidate) or not candidate.is_dir():
+                raise EvidenceError("case root contains a nonregular directory during contamination cleanup")
+        for name in names:
+            candidate = current_path / name
+            if candidate == attempt.auth_file:
+                continue
+            relative = candidate.relative_to(attempt.case_root).as_posix()
+            match = _scan_file(scanner, "case_file", candidate, relative)
+            if match is not None:
+                contaminated.append(candidate)
+    for path in contaminated:
+        path.unlink()
+
+
+def _sanitize_contamination(
+    attempt: OpenCodeAttempt,
+    before: WorkspaceSnapshot | None,
+    scanner: ExactValueScanner,
+    *,
+    restore_workspace: bool,
+) -> None:
+    if restore_workspace and before is not None:
+        _restore_workspace(before)
+    for root in (attempt.data, attempt.cache, attempt.evidence):
+        _remove_tree_contents(root)
+    _remove_contaminated_case_files(attempt, scanner)
+
+
 def _contamination_record(match: SecretMatch) -> dict[str, Any]:
-    return {
+    record = {
         "terminal": True,
         "terminal_status": "secret_contamination",
         "apparatus_status": "secret_contamination",
@@ -1171,6 +1614,9 @@ def _contamination_record(match: SecretMatch) -> dict[str, Any]:
         "attempt_count": 1,
         "retry_count": 0,
     }
+    if match.path_sha256 is not None:
+        record["path_sha256"] = match.path_sha256
+    return record
 
 
 def _write_clean_artifacts(attempt: OpenCodeAttempt, paths: _AttemptPaths, artifacts: Mapping[str, bytes]) -> None:
@@ -1208,9 +1654,16 @@ def _write_terminal_only(paths: _AttemptPaths, record: Mapping[str, Any], scanne
 class OpenCodeRunner:
     """Run one immutable physical attempt through an injectable subprocess seam."""
 
-    def __init__(self, *, process_runner: Callable[..., Any] | None = None, secret_scanner: ExactValueScanner | None = None):
+    def __init__(
+        self,
+        *,
+        process_runner: Callable[..., Any] | None = None,
+        secret_scanner: ExactValueScanner | None = None,
+        monotonic: Callable[[], float] | None = None,
+    ):
         self.process_runner = process_runner or subprocess.run
         self.secret_scanner = secret_scanner or ExactValueScanner(())
+        self.monotonic = monotonic or time.monotonic
 
     def _invoke(self, invocation: DockerInvocation) -> Any:
         host_env = os.environ.copy()
@@ -1223,6 +1676,29 @@ class OpenCodeRunner:
             check=False,
             env=host_env,
         )
+
+    def _force_remove(self, attempt: OpenCodeAttempt) -> tuple[str, str | None]:
+        try:
+            result = self.process_runner(
+                ["docker", "rm", "-f", _container_name(attempt)],
+                input=b"",
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                timeout=30,
+                check=False,
+                env=os.environ.copy(),
+            )
+        except BaseException as exc:
+            return "failed", type(exc).__name__
+        if getattr(result, "returncode", None) != 0:
+            return "failed", "CleanupExitError"
+        return "succeeded", None
+
+    def _elapsed(self, started: float, field: str) -> float:
+        elapsed = self.monotonic() - started
+        if not math.isfinite(elapsed) or elapsed < 0:
+            raise EvidenceError(f"{field} monotonic duration is invalid")
+        return elapsed
 
     def run(self, attempt: OpenCodeAttempt) -> TerminalResult:
         paths = _attempt_paths(attempt)
@@ -1241,15 +1717,32 @@ class OpenCodeRunner:
         reason = "completed"
         returncode: int | None = None
         process_exception: BaseException | None = None
+        export_returncode: int | None = None
+        run_wall_seconds: float | None = None
+        export_wall_seconds: float | None = None
+        cleanup_status = "not_required"
+        cleanup_error_type: str | None = None
+        persistence_started = False
         try:
             config_snapshot = _read_config_snapshot(attempt.config)
-            _validate_native_config(config_snapshot)
-            config_match = self.secret_scanner.scan("config_snapshot", config_snapshot)
-            if config_match is not None:
-                return _write_terminal_only(paths, _contamination_record(config_match), self.secret_scanner)
             _prepare_runtime_mounts(attempt)
             before = snapshot_workspace(attempt.workspace)
+            plugin_relative = attempt.plugin_file.relative_to(attempt.case_root).as_posix()
+            pre_match = self.secret_scanner.scan("prompt", attempt.prompt)
+            if pre_match is None:
+                pre_match = _scan_file(self.secret_scanner, "plugin", attempt.plugin_file, plugin_relative)
+            if pre_match is None:
+                pre_match = _scan_snapshot(self.secret_scanner, before)
+            if pre_match is None:
+                pre_match = self.secret_scanner.scan("config_snapshot", config_snapshot)
+            if pre_match is not None:
+                _sanitize_contamination(attempt, before, self.secret_scanner, restore_workspace=False)
+                persistence_started = True
+                return _write_terminal_only(paths, _contamination_record(pre_match), self.secret_scanner)
+            _validate_native_config(config_snapshot)
+            _reject_workspace_discovery_paths(before)
             invocation = build_docker_invocation(attempt, evidence_mount=guard_temp)
+            run_started = self.monotonic()
             try:
                 process = self._invoke(invocation)
                 stdout = _coerce_output(getattr(process, "stdout", b""))
@@ -1257,29 +1750,63 @@ class OpenCodeRunner:
                 returncode = getattr(process, "returncode", None)
             except BaseException as exc:  # subprocess boundary must become terminal evidence
                 process_exception = exc
+                cleanup_status, cleanup_error_type = self._force_remove(attempt)
                 stdout = _coerce_output(getattr(exc, "stdout", b""))
                 stderr = _coerce_output(getattr(exc, "stderr", b""))
                 reason = "process_exception"
+            finally:
+                run_wall_seconds = self._elapsed(run_started, "run")
 
             if process_exception is not None:
                 reason = "timeout" if isinstance(process_exception, subprocess.TimeoutExpired) else "process_exception"
+                if cleanup_status != "succeeded":
+                    reason = "container_cleanup_failure"
             elif returncode != 0:
                 reason = "process_exit"
             else:
                 try:
                     run_trace = _parse_run_events(stdout)
                     export_invocation = build_export_invocation(attempt, run_trace.session_id, evidence_mount=guard_temp)
-                    export_process = self._invoke(export_invocation)
-                    exported = _coerce_output(getattr(export_process, "stdout", b""))
-                    export_stderr = _coerce_output(getattr(export_process, "stderr", b""))
+                    export_started = self.monotonic()
+                    export_exception: BaseException | None = None
+                    try:
+                        export_process = self._invoke(export_invocation)
+                        exported = _coerce_output(getattr(export_process, "stdout", b""))
+                        export_stderr = _coerce_output(getattr(export_process, "stderr", b""))
+                        export_returncode = getattr(export_process, "returncode", None)
+                    except BaseException as exc:
+                        export_exception = exc
+                        process_exception = exc
+                        cleanup_status, cleanup_error_type = self._force_remove(attempt)
+                        exported = _coerce_output(getattr(exc, "stdout", b""))
+                        export_stderr = _coerce_output(getattr(exc, "stderr", b""))
+                    finally:
+                        export_wall_seconds = self._elapsed(export_started, "export")
                     if export_stderr:
                         stderr += export_stderr
-                    if getattr(export_process, "returncode", None) != 0:
+                    if export_exception is not None:
+                        reason = "export_timeout" if isinstance(export_exception, subprocess.TimeoutExpired) else "export_failure"
+                        if cleanup_status != "succeeded":
+                            reason = "container_cleanup_failure"
+                    elif export_returncode != 0:
                         reason = "export_exit"
                     else:
-                        parsed = parse_opencode_result(stdout, exported)
+                        parsed = parse_opencode_result(
+                            stdout,
+                            exported,
+                            expected_identity=OpenCodeIdentity(
+                                session_id=run_trace.session_id,
+                                provider_id=attempt.provider_id,
+                                model_id=attempt.model_id,
+                                title=attempt.title,
+                                version=OPEN_CODE_VERSION,
+                                directory="/workspace",
+                                agent=attempt.agent,
+                            ),
+                        )
                 except BaseException as exc:
-                    reason = "parse_failure" if isinstance(exc, (OpenCodeParseError, json.JSONDecodeError)) else "export_failure"
+                    if reason == "completed":
+                        reason = "parse_failure" if isinstance(exc, (OpenCodeParseError, json.JSONDecodeError)) else "export_failure"
 
             try:
                 after = snapshot_workspace(attempt.workspace)
@@ -1295,7 +1822,22 @@ class OpenCodeRunner:
                 guard = b""
             if not guard_present and reason == "completed":
                 reason = "missing_guard_evidence"
-            if parsed is not None and before is not None and after is not None:
+            if parsed is not None and guard_present:
+                try:
+                    _validate_guard_evidence(guard or b"", parsed)
+                except BaseException:
+                    reason = "guard_evidence_failure"
+            post_match = _scan_snapshot(self.secret_scanner, after) if after is not None else None
+            for root, artifact in ((attempt.data, "data_file"), (attempt.cache, "cache_file"), (attempt.config, "config_file")):
+                if post_match is None:
+                    post_match = _scan_runtime_tree(self.secret_scanner, root, artifact)
+            if post_match is None:
+                post_match = _scan_file(self.secret_scanner, "plugin", attempt.plugin_file, plugin_relative)
+            if post_match is not None:
+                _sanitize_contamination(attempt, before, self.secret_scanner, restore_workspace=True)
+                persistence_started = True
+                return _write_terminal_only(paths, _contamination_record(post_match), self.secret_scanner)
+            if before is not None and after is not None:
                 try:
                     audit = audit_workspace_change(before, after, attempt.write_allowlist)
                     patch = audit.authoritative_diff.encode("utf-8")
@@ -1305,6 +1847,24 @@ class OpenCodeRunner:
                     patch = None
             elif reason == "completed":
                 reason = "missing_terminal_measurement"
+
+            internal_retry_count = (
+                sum(event.kind == "retry" for event in parsed.internal_events) if parsed is not None else None
+            )
+            assistant_message_times = (
+                [timing.as_mapping() for timing in parsed.assistant_timings] if parsed is not None else []
+            )
+            telemetry = {
+                "internal_retry_count": internal_retry_count,
+                "request_ids": [],
+                "request_id_source": "not_exposed_by_opencode_1.18.15",
+                "session_created": parsed.session_created if parsed is not None else None,
+                "session_updated": parsed.session_updated if parsed is not None else None,
+                "session_latency": parsed.session_latency if parsed is not None else None,
+                "assistant_message_times": assistant_message_times,
+                "controller_run_wall_seconds": run_wall_seconds,
+                "controller_export_wall_seconds": export_wall_seconds,
+            }
 
             if parsed is not None and audit is not None and reason == "completed":
                 record = {
@@ -1318,6 +1878,10 @@ class OpenCodeRunner:
                     "session_id": parsed.session_id,
                     "provider_id": parsed.provider_id,
                     "model_id": parsed.model_id,
+                    "agent": parsed.agent,
+                    "title": parsed.title,
+                    "version": parsed.version,
+                    "directory": parsed.directory,
                     "steps": len(parsed.steps),
                     "tool_calls": len(parsed.tools),
                     "finish_reasons": list(parsed.finish_reasons),
@@ -1327,6 +1891,7 @@ class OpenCodeRunner:
                     "final_text_length": len(parsed.final_text.encode("utf-8")),
                     "attempt_count": 1,
                     "retry_count": 0,
+                    **telemetry,
                 }
             else:
                 record = {
@@ -1342,6 +1907,7 @@ class OpenCodeRunner:
                     "error_type": type(process_exception).__name__ if process_exception is not None else None,
                     "attempt_count": 1,
                     "retry_count": 0,
+                    **telemetry,
                 }
             before_hash = before.tree_sha256 if before is not None else None
             after_hash = after.tree_sha256 if after is not None else None
@@ -1360,6 +1926,12 @@ class OpenCodeRunner:
                 "before_tree_sha256": before_hash,
                 "after_tree_sha256": after_hash,
                 "terminal_status": record["terminal_status"],
+                "container_name": _container_name(attempt),
+                "container_cleanup_status": cleanup_status,
+                "container_cleanup_error_type": cleanup_error_type,
+                "run_returncode": returncode,
+                "export_returncode": export_returncode,
+                **telemetry,
             }
             metadata_bytes = _json_bytes(metadata)
             hash_values = {
@@ -1384,11 +1956,30 @@ class OpenCodeRunner:
             )
             match = _find_secret(self.secret_scanner, artifacts)
             if match is not None:
+                _sanitize_contamination(attempt, before, self.secret_scanner, restore_workspace=True)
+                persistence_started = True
                 return _write_terminal_only(paths, _contamination_record(match), self.secret_scanner)
+            persistence_started = True
             _write_clean_artifacts(attempt, paths, artifacts)
             return TerminalResult(record, paths.terminal, parsed, audit)
         except BaseException as exc:
+            if persistence_started:
+                raise
             # No process/parse/audit failure may escape without a durable apparatus row.
+            internal_retry_count = (
+                sum(event.kind == "retry" for event in parsed.internal_events) if parsed is not None else None
+            )
+            telemetry = {
+                "internal_retry_count": internal_retry_count,
+                "request_ids": [],
+                "request_id_source": "not_exposed_by_opencode_1.18.15",
+                "session_created": parsed.session_created if parsed is not None else None,
+                "session_updated": parsed.session_updated if parsed is not None else None,
+                "session_latency": parsed.session_latency if parsed is not None else None,
+                "assistant_message_times": [timing.as_mapping() for timing in parsed.assistant_timings] if parsed is not None else [],
+                "controller_run_wall_seconds": run_wall_seconds,
+                "controller_export_wall_seconds": export_wall_seconds,
+            }
             safe_record = {
                 "terminal": True,
                 "terminal_status": "apparatus",
@@ -1401,6 +1992,7 @@ class OpenCodeRunner:
                 "error_type": type(exc).__name__,
                 "attempt_count": 1,
                 "retry_count": 0,
+                **telemetry,
             }
             artifacts = _artifact_map(
                 stdout=stdout,
@@ -1411,16 +2003,21 @@ class OpenCodeRunner:
                 patch=patch,
                 before_manifest=before.manifest_json() if before is not None else None,
                 after_manifest=after.manifest_json() if after is not None else None,
-                metadata=_json_bytes({"logical_key": attempt.logical_key, "terminal_status": "apparatus", "prompt_sha256": _digest(attempt.prompt), "prompt_length": len(attempt.prompt)}),
+                metadata=_json_bytes({"logical_key": attempt.logical_key, "terminal_status": "apparatus", "prompt_sha256": _digest(attempt.prompt), "prompt_length": len(attempt.prompt), **telemetry}),
                 hashes=_json_bytes({}),
                 terminal=_json_bytes(safe_record),
             )
             match = _find_secret(self.secret_scanner, artifacts)
             if match is not None:
+                _sanitize_contamination(attempt, before, self.secret_scanner, restore_workspace=before is not None)
+                persistence_started = True
                 return _write_terminal_only(paths, _contamination_record(match), self.secret_scanner)
-            return _write_clean_artifacts(attempt, paths, artifacts) or TerminalResult(safe_record, paths.terminal)
+            persistence_started = True
+            _write_clean_artifacts(attempt, paths, artifacts)
+            return TerminalResult(safe_record, paths.terminal)
         finally:
-            shutil.rmtree(guard_temp, ignore_errors=True)
+            if guard_temp.exists():
+                shutil.rmtree(guard_temp)
 
 
 __all__ = [
@@ -1433,6 +2030,8 @@ __all__ = [
     "OPEN_CODE_OUTPUT_TOKEN_CAP",
     "OPEN_CODE_PROVIDER",
     "OPEN_CODE_TIMEOUT_SECONDS",
+    "OPEN_CODE_VERSION",
+    "OpenCodeAssistantTiming",
     "OpenCodeAttempt",
     "OpenCodeIdentity",
     "OpenCodeInternalEvent",

@@ -1,10 +1,14 @@
+import copy
+import hashlib
 import json
+import re
 import subprocess
 from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
+import miner.opencode_runner as opencode_runner
 from miner.opencode_runner import (
     EvidenceError,
     ExactValueScanner,
@@ -114,7 +118,7 @@ def _export_payload():
                     "role": "assistant",
                     "providerID": PROVIDER_ID,
                     "modelID": MODEL_ID,
-                    "agent": "benchme",
+                    "mode": "benchme",
                     "finish": "stop",
                     "cost": 0.0125,
                     "tokens": _tokens(),
@@ -156,6 +160,8 @@ def _attempt(tmp_path, *, prompt=PROMPT):
     (workspace / "src" / "target.py").write_text("value = 1\n", encoding="utf-8")
     committed_config = Path(__file__).parents[2] / "ops" / "opencode" / "config" / "opencode.json"
     (config / "opencode.json").write_text(committed_config.read_text(encoding="utf-8"), encoding="utf-8")
+    committed_gitignore = committed_config.parent / ".gitignore"
+    (config / ".gitignore").write_text(committed_gitignore.read_text(encoding="utf-8"), encoding="utf-8")
     plugin = case / "benchme-guard.js"
     plugin.write_text("// synthetic approved plugin\n", encoding="utf-8")
     # The real credential file is a read-only host input, not a copied artifact
@@ -189,6 +195,37 @@ def _mount_source(argv, target):
     raise AssertionError(f"missing mount for {target}: {argv}")
 
 
+def _guard_event(
+    *,
+    decision="allow",
+    tool="read",
+    session_id=SESSION_ID,
+    call_id="call_read_001",
+    path="src/target.py",
+):
+    event = {
+        "schema_version": 1,
+        "event": "guard_decision",
+        "decision": decision,
+        "tool": tool,
+        "session_id": session_id,
+        "call_id": call_id,
+        "reason": "within_contract" if decision == "allow" else "unknown tool",
+    }
+    if decision == "allow":
+        event["path"] = path
+    else:
+        event["path_sha256"] = None
+    return event
+
+
+def _write_guard(argv, rows=None):
+    evidence_source = _mount_source(argv, "/evidence")
+    evidence_source.mkdir(parents=True, exist_ok=True)
+    rows = [_guard_event()] if rows is None else rows
+    (evidence_source / "guard.jsonl").write_bytes(_jsonl(rows))
+
+
 def test_parse_run_events_and_export_into_typed_result():
     result = parse_opencode_result(
         _jsonl(_run_events()),
@@ -207,6 +244,7 @@ def test_parse_run_events_and_export_into_typed_result():
     assert result.directory == "/workspace"
     assert result.provider_id == PROVIDER_ID
     assert result.model_id == MODEL_ID
+    assert result.agent == "benchme"
     assert len(result.steps) == 1
     assert result.steps[0].finish_reason == "stop"
     assert result.final_text == "value = 2"
@@ -223,6 +261,67 @@ def test_parse_run_events_and_export_into_typed_result():
     assert result.tools[0].relative_path == "src/target.py"
     assert result.tools[0].state == "completed"
     assert [event.kind for event in result.internal_events] == ["error", "retry"]
+    assert result.session_created == 1000
+    assert result.session_updated == 1010
+    assert result.session_latency == 10
+    assert len(result.assistant_timings) == 1
+    assert result.assistant_timings[0].message_id == "msg_assistant_001"
+    assert result.assistant_timings[0].created == 1001
+    assert result.assistant_timings[0].completed == 1007
+
+
+def test_parse_pinned_export_without_root_aggregates_accepts_empty_content_and_file_parts():
+    exported = _export_payload()
+    exported["info"].pop("cost")
+    exported["info"].pop("tokens")
+    exported["messages"][0]["parts"].append(
+        {
+            **_part_base("prt_file", "msg_user_001"),
+            "type": "file",
+            "mime": "text/plain",
+            "filename": "target.py",
+            "url": "data:text/plain;base64,dmFsdWUgPSAxCg==",
+        }
+    )
+    exported["messages"][1]["parts"][1]["text"] = ""
+    exported["messages"][1]["parts"][4]["text"] = ""
+    events = _run_events()
+    events[1]["part"]["text"] = ""
+    events[4]["part"]["text"] = ""
+
+    result = parse_opencode_result(_jsonl(events), exported)
+
+    assert result.reasoning_text == ""
+    assert result.final_text == ""
+    assert result.tokens.as_mapping() == {
+        "input": 5,
+        "output": 7,
+        "reasoning": 2,
+        "cache": {"read": 3, "write": 4},
+    }
+    assert result.cost == pytest.approx(0.0125)
+
+
+@pytest.mark.parametrize(
+    "mutation",
+    [
+        lambda part: part.pop("url"),
+        lambda part: part.update({"mime": 17}),
+        lambda part: part.update({"source": {"type": "file", "path": "src/target.py"}}),
+    ],
+)
+def test_malformed_file_parts_fail_closed(mutation):
+    exported = _export_payload()
+    part = {
+        **_part_base("prt_file", "msg_user_001"),
+        "type": "file",
+        "mime": "text/plain",
+        "url": "data:text/plain;base64,dmFsdWUgPSAxCg==",
+    }
+    mutation(part)
+    exported["messages"][0]["parts"].append(part)
+    with pytest.raises(OpenCodeParseError, match="file|mime|url|source"):
+        parse_opencode_result(_jsonl(_run_events()), exported)
 
 
 def test_parse_accepts_export_reasoning_when_nonthinking_run_omits_reasoning_event():
@@ -245,6 +344,30 @@ def test_expected_session_metadata_identity_is_checked_when_supplied():
             _export_payload(),
             expected_identity=OpenCodeIdentity(SESSION_ID, PROVIDER_ID, MODEL_ID, title="wrong-title"),
         )
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("providerID", "wrong-provider"),
+        ("modelID", "wrong-model"),
+        ("mode", "build"),
+    ],
+)
+def test_expected_assistant_identity_rejects_wrong_provider_model_or_agent(field, value):
+    exported = _export_payload()
+    exported["messages"][1]["info"][field] = value
+    expected = OpenCodeIdentity(
+        SESSION_ID,
+        PROVIDER_ID,
+        MODEL_ID,
+        title=LOGICAL_KEY,
+        version="1.18.15",
+        directory="/workspace",
+        agent="benchme",
+    )
+    with pytest.raises(OpenCodeParseError, match="identity|provider|model|agent"):
+        parse_opencode_result(_jsonl(_run_events()), exported, expected_identity=expected)
 
 
 def test_assistant_error_is_preserved_as_internal_evidence():
@@ -285,6 +408,23 @@ def test_malformed_json_line_fails_closed_before_any_partial_result():
         parse_opencode_result(_jsonl(_run_events()) + b"{not-json}\n", _export_payload())
 
 
+def test_duplicate_tool_call_identifiers_fail_closed_even_when_run_and_export_match():
+    events = _run_events()
+    events.insert(3, copy.deepcopy(events[2]))
+    exported = _export_payload()
+    exported["messages"][1]["parts"].insert(3, copy.deepcopy(exported["messages"][1]["parts"][2]))
+    with pytest.raises(OpenCodeParseError, match="duplicate|identifier|call"):
+        parse_opencode_result(_jsonl(events), exported)
+
+
+def test_run_content_outside_a_started_step_fails_closed():
+    events = _run_events()
+    text_event = events.pop(4)
+    events.insert(0, text_event)
+    with pytest.raises(OpenCodeParseError, match="order|step"):
+        parse_opencode_result(_jsonl(events), _export_payload())
+
+
 def test_dockerfile_is_a_minimal_pinned_non_root_derivation():
     dockerfile = Path(__file__).parents[2] / "ops" / "opencode" / "Dockerfile"
     text = dockerfile.read_text(encoding="utf-8")
@@ -307,6 +447,7 @@ def test_dockerfile_is_a_minimal_pinned_non_root_derivation():
 def test_committed_native_config_is_fail_closed_and_defines_the_frozen_agent():
     path = Path(__file__).parents[2] / "ops" / "opencode" / "config" / "opencode.json"
     gitignore = path.parent / ".gitignore"
+    assert {item.name for item in path.parent.iterdir()} == {"opencode.json", ".gitignore"}
     assert gitignore.read_text(encoding="utf-8").splitlines() == [
         "node_modules",
         "package.json",
@@ -345,6 +486,82 @@ def test_docker_invocation_keeps_prompt_on_stdin_and_enforces_the_guarded_contra
     invocation = build_docker_invocation(attempt)
     argv = invocation.argv
     env = invocation.env
+
+    container_name = "benchme-opencode-" + hashlib.sha256(
+        f"{attempt.case_root.resolve()}\0{attempt.logical_key}".encode("utf-8")
+    ).hexdigest()[:32]
+    expected_prefix = (
+        "docker",
+        "run",
+        "--rm",
+        "-i",
+        "--name",
+        container_name,
+        "--read-only",
+        "--user",
+        "opencode",
+        "--cap-drop",
+        "ALL",
+        "--security-opt",
+        "no-new-privileges",
+        "--pids-limit",
+        "64",
+        "--tmpfs",
+        "/tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777",
+        "--mount",
+        f"type=bind,src={attempt.workspace.resolve()},dst=/workspace",
+        "--mount",
+        f"type=bind,src={attempt.data.resolve()},dst=/home/opencode/.local/share/opencode",
+        "--mount",
+        f"type=bind,src={attempt.cache.resolve()},dst=/home/opencode/.cache/opencode",
+        "--mount",
+        f"type=bind,src={(attempt.data / 'state').resolve()},dst=/home/opencode/.local/state",
+        "--mount",
+        f"type=bind,src={attempt.evidence.resolve()},dst=/evidence",
+        "--mount",
+        f"type=bind,src={attempt.config.resolve()},dst=/home/opencode/.config/opencode,readonly",
+        "--mount",
+        f"type=bind,src={attempt.plugin_file.resolve()},dst=/plugin/benchme-guard.js,readonly",
+        "--mount",
+        f"type=bind,src={attempt.auth_file.resolve()},dst=/home/opencode/.local/share/opencode/auth.json,readonly",
+        "--workdir",
+        "/workspace",
+        "--env",
+        "XDG_CONFIG_HOME=/home/opencode/.config",
+        "--env",
+        "XDG_DATA_HOME=/home/opencode/.local/share",
+        "--env",
+        "XDG_CACHE_HOME=/home/opencode/.cache",
+        "--env",
+        "XDG_STATE_HOME=/home/opencode/.local/state",
+        "--env",
+        "OPENCODE_CONFIG_DIR=/home/opencode/.config/opencode",
+        "--env",
+        "OPENCODE_DISABLE_CLAUDE_CODE=1",
+        "--env",
+        "OPENCODE_EXPERIMENTAL_OUTPUT_TOKEN_MAX=16384",
+        "--env",
+        "BENCHME_OPENCODE_WORKSPACE=/workspace",
+        "--env",
+        "BENCHME_OPENCODE_EVIDENCE=/evidence/guard.jsonl",
+        "--env",
+        'BENCHME_OPENCODE_WRITE_ALLOWLIST=["src/target.py"]',
+    )
+    assert argv == expected_prefix + (
+        attempt.image,
+        "run",
+        "--format",
+        "json",
+        "--model",
+        MODEL,
+        "--agent",
+        "benchme",
+        "--title",
+        LOGICAL_KEY,
+        "--dir",
+        "/workspace",
+    )
+    assert re.fullmatch(r"benchme-opencode-[0-9a-f]{32}", container_name)
 
     assert invocation.stdin == PROMPT
     assert PROMPT.decode() not in "\0".join(argv)
@@ -396,6 +613,7 @@ def test_docker_invocation_keeps_prompt_on_stdin_and_enforces_the_guarded_contra
     assert argv[image_index + 1] != "opencode"
 
     export = build_export_invocation(attempt, SESSION_ID)
+    assert export.argv == expected_prefix + (attempt.image, "export", SESSION_ID)
     export_image_index = export.argv.index(attempt.image)
     assert export.argv[export_image_index + 1 : export_image_index + 3] == ("export", SESSION_ID)
 
@@ -404,6 +622,23 @@ def test_docker_builder_rejects_a_prompt_embedded_in_any_model_visible_argument(
     attempt = _attempt(tmp_path)
     with pytest.raises(ValueError, match="prompt|stdin"):
         build_docker_invocation(replace(attempt, title=PROMPT.decode("utf-8")))
+
+
+def test_container_name_is_deterministic_and_changes_with_logical_or_physical_identity(tmp_path):
+    first = _attempt(tmp_path)
+    logical_variant = replace(first, logical_key=LOGICAL_KEY + ":variant", title=LOGICAL_KEY + ":variant")
+    other_parent = tmp_path / "other"
+    other_parent.mkdir()
+    physical_variant = _attempt(other_parent)
+
+    def name(attempt):
+        argv = build_docker_invocation(attempt).argv
+        return argv[argv.index("--name") + 1]
+
+    assert name(first) == name(first)
+    assert name(first) != name(logical_variant)
+    assert name(first) != name(physical_variant)
+    assert re.fullmatch(r"benchme-opencode-[0-9a-f]{32}", name(first))
 
 
 def test_workspace_audit_changed_target_is_authoritative_and_no_change_is_explicit(tmp_path):
@@ -447,6 +682,38 @@ def test_workspace_audit_fails_closed_for_created_deleted_forbidden_or_non_utf8_
         audit_workspace_change(snapshot_workspace(before_root), snapshot_workspace(after_root), ("src/target.py",))
 
 
+@pytest.mark.parametrize("mutation", ["created_directory", "deleted_directory", "kind_change"])
+def test_workspace_audit_fails_closed_for_directory_and_kind_changes(tmp_path, mutation):
+    before_root = tmp_path / "before"
+    after_root = tmp_path / "after"
+    for root in (before_root, after_root):
+        root.mkdir()
+        (root / "target.py").write_text("value = 1\n", encoding="utf-8")
+    if mutation == "created_directory":
+        (after_root / "empty").mkdir()
+    elif mutation == "deleted_directory":
+        (before_root / "empty").mkdir()
+    else:
+        (before_root / "entry").mkdir()
+        (after_root / "entry").write_text("not a directory\n", encoding="utf-8")
+
+    with pytest.raises(WorkspaceAuditError, match="created|deleted|kind"):
+        audit_workspace_change(snapshot_workspace(before_root), snapshot_workspace(after_root), ("target.py",))
+
+
+def test_workspace_snapshot_fails_closed_when_walk_reports_an_error(tmp_path, monkeypatch):
+    root = tmp_path / "workspace"
+    root.mkdir()
+
+    def failed_walk(*args, **kwargs):
+        kwargs["onerror"](PermissionError("synthetic denied directory"))
+        return iter(())
+
+    monkeypatch.setattr(opencode_runner.os, "walk", failed_walk)
+    with pytest.raises(WorkspaceAuditError, match="walk|denied"):
+        snapshot_workspace(root)
+
+
 def test_workspace_snapshot_rejects_symlink_and_nonregular_entries(tmp_path):
     root = tmp_path / "workspace"
     root.mkdir()
@@ -462,24 +729,31 @@ def test_workspace_snapshot_rejects_symlink_and_nonregular_entries(tmp_path):
 def test_runner_persists_one_write_once_terminal_and_offline_export_without_retry(tmp_path):
     attempt = _attempt(tmp_path)
     calls = []
+    clock = iter((10.0, 12.5, 20.0, 20.75))
 
     def fake_process(argv, **kwargs):
         calls.append((tuple(argv), kwargs))
-        evidence_source = _mount_source(argv, "/evidence")
-        evidence_source.mkdir(parents=True, exist_ok=True)
-        (evidence_source / "guard.jsonl").write_text(
-            '{"event":"guard_decision","decision":"allow","tool":"read","path":"src/target.py"}\n',
-            encoding="utf-8",
-        )
         if "export" in argv:
             return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(_export_payload()).encode(), stderr=b"")
+        _write_guard(argv)
         (attempt.workspace / "src" / "target.py").write_text("value = 2\n", encoding="utf-8")
         return subprocess.CompletedProcess(argv, 0, stdout=_jsonl(_run_events()), stderr=b"")
 
-    result = OpenCodeRunner(process_runner=fake_process).run(attempt)
+    result = OpenCodeRunner(process_runner=fake_process, monotonic=lambda: next(clock)).run(attempt)
     assert result.record["terminal_status"] == "completed"
     assert result.record["attempt_count"] == 1
     assert result.record["retry_count"] == 0
+    assert result.record["internal_retry_count"] == 1
+    assert result.record["request_ids"] == []
+    assert result.record["request_id_source"] == "not_exposed_by_opencode_1.18.15"
+    assert result.record["session_created"] == 1000
+    assert result.record["session_updated"] == 1010
+    assert result.record["session_latency"] == 10
+    assert result.record["assistant_message_times"] == [
+        {"message_id": "msg_assistant_001", "created": 1001.0, "completed": 1007.0}
+    ]
+    assert result.record["controller_run_wall_seconds"] == pytest.approx(2.5)
+    assert result.record["controller_export_wall_seconds"] == pytest.approx(0.75)
     assert result.parsed is not None and result.parsed.final_text == "value = 2"
     assert result.audit is not None and result.audit.status == "changed"
     assert len(calls) == 2
@@ -496,6 +770,19 @@ def test_runner_persists_one_write_once_terminal_and_offline_export_without_retr
     assert (attempt.case_root / "authoritative.patch").is_file()
     assert (attempt.case_root / "metadata.json").is_file()
     assert (attempt.case_root / "hashes.json").is_file()
+    metadata = json.loads((attempt.case_root / "metadata.json").read_text(encoding="utf-8"))
+    for field in (
+        "internal_retry_count",
+        "request_ids",
+        "request_id_source",
+        "session_created",
+        "session_updated",
+        "session_latency",
+        "assistant_message_times",
+        "controller_run_wall_seconds",
+        "controller_export_wall_seconds",
+    ):
+        assert metadata[field] == result.record[field]
     terminal_bytes = (attempt.case_root / "terminal.json").read_bytes()
     with pytest.raises((FileExistsError, OpenCodeParseError, RuntimeError)):
         OpenCodeRunner(process_runner=fake_process).run(attempt)
@@ -521,6 +808,207 @@ def test_process_and_parse_failures_still_create_terminal_apparatus_rows(tmp_pat
     assert (attempt.case_root / "evidence" / "guard.jsonl").is_file()
 
 
+def test_run_timeout_force_removes_the_exact_container_before_snapshot_or_terminalization(tmp_path):
+    attempt = _attempt(tmp_path)
+    calls = []
+    guard_root = None
+    container_name = None
+
+    def timed_out_process(argv, **kwargs):
+        nonlocal guard_root, container_name
+        calls.append(tuple(argv))
+        if argv[1:3] == ["rm", "-f"]:
+            assert tuple(argv) == ("docker", "rm", "-f", container_name)
+            assert guard_root is not None and guard_root.exists()
+            assert not (attempt.case_root / "terminal.json").exists()
+            (attempt.workspace / "src" / "target.py").write_bytes(b"cleanup happened first\n")
+            return subprocess.CompletedProcess(argv, 0, stdout=b"", stderr=b"")
+        container_name = argv[argv.index("--name") + 1]
+        guard_root = _mount_source(argv, "/evidence")
+        guard_root.mkdir(parents=True, exist_ok=True)
+        (guard_root / "guard.jsonl").write_bytes(b"")
+        raise subprocess.TimeoutExpired(argv, 1800, output=b'partial run output\n', stderr=b'run timeout\n')
+
+    result = OpenCodeRunner(process_runner=timed_out_process).run(attempt)
+
+    assert result.record["terminal_status"] == "apparatus"
+    assert result.record["reason"] == "timeout"
+    assert calls[1] == ("docker", "rm", "-f", container_name)
+    after = json.loads((attempt.case_root / "audit" / "after-manifest.json").read_text(encoding="utf-8"))
+    target = next(row for row in after["manifest"] if row["path"] == "src/target.py")
+    assert target["sha256"] == hashlib.sha256(b"cleanup happened first\n").hexdigest()
+    assert (attempt.case_root / "raw" / "stdout.jsonl").read_bytes() == b"partial run output\n"
+    assert (attempt.case_root / "raw" / "stderr.txt").read_bytes() == b"run timeout\n"
+
+
+def test_subprocess_exception_also_force_removes_the_exact_container(tmp_path):
+    attempt = _attempt(tmp_path)
+    calls = []
+    container_name = None
+
+    def failed_process(argv, **kwargs):
+        nonlocal container_name
+        calls.append(tuple(argv))
+        if argv[1:3] == ["rm", "-f"]:
+            assert tuple(argv) == ("docker", "rm", "-f", container_name)
+            return subprocess.CompletedProcess(argv, 0, stdout=b"", stderr=b"")
+        container_name = argv[argv.index("--name") + 1]
+        raise OSError("synthetic process launch failure")
+
+    result = OpenCodeRunner(process_runner=failed_process).run(attempt)
+    assert result.record["terminal_status"] == "apparatus"
+    assert result.record["reason"] == "process_exception"
+    assert len(calls) == 2
+    assert calls[1] == ("docker", "rm", "-f", container_name)
+
+
+def test_export_timeout_retains_partial_output_and_force_removes_the_named_container(tmp_path):
+    attempt = _attempt(tmp_path)
+    calls = []
+    container_name = None
+
+    def export_timeout(argv, **kwargs):
+        nonlocal container_name
+        calls.append(tuple(argv))
+        if argv[1:3] == ["rm", "-f"]:
+            assert tuple(argv) == ("docker", "rm", "-f", container_name)
+            assert not (attempt.case_root / "terminal.json").exists()
+            return subprocess.CompletedProcess(argv, 0, stdout=b"removed\n", stderr=b"")
+        if "export" in argv:
+            assert argv[argv.index("--name") + 1] == container_name
+            raise subprocess.TimeoutExpired(argv, 1800, output=b'{"partial":true', stderr=b'export timeout\n')
+        container_name = argv[argv.index("--name") + 1]
+        _write_guard(argv)
+        return subprocess.CompletedProcess(argv, 0, stdout=_jsonl(_run_events()), stderr=b"run stderr\n")
+
+    result = OpenCodeRunner(process_runner=export_timeout).run(attempt)
+
+    assert result.record["terminal_status"] == "apparatus"
+    assert result.record["reason"] == "export_timeout"
+    assert calls[2] == ("docker", "rm", "-f", container_name)
+    assert (attempt.case_root / "raw" / "export.json").read_bytes() == b'{"partial":true'
+    assert (attempt.case_root / "raw" / "stderr.txt").read_bytes() == b"run stderr\nexport timeout\n"
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("providerID", "wrong-provider"),
+        ("modelID", "wrong-model"),
+        ("mode", "build"),
+        ("title", "wrong-title"),
+        ("version", "1.18.14"),
+        ("directory", "/other"),
+    ],
+)
+def test_runner_binds_exported_evidence_to_the_requested_identity(tmp_path, field, value):
+    attempt = _attempt(tmp_path)
+    exported = _export_payload()
+    if field in {"providerID", "modelID", "mode"}:
+        exported["messages"][1]["info"][field] = value
+    else:
+        exported["info"][field] = value
+
+    def fake_process(argv, **kwargs):
+        if "export" in argv:
+            return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(exported).encode(), stderr=b"")
+        _write_guard(argv)
+        return subprocess.CompletedProcess(argv, 0, stdout=_jsonl(_run_events()), stderr=b"")
+
+    result = OpenCodeRunner(process_runner=fake_process).run(attempt)
+    assert result.record["terminal_status"] == "apparatus"
+    assert result.record["reason"] == "parse_failure"
+
+
+def _guard_payload(case):
+    allowed = _guard_event()
+    if case == "malformed_json":
+        return b'{"not-json"\n'
+    if case == "missing_field":
+        allowed.pop("call_id")
+        return _jsonl([allowed])
+    if case == "duplicate":
+        return _jsonl([allowed, allowed])
+    if case == "wrong_session":
+        allowed["session_id"] = "ses_wrong"
+    elif case == "wrong_call":
+        allowed["call_id"] = "call_wrong"
+    elif case == "wrong_tool":
+        allowed["tool"] = "edit"
+    elif case == "wrong_path":
+        allowed["path"] = "src/other.py"
+    elif case == "missing_allow":
+        return _jsonl([_guard_event(decision="deny", tool="<unknown>", call_id="call_denied_001")])
+    elif case == "extra_allow":
+        return _jsonl([allowed, _guard_event(call_id="call_extra_001")])
+    return _jsonl([allowed])
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "malformed_json",
+        "missing_field",
+        "duplicate",
+        "wrong_session",
+        "wrong_call",
+        "wrong_tool",
+        "wrong_path",
+        "missing_allow",
+        "extra_allow",
+    ],
+)
+def test_runner_rejects_malformed_missing_duplicate_or_mismatched_guard_evidence(tmp_path, case):
+    attempt = _attempt(tmp_path)
+
+    def fake_process(argv, **kwargs):
+        if "export" in argv:
+            return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(_export_payload()).encode(), stderr=b"")
+        evidence_source = _mount_source(argv, "/evidence")
+        evidence_source.mkdir(parents=True, exist_ok=True)
+        (evidence_source / "guard.jsonl").write_bytes(_guard_payload(case))
+        return subprocess.CompletedProcess(argv, 0, stdout=_jsonl(_run_events()), stderr=b"")
+
+    result = OpenCodeRunner(process_runner=fake_process).run(attempt)
+    assert result.record["terminal_status"] == "apparatus"
+    assert result.record["reason"] == "guard_evidence_failure"
+
+
+def test_runner_accepts_well_formed_extra_guard_denials(tmp_path):
+    attempt = _attempt(tmp_path)
+    rows = [
+        _guard_event(decision="deny", tool="<unknown>", call_id="call_denied_001"),
+        _guard_event(),
+    ]
+
+    def fake_process(argv, **kwargs):
+        if "export" in argv:
+            return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(_export_payload()).encode(), stderr=b"")
+        _write_guard(argv, rows)
+        return subprocess.CompletedProcess(argv, 0, stdout=_jsonl(_run_events()), stderr=b"")
+
+    result = OpenCodeRunner(process_runner=fake_process).run(attempt)
+    assert result.record["terminal_status"] == "completed"
+
+
+def test_runner_correlates_the_approved_plugins_empty_root_path_with_workspace_root(tmp_path):
+    attempt = _attempt(tmp_path)
+    events = copy.deepcopy(_run_events())
+    exported = copy.deepcopy(_export_payload())
+    events[2]["part"]["state"]["input"]["filePath"] = "/workspace"
+    exported["messages"][1]["parts"][2]["state"]["input"]["filePath"] = "/workspace"
+
+    def fake_process(argv, **kwargs):
+        if "export" in argv:
+            return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(exported).encode(), stderr=b"")
+        _write_guard(argv, [_guard_event(path="")])
+        return subprocess.CompletedProcess(argv, 0, stdout=_jsonl(events), stderr=b"")
+
+    result = OpenCodeRunner(process_runner=fake_process).run(attempt)
+    assert result.record["terminal_status"] == "completed"
+    assert result.parsed is not None and result.parsed.tools[0].relative_path == "."
+
+
 def test_exact_secret_match_writes_only_sanitized_contamination_terminal(tmp_path):
     secret = "credential-value-001"
     attempt = _attempt(tmp_path)
@@ -542,6 +1030,95 @@ def test_exact_secret_match_writes_only_sanitized_contamination_terminal(tmp_pat
     assert not (attempt.case_root / "raw" / "export.json").exists()
     assert not (attempt.case_root / "metadata.json").exists()
     assert not (attempt.case_root / "authoritative.patch").exists()
+
+
+@pytest.mark.parametrize("artifact", ["prompt", "plugin", "workspace"])
+def test_runner_scans_model_inputs_for_credentials_before_docker_and_leaves_no_secret_in_case_root(tmp_path, artifact):
+    secret = "credential-value-before-docker-001"
+    attempt = _attempt(tmp_path)
+    if artifact == "prompt":
+        attempt = replace(attempt, prompt=secret.encode("utf-8"))
+    elif artifact == "plugin":
+        attempt.plugin_file.write_text(f"// {secret}\n", encoding="utf-8")
+    else:
+        (attempt.workspace / "src" / "target.py").write_text(f"value = '{secret}'\n", encoding="utf-8")
+    calls = []
+
+    def should_not_start(argv, **kwargs):
+        calls.append(argv)
+        raise AssertionError("contaminated model input must stop before Docker")
+
+    result = OpenCodeRunner(
+        process_runner=should_not_start,
+        secret_scanner=ExactValueScanner((secret,)),
+    ).run(attempt)
+
+    assert calls == []
+    assert result.record["terminal_status"] == "secret_contamination"
+    expected_artifact = "workspace_file" if artifact == "workspace" else artifact
+    assert result.record["artifact"] == expected_artifact
+    if artifact in {"plugin", "workspace"}:
+        assert "path_sha256" in result.record
+    for path in attempt.case_root.rglob("*"):
+        if path.is_file():
+            assert secret.encode("utf-8") not in path.read_bytes()
+
+
+def test_post_run_workspace_contamination_restores_the_exact_before_tree(tmp_path):
+    secret = "credential-value-workspace-after-001"
+    attempt = _attempt(tmp_path)
+    before = snapshot_workspace(attempt.workspace)
+
+    def contaminated_workspace(argv, **kwargs):
+        if "export" in argv:
+            return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(_export_payload()).encode(), stderr=b"")
+        _write_guard(argv)
+        (attempt.workspace / "src" / "target.py").write_text(f"value = '{secret}'\n", encoding="utf-8")
+        (attempt.workspace / "created-empty").mkdir()
+        return subprocess.CompletedProcess(argv, 0, stdout=_jsonl(_run_events()), stderr=b"")
+
+    result = OpenCodeRunner(
+        process_runner=contaminated_workspace,
+        secret_scanner=ExactValueScanner((secret,)),
+    ).run(attempt)
+
+    assert result.record["terminal_status"] == "secret_contamination"
+    assert result.record["artifact"] == "workspace_file"
+    assert result.record["path_sha256"] == hashlib.sha256(b"src/target.py").hexdigest()
+    assert snapshot_workspace(attempt.workspace).tree_sha256 == before.tree_sha256
+    assert not (attempt.workspace / "created-empty").exists()
+    assert not (attempt.case_root / "raw").exists()
+    for path in attempt.case_root.rglob("*"):
+        if path.is_file():
+            assert secret.encode("utf-8") not in path.read_bytes()
+
+
+def test_post_run_runtime_contamination_is_scanned_and_ephemeral_bytes_are_removed(tmp_path):
+    secret = "credential-value-runtime-after-001"
+    attempt = _attempt(tmp_path)
+
+    def contaminated_runtime(argv, **kwargs):
+        if "export" in argv:
+            return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(_export_payload()).encode(), stderr=b"")
+        _write_guard(argv)
+        (attempt.data / "session.db").write_text(secret, encoding="utf-8")
+        (attempt.data / "state").mkdir(exist_ok=True)
+        (attempt.data / "state" / "state.json").write_text(secret, encoding="utf-8")
+        (attempt.cache / "provider.cache").write_text(secret, encoding="utf-8")
+        return subprocess.CompletedProcess(argv, 0, stdout=_jsonl(_run_events()), stderr=b"")
+
+    result = OpenCodeRunner(
+        process_runner=contaminated_runtime,
+        secret_scanner=ExactValueScanner((secret,)),
+    ).run(attempt)
+
+    assert result.record["terminal_status"] == "secret_contamination"
+    assert result.record["artifact"] in {"data_file", "state_file", "cache_file"}
+    assert not any(path.is_file() for path in attempt.data.rglob("*"))
+    assert not any(path.is_file() for path in attempt.cache.rglob("*"))
+    for path in attempt.case_root.rglob("*"):
+        if path.is_file():
+            assert secret.encode("utf-8") not in path.read_bytes()
 
 
 def test_runner_requires_native_permission_config_before_starting_process(tmp_path):
@@ -629,9 +1206,91 @@ def test_runner_rejects_a_nonfrozen_agent_or_runtime_profile_before_docker(tmp_p
     assert calls == []
 
 
+@pytest.mark.parametrize("mutation", ["extra_file", "nested_directory", "wrong_gitignore", "extra_config_key"])
+def test_runner_requires_the_exact_static_two_file_config_directory_before_docker(tmp_path, mutation):
+    attempt = _attempt(tmp_path)
+    if mutation == "extra_file":
+        (attempt.config / "extra.json").write_text("{}\n", encoding="utf-8")
+    elif mutation == "nested_directory":
+        (attempt.config / "agents").mkdir()
+    elif mutation == "wrong_gitignore":
+        (attempt.config / ".gitignore").write_text("node_modules\nextra\n", encoding="utf-8")
+    else:
+        path = attempt.config / "opencode.json"
+        config = json.loads(path.read_text(encoding="utf-8"))
+        config["unknown_runtime_source"] = True
+        path.write_text(json.dumps(config), encoding="utf-8")
+    calls = []
+
+    def should_not_start(argv, **kwargs):
+        calls.append(argv)
+        raise AssertionError("non-exact config must stop before Docker")
+
+    result = OpenCodeRunner(process_runner=should_not_start).run(attempt)
+    assert result.record["terminal_status"] == "apparatus"
+    assert calls == []
+
+
+@pytest.mark.parametrize(
+    "relative_path",
+    [
+        "opencode.json",
+        "opencode.jsonc",
+        "AGENTS.md",
+        "CLAUDE.md",
+        ".opencode/agents/reviewer.md",
+        ".claude/skills/reviewer/SKILL.md",
+        ".agents/skills/reviewer/SKILL.md",
+        "src/nested/AGENTS.md",
+    ],
+)
+def test_runner_rejects_workspace_instruction_and_config_discovery_paths_before_docker(tmp_path, relative_path):
+    attempt = _attempt(tmp_path)
+    target = attempt.workspace / relative_path
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("untrusted project context\n", encoding="utf-8")
+    calls = []
+
+    def should_not_start(argv, **kwargs):
+        calls.append(argv)
+        raise AssertionError("workspace-discovered context must stop before Docker")
+
+    result = OpenCodeRunner(process_runner=should_not_start).run(attempt)
+    assert result.record["terminal_status"] == "apparatus"
+    assert calls == []
+
+
 def test_runner_rejects_a_nonempty_prior_physical_output_root_without_overwrite(tmp_path):
     attempt = _attempt(tmp_path)
     (attempt.case_root / "raw").mkdir()
     (attempt.case_root / "raw" / "stale.txt").write_text("stale\n", encoding="utf-8")
     with pytest.raises(EvidenceError, match="fresh|already|output"):
         OpenCodeRunner(process_runner=lambda *args, **kwargs: pytest.fail("must not start")).run(attempt)
+
+
+def test_persistence_failure_propagates_without_retry_overwrite_or_false_terminal(tmp_path, monkeypatch):
+    attempt = _attempt(tmp_path)
+
+    def fake_process(argv, **kwargs):
+        if "export" in argv:
+            return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(_export_payload()).encode(), stderr=b"")
+        _write_guard(argv)
+        return subprocess.CompletedProcess(argv, 0, stdout=_jsonl(_run_events()), stderr=b"")
+
+    writes = []
+    real_write = opencode_runner._write_exclusive
+
+    def fail_metadata_once(path, content):
+        writes.append(Path(path))
+        if Path(path).name == "metadata.json":
+            raise FileExistsError("synthetic immutable persistence collision")
+        real_write(path, content)
+
+    monkeypatch.setattr(opencode_runner, "_write_exclusive", fail_metadata_once)
+    with pytest.raises(FileExistsError, match="persistence collision"):
+        OpenCodeRunner(process_runner=fake_process).run(attempt)
+
+    assert writes.count(attempt.case_root / "raw" / "stdout.jsonl") == 1
+    assert writes.count(attempt.case_root / "metadata.json") == 1
+    assert attempt.case_root / "terminal.json" not in writes
+    assert not (attempt.case_root / "terminal.json").exists()
