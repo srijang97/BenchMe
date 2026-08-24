@@ -254,8 +254,6 @@ def _parse_tool_part(part: Mapping[str, Any], *, field: str) -> OpenCodeToolCall
     part_id = _text(part.get("id"), f"{field}.id")
     message_id = _text(part.get("messageID"), f"{field}.messageID")
     tool = _text(part.get("tool"), f"{field}.tool")
-    if tool not in OPEN_CODE_NATIVE_TOOLS:
-        raise OpenCodeParseError(f"{field}.tool is not an allowed native tool")
     call_id = _text(part.get("callID"), f"{field}.callID")
     state = part.get("state")
     if not isinstance(state, Mapping):
@@ -263,6 +261,8 @@ def _parse_tool_part(part: Mapping[str, Any], *, field: str) -> OpenCodeToolCall
     state_name = _text(state.get("status"), f"{field}.state.status")
     if state_name not in {"pending", "running", "completed", "error"}:
         raise OpenCodeParseError(f"{field}.state.status is unknown")
+    if tool not in OPEN_CODE_NATIVE_TOOLS and state_name != "error":
+        raise OpenCodeParseError(f"{field}.tool is not an allowed native tool")
     tool_input = state.get("input")
     if not isinstance(tool_input, Mapping):
         raise OpenCodeParseError(f"{field}.state.input must be an object")
@@ -1425,7 +1425,12 @@ def _validate_guard_evidence(value: bytes, parsed: OpenCodeResult) -> None:
         if decision is None:
             raise EvidenceError("guard evidence is missing a terminal tool decision")
         guard_decision, guard_tool, guard_path = decision
-        if guard_tool != parsed_tool.tool:
+        denied_unknown_tool = (
+            guard_decision == "deny"
+            and guard_tool == "<unknown>"
+            and parsed_tool.tool not in OPEN_CODE_NATIVE_TOOLS
+        )
+        if guard_tool != parsed_tool.tool and not denied_unknown_tool:
             raise EvidenceError("guard evidence tool identity mismatch")
         if guard_decision == "allow":
             if parsed_tool.relative_path is None or guard_path != parsed_tool.relative_path:

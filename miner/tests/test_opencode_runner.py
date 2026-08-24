@@ -1066,6 +1066,28 @@ def test_terminal_tool_errors_correlate_with_their_allow_or_deny_guard_decision(
     assert result.parsed is not None and result.parsed.tools[0].state == "error"
 
 
+def test_guard_unknown_identity_correlates_with_a_denied_noncontract_tool(tmp_path):
+    attempt = _attempt(tmp_path)
+    events = copy.deepcopy(_run_events())
+    exported = copy.deepcopy(_export_payload())
+    for tool in (events[2]["part"], exported["messages"][1]["parts"][2]):
+        tool["tool"] = "write"
+        tool["state"]["status"] = "error"
+        tool["state"]["error"] = "BenchMe guard denied tool execution: unknown tool"
+
+    def fake_process(argv, **kwargs):
+        if "export" in argv:
+            return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(exported).encode(), stderr=b"")
+        _write_guard(argv, [_guard_event(decision="deny", tool="<unknown>")])
+        return subprocess.CompletedProcess(argv, 0, stdout=_jsonl(events), stderr=b"")
+
+    result = OpenCodeRunner(process_runner=fake_process).run(attempt)
+
+    assert result.record["terminal_status"] == "completed"
+    assert result.parsed is not None and result.parsed.tools[0].tool == "write"
+    assert result.parsed.tools[0].state == "error"
+
+
 def test_runner_correlates_the_approved_plugins_empty_root_path_with_workspace_root(tmp_path):
     attempt = _attempt(tmp_path)
     events = copy.deepcopy(_run_events())
