@@ -417,6 +417,13 @@ def test_duplicate_tool_call_identifiers_fail_closed_even_when_run_and_export_ma
         parse_opencode_result(_jsonl(events), exported)
 
 
+def test_run_export_tool_part_identity_must_match_not_only_call_and_tool():
+    exported = copy.deepcopy(_export_payload())
+    exported["messages"][1]["parts"][2]["id"] = "prt_substituted_tool"
+    with pytest.raises(OpenCodeParseError, match="tool.*identity|part"):
+        parse_opencode_result(_jsonl(_run_events()), exported)
+
+
 def test_run_content_outside_a_started_step_fails_closed():
     events = _run_events()
     text_event = events.pop(4)
@@ -620,7 +627,7 @@ def test_docker_invocation_keeps_prompt_on_stdin_and_enforces_the_guarded_contra
 
 def test_docker_builder_rejects_a_prompt_embedded_in_any_model_visible_argument(tmp_path):
     attempt = _attempt(tmp_path)
-    with pytest.raises(ValueError, match="prompt|stdin"):
+    with pytest.raises(ValueError, match="prompt|stdin|title|logical"):
         build_docker_invocation(replace(attempt, title=PROMPT.decode("utf-8")))
 
 
@@ -841,6 +848,35 @@ def test_run_timeout_force_removes_the_exact_container_before_snapshot_or_termin
     assert (attempt.case_root / "raw" / "stderr.txt").read_bytes() == b"run timeout\n"
 
 
+def test_unresolved_container_cleanup_aborts_without_snapshot_terminal_or_evidence_removal(tmp_path):
+    attempt = _attempt(tmp_path)
+    calls = []
+    guard_root = None
+    container_name = None
+
+    def unresolved_cleanup(argv, **kwargs):
+        nonlocal guard_root, container_name
+        calls.append(tuple(argv))
+        if argv[1:3] == ["rm", "-f"]:
+            return subprocess.CompletedProcess(argv, 1, stdout=b"", stderr=b"permission denied\n")
+        if argv[1:3] == ["container", "inspect"]:
+            assert argv[-1] == container_name
+            return subprocess.CompletedProcess(argv, 0, stdout=b"still-running\n", stderr=b"")
+        container_name = argv[argv.index("--name") + 1]
+        guard_root = _mount_source(argv, "/evidence")
+        guard_root.mkdir(parents=True, exist_ok=True)
+        (guard_root / "guard.jsonl").write_text("partial\n", encoding="utf-8")
+        raise subprocess.TimeoutExpired(argv, 1800, output=b"partial\n", stderr=b"timeout\n")
+
+    with pytest.raises(EvidenceError, match="container.*absence|cleanup"):
+        OpenCodeRunner(process_runner=unresolved_cleanup).run(attempt)
+
+    assert len(calls) == 3
+    assert not (attempt.case_root / "terminal.json").exists()
+    assert not (attempt.case_root / "audit").exists()
+    assert guard_root is not None and guard_root.exists()
+
+
 def test_subprocess_exception_also_force_removes_the_exact_container(tmp_path):
     attempt = _attempt(tmp_path)
     calls = []
@@ -991,6 +1027,26 @@ def test_runner_accepts_well_formed_extra_guard_denials(tmp_path):
     assert result.record["terminal_status"] == "completed"
 
 
+@pytest.mark.parametrize("decision", ["allow", "deny"])
+def test_terminal_tool_errors_correlate_with_their_allow_or_deny_guard_decision(tmp_path, decision):
+    attempt = _attempt(tmp_path)
+    events = copy.deepcopy(_run_events())
+    exported = copy.deepcopy(_export_payload())
+    for tool in (events[2]["part"], exported["messages"][1]["parts"][2]):
+        tool["state"]["status"] = "error"
+        tool["state"]["error"] = "synthetic read failure"
+
+    def fake_process(argv, **kwargs):
+        if "export" in argv:
+            return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(exported).encode(), stderr=b"")
+        _write_guard(argv, [_guard_event(decision=decision)])
+        return subprocess.CompletedProcess(argv, 0, stdout=_jsonl(events), stderr=b"")
+
+    result = OpenCodeRunner(process_runner=fake_process).run(attempt)
+    assert result.record["terminal_status"] == "completed"
+    assert result.parsed is not None and result.parsed.tools[0].state == "error"
+
+
 def test_runner_correlates_the_approved_plugins_empty_root_path_with_workspace_root(tmp_path):
     attempt = _attempt(tmp_path)
     events = copy.deepcopy(_run_events())
@@ -1116,6 +1172,24 @@ def test_post_run_runtime_contamination_is_scanned_and_ephemeral_bytes_are_remov
     assert result.record["artifact"] in {"data_file", "state_file", "cache_file"}
     assert not any(path.is_file() for path in attempt.data.rglob("*"))
     assert not any(path.is_file() for path in attempt.cache.rglob("*"))
+    for path in attempt.case_root.rglob("*"):
+        if path.is_file():
+            assert secret.encode("utf-8") not in path.read_bytes()
+
+
+def test_preexisting_runtime_credentials_are_sanitized_before_docker(tmp_path):
+    secret = "credential-value-runtime-before-001"
+    attempt = _attempt(tmp_path)
+    (attempt.data / "preexisting.db").write_text(secret, encoding="utf-8")
+    calls = []
+
+    result = OpenCodeRunner(
+        process_runner=lambda argv, **kwargs: calls.append(argv),
+        secret_scanner=ExactValueScanner((secret,)),
+    ).run(attempt)
+
+    assert calls == []
+    assert result.record["terminal_status"] == "secret_contamination"
     for path in attempt.case_root.rglob("*"):
         if path.is_file():
             assert secret.encode("utf-8") not in path.read_bytes()
@@ -1265,6 +1339,25 @@ def test_runner_rejects_a_nonempty_prior_physical_output_root_without_overwrite(
     (attempt.case_root / "raw").mkdir()
     (attempt.case_root / "raw" / "stale.txt").write_text("stale\n", encoding="utf-8")
     with pytest.raises(EvidenceError, match="fresh|already|output"):
+        OpenCodeRunner(process_runner=lambda *args, **kwargs: pytest.fail("must not start")).run(attempt)
+
+
+def test_attempt_requires_frozen_agent_external_auth_and_exact_case_layout(tmp_path):
+    attempt = _attempt(tmp_path)
+    with pytest.raises(ValueError, match="agent|benchme"):
+        replace(attempt, agent="build")
+
+    copied_auth = attempt.case_root / "auth.json"
+    copied_auth.write_text("copied credential\n", encoding="utf-8")
+    with pytest.raises(EvidenceError, match="auth.*outside|case root"):
+        OpenCodeRunner(process_runner=lambda *args, **kwargs: pytest.fail("must not start")).run(
+            replace(attempt, auth_file=copied_auth)
+        )
+
+    copied_auth.unlink()
+    unexpected = attempt.case_root / "unexpected.txt"
+    unexpected.write_text("unexpected\n", encoding="utf-8")
+    with pytest.raises(EvidenceError, match="case root|unexpected|layout"):
         OpenCodeRunner(process_runner=lambda *args, **kwargs: pytest.fail("must not start")).run(attempt)
 
 

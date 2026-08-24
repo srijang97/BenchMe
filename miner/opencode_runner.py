@@ -72,6 +72,10 @@ class EvidenceError(RuntimeError):
     """Raised when immutable physical evidence cannot be safely created."""
 
 
+class _ContainerCleanupUnresolved(EvidenceError):
+    """Raised when the controller cannot prove a timed-out container is gone."""
+
+
 @dataclass(frozen=True, slots=True)
 class OpenCodeIdentity:
     session_id: str
@@ -670,8 +674,13 @@ def parse_opencode_result(
         raise OpenCodeParseError("run/export tool-call identity mismatch")
     for key, run_tool in run_tools.items():
         export_tool = export_tools[key]
-        if run_tool.state != export_tool.state or run_tool.path != export_tool.path:
-            raise OpenCodeParseError("run/export tool state/path mismatch")
+        if (
+            run_tool.part_id != export_tool.part_id
+            or run_tool.message_id != export_tool.message_id
+            or run_tool.state != export_tool.state
+            or run_tool.path != export_tool.path
+        ):
+            raise OpenCodeParseError("run/export tool part identity/state/path mismatch")
     if run.text != exported.final_text:
         raise OpenCodeParseError("run/export final text mismatch")
     if run.reasoning and run.reasoning != exported.reasoning_text:
@@ -959,6 +968,10 @@ class OpenCodeAttempt:
             raise ValueError("derived image must be pinned by an immutable digest")
         if self.provider_id != OPEN_CODE_PROVIDER or self.model_id != OPEN_CODE_MODEL:
             raise ValueError("OpenCode Go pilot model identity is fixed")
+        if self.agent != "benchme":
+            raise ValueError("OpenCode Go pilot agent is fixed to benchme")
+        if self.title != self.logical_key:
+            raise ValueError("OpenCode Go pilot title must equal the immutable logical key")
         for field_name in ("title", "agent"):
             value = getattr(self, field_name)
             if not isinstance(value, str) or not value or "\x00" in value:
@@ -1151,11 +1164,32 @@ def _validate_fresh_attempt(attempt: OpenCodeAttempt, paths: _AttemptPaths) -> N
             raise EvidenceError("auth_file must not use a symlink or reparse ancestor")
         current = current.parent
     try:
-        auth.resolve(strict=True).relative_to(attempt.workspace.resolve(strict=True))
+        auth.resolve(strict=True).relative_to(root)
     except ValueError:
         pass
     else:
-        raise EvidenceError("auth_file must stay outside the model workspace")
+        raise EvidenceError("auth_file must stay outside the archived case root")
+
+    required_inputs = {
+        attempt.workspace.resolve(),
+        attempt.config.resolve(),
+        attempt.data.resolve(),
+        attempt.cache.resolve(),
+        attempt.evidence.resolve(),
+        attempt.plugin_file.resolve(),
+    }
+    if len(required_inputs) != 6 or any(path.parent != root for path in required_inputs):
+        raise EvidenceError("case root input layout must use six distinct direct children")
+    allowed_entries = set(required_inputs)
+    for optional_output in (paths.raw, paths.audit):
+        if optional_output.exists():
+            allowed_entries.add(optional_output.resolve())
+    try:
+        actual_entries = {entry.resolve() for entry in attempt.case_root.iterdir()}
+    except OSError as exc:
+        raise EvidenceError(f"cannot inspect case root layout: {exc}") from exc
+    if actual_entries != allowed_entries:
+        raise EvidenceError("case root contains an unexpected input or output path")
     for output_directory in (paths.raw, paths.audit, paths.evidence):
         if output_directory.exists():
             if _is_reparse_or_symlink(output_directory) or not output_directory.is_dir():
@@ -1406,16 +1440,34 @@ def _validate_guard_evidence(value: bytes, parsed: OpenCodeResult) -> None:
                     raise EvidenceError("guard deny event path digest is malformed")
         rows.append((decision, session_id, call_id, tool, path))
 
-    expected = {
-        (parsed.session_id, tool.call_id, tool.tool, tool.relative_path)
-        for tool in parsed.tools
-        if tool.state == "completed"
+    decisions = {
+        (session_id, call_id): (decision, tool, path)
+        for decision, session_id, call_id, tool, path in rows
     }
-    if any(path is None for _session, _call, _tool, path in expected):
-        raise EvidenceError("completed tool call has no canonical workspace path")
-    allowed = [(session_id, call_id, tool, path) for decision, session_id, call_id, tool, path in rows if decision == "allow"]
-    if len(allowed) != len(expected) or set(allowed) != expected:
-        raise EvidenceError("guard allow evidence does not exactly match completed tool calls")
+    parsed_keys: set[tuple[str, str]] = set()
+    for parsed_tool in parsed.tools:
+        key = (parsed.session_id, parsed_tool.call_id)
+        parsed_keys.add(key)
+        decision = decisions.get(key)
+        if decision is None:
+            raise EvidenceError("guard evidence is missing a terminal tool decision")
+        guard_decision, guard_tool, guard_path = decision
+        if guard_tool != parsed_tool.tool:
+            raise EvidenceError("guard evidence tool identity mismatch")
+        if guard_decision == "allow":
+            if parsed_tool.relative_path is None or guard_path != parsed_tool.relative_path:
+                raise EvidenceError("guard allow evidence path mismatch")
+        elif parsed_tool.state != "error":
+            raise EvidenceError("a completed tool call cannot have a deny guard decision")
+        elif guard_path is not None and guard_path != parsed_tool.relative_path:
+            raise EvidenceError("guard deny evidence path mismatch")
+    extra_allows = [
+        (session_id, call_id)
+        for decision, session_id, call_id, _tool, _path in rows
+        if decision == "allow" and (session_id, call_id) not in parsed_keys
+    ]
+    if extra_allows:
+        raise EvidenceError("guard evidence contains an unmatched allow decision")
 
 
 def _prepare_runtime_mounts(attempt: OpenCodeAttempt) -> None:
@@ -1576,8 +1628,6 @@ def _remove_contaminated_case_files(attempt: OpenCodeAttempt, scanner: ExactValu
                 raise EvidenceError("case root contains a nonregular directory during contamination cleanup")
         for name in names:
             candidate = current_path / name
-            if candidate == attempt.auth_file:
-                continue
             relative = candidate.relative_to(attempt.case_root).as_posix()
             match = _scan_file(scanner, "case_file", candidate, relative)
             if match is not None:
@@ -1678,9 +1728,11 @@ class OpenCodeRunner:
         )
 
     def _force_remove(self, attempt: OpenCodeAttempt) -> tuple[str, str | None]:
+        name = _container_name(attempt)
+        removal_error: str | None = None
         try:
             result = self.process_runner(
-                ["docker", "rm", "-f", _container_name(attempt)],
+                ["docker", "rm", "-f", name],
                 input=b"",
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
@@ -1689,10 +1741,30 @@ class OpenCodeRunner:
                 env=os.environ.copy(),
             )
         except BaseException as exc:
-            return "failed", type(exc).__name__
-        if getattr(result, "returncode", None) != 0:
-            return "failed", "CleanupExitError"
-        return "succeeded", None
+            removal_error = type(exc).__name__
+        else:
+            if getattr(result, "returncode", None) == 0:
+                return "succeeded", None
+            removal_error = "CleanupExitError"
+
+        try:
+            inspected = self.process_runner(
+                ["docker", "container", "inspect", name],
+                input=b"",
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                timeout=30,
+                check=False,
+                env=os.environ.copy(),
+            )
+        except BaseException as exc:
+            return "unresolved", f"{removal_error}+{type(exc).__name__}"
+        inspect_stderr = _coerce_output(getattr(inspected, "stderr", b""))
+        if getattr(inspected, "returncode", None) != 0 and (
+            b"No such object" in inspect_stderr or b"No such container" in inspect_stderr
+        ):
+            return "absence_confirmed", removal_error
+        return "unresolved", removal_error
 
     def _elapsed(self, started: float, field: str) -> float:
         elapsed = self.monotonic() - started
@@ -1723,6 +1795,7 @@ class OpenCodeRunner:
         cleanup_status = "not_required"
         cleanup_error_type: str | None = None
         persistence_started = False
+        preserve_guard_temp = False
         try:
             config_snapshot = _read_config_snapshot(attempt.config)
             _prepare_runtime_mounts(attempt)
@@ -1735,6 +1808,13 @@ class OpenCodeRunner:
                 pre_match = _scan_snapshot(self.secret_scanner, before)
             if pre_match is None:
                 pre_match = self.secret_scanner.scan("config_snapshot", config_snapshot)
+            for root, artifact in (
+                (attempt.data, "data_file"),
+                (attempt.cache, "cache_file"),
+                (attempt.evidence, "evidence_file"),
+            ):
+                if pre_match is None:
+                    pre_match = _scan_runtime_tree(self.secret_scanner, root, artifact)
             if pre_match is not None:
                 _sanitize_contamination(attempt, before, self.secret_scanner, restore_workspace=False)
                 persistence_started = True
@@ -1754,13 +1834,15 @@ class OpenCodeRunner:
                 stdout = _coerce_output(getattr(exc, "stdout", b""))
                 stderr = _coerce_output(getattr(exc, "stderr", b""))
                 reason = "process_exception"
+                if cleanup_status == "unresolved":
+                    raise _ContainerCleanupUnresolved("container cleanup did not establish container absence")
             finally:
                 run_wall_seconds = self._elapsed(run_started, "run")
 
             if process_exception is not None:
                 reason = "timeout" if isinstance(process_exception, subprocess.TimeoutExpired) else "process_exception"
-                if cleanup_status != "succeeded":
-                    reason = "container_cleanup_failure"
+                if cleanup_status not in {"succeeded", "absence_confirmed"}:
+                    raise _ContainerCleanupUnresolved("container cleanup did not establish container absence")
             elif returncode != 0:
                 reason = "process_exit"
             else:
@@ -1780,14 +1862,16 @@ class OpenCodeRunner:
                         cleanup_status, cleanup_error_type = self._force_remove(attempt)
                         exported = _coerce_output(getattr(exc, "stdout", b""))
                         export_stderr = _coerce_output(getattr(exc, "stderr", b""))
+                        if cleanup_status == "unresolved":
+                            raise _ContainerCleanupUnresolved("container cleanup did not establish container absence")
                     finally:
                         export_wall_seconds = self._elapsed(export_started, "export")
                     if export_stderr:
                         stderr += export_stderr
                     if export_exception is not None:
                         reason = "export_timeout" if isinstance(export_exception, subprocess.TimeoutExpired) else "export_failure"
-                        if cleanup_status != "succeeded":
-                            reason = "container_cleanup_failure"
+                        if cleanup_status not in {"succeeded", "absence_confirmed"}:
+                            raise _ContainerCleanupUnresolved("container cleanup did not establish container absence")
                     elif export_returncode != 0:
                         reason = "export_exit"
                     else:
@@ -1804,6 +1888,8 @@ class OpenCodeRunner:
                                 agent=attempt.agent,
                             ),
                         )
+                except _ContainerCleanupUnresolved:
+                    raise
                 except BaseException as exc:
                     if reason == "completed":
                         reason = "parse_failure" if isinstance(exc, (OpenCodeParseError, json.JSONDecodeError)) else "export_failure"
@@ -1962,6 +2048,9 @@ class OpenCodeRunner:
             persistence_started = True
             _write_clean_artifacts(attempt, paths, artifacts)
             return TerminalResult(record, paths.terminal, parsed, audit)
+        except _ContainerCleanupUnresolved:
+            preserve_guard_temp = True
+            raise
         except BaseException as exc:
             if persistence_started:
                 raise
@@ -2016,7 +2105,7 @@ class OpenCodeRunner:
             _write_clean_artifacts(attempt, paths, artifacts)
             return TerminalResult(safe_record, paths.terminal)
         finally:
-            if guard_temp.exists():
+            if guard_temp.exists() and not preserve_guard_temp:
                 shutil.rmtree(guard_temp)
 
 
