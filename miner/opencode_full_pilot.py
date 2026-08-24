@@ -870,6 +870,168 @@ class PilotController:
     def candidate_manifest_path(self) -> Path:
         return self.root / "candidates.jsonl"
 
+    @property
+    def imported_outcomes_path(self) -> Path:
+        return self.root / "imported-outcomes.jsonl"
+
+    def import_clean_spec_outcomes(
+        self,
+        source_root: str | Path,
+        capsule_shas: Sequence[str],
+    ) -> tuple[dict[str, Any], ...]:
+        """Import clean specification outcomes across an apparatus-only amendment.
+
+        This never invokes the model. Static treatment bindings must be equal;
+        only planner/runner hashes and the physical version may differ.
+        """
+
+        source = Path(source_root).resolve()
+        source_plan_path = source / "plan.json"
+        source_records_path = source / "records.jsonl"
+        if source.is_symlink() or not source.is_dir():
+            raise PersistenceError("import source root is not a regular directory")
+        try:
+            source_plan = json.loads(source_plan_path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise PersistenceError("import source plan is unreadable") from exc
+        if not isinstance(source_plan, Mapping):
+            raise PersistenceError("import source plan is malformed")
+        source_rows = _read_jsonl(source_records_path)
+        source_plan_sha = source_plan.get("plan_sha256")
+        if not isinstance(source_plan_sha, str) or re.fullmatch(r"[0-9a-f]{64}", source_plan_sha) is None:
+            raise PersistenceError("import source plan hash is malformed")
+
+        current_plan = self.plan.to_mapping(include_plan_hash=True)
+        if source_plan.get("capsule_source_sha256") != current_plan.get("capsule_source_sha256") or source_plan.get(
+            "callable_source_sha256"
+        ) != current_plan.get("callable_source_sha256"):
+            raise PersistenceError("import source uses a different frozen panel")
+        source_treatment = json.loads(json.dumps(source_plan.get("treatment")))
+        current_treatment = json.loads(json.dumps(current_plan.get("treatment")))
+        for treatment in (source_treatment, current_treatment):
+            if not isinstance(treatment, dict):
+                raise PersistenceError("import treatment descriptor is malformed")
+            for descriptor in treatment.values():
+                if isinstance(descriptor, dict):
+                    descriptor.pop("physical_version", None)
+        if source_treatment != current_treatment:
+            raise PersistenceError("import source treatment differs from the amended treatment")
+        source_hashes = source_plan.get("input_hashes")
+        current_hashes = current_plan.get("input_hashes")
+        if not isinstance(source_hashes, Mapping) or not isinstance(current_hashes, Mapping):
+            raise PersistenceError("import plan input hashes are malformed")
+        for field, value in current_hashes.items():
+            if field not in {"planner", "runner"} and source_hashes.get(field) != value:
+                raise PersistenceError(f"import source changed frozen input {field}")
+
+        source_by_key: dict[LogicalOutcomeKey, dict[str, Any]] = {}
+        for row in source_rows:
+            key = LogicalOutcomeKey.from_mapping(row)
+            if key in source_by_key:
+                raise PersistenceError("import source contains duplicate logical outcomes")
+            source_by_key[key] = row
+
+        imported: list[dict[str, Any]] = []
+        for capsule_sha in capsule_shas:
+            key = LogicalOutcomeKey(self.plan.experiment_id, capsule_sha, "spec", 1)
+            if key not in self.plan.spec_keys or key in self._record_map():
+                raise PersistenceError(f"import target key is unavailable: {_case_id(key)}")
+            source_row = source_by_key.get(key)
+            if source_row is None:
+                raise PersistenceError(f"import source has no outcome: {_case_id(key)}")
+            if not (
+                source_row.get("plan_sha256") == source_plan_sha
+                and source_row.get("terminal") is True
+                and source_row.get("terminal_status") == "completed"
+                and source_row.get("apparatus_status") == "clean"
+                and isinstance(source_row.get("accepted_spec"), str)
+                and source_row.get("accepted_spec", "").strip()
+            ):
+                raise PersistenceError(f"import source outcome is not a clean specification: {_case_id(key)}")
+            case = self.prepare_case(key)
+            if case is None:
+                raise PersistenceError(f"import target case was unexpectedly terminal: {_case_id(key)}")
+            source_binding = source_row.get("bindings")
+            if not isinstance(source_binding, Mapping):
+                raise PersistenceError("import source binding is malformed")
+            source_normalized = json.loads(json.dumps(dict(source_binding)))
+            target_normalized = json.loads(json.dumps(dict(case.binding)))
+            for binding in (source_normalized, target_normalized):
+                for field in ("physical_identity", "physical_version", "physical_root"):
+                    binding.pop(field, None)
+            if source_normalized != target_normalized:
+                differing = sorted(
+                    field
+                    for field in set(source_normalized) | set(target_normalized)
+                    if source_normalized.get(field) != target_normalized.get(field)
+                )
+                raise PersistenceError(
+                    f"import source binding differs from current treatment in {differing}: {_case_id(key)}"
+                )
+
+            relative_source = source_binding.get("physical_root")
+            if not isinstance(relative_source, str):
+                raise PersistenceError("import source physical root is malformed")
+            source_case = (source / relative_source).resolve()
+            try:
+                source_case.relative_to(source)
+            except ValueError as exc:
+                raise PersistenceError("import source physical root escapes its run root") from exc
+            if source_case.is_symlink() or not source_case.is_dir():
+                raise PersistenceError("import source physical root is unavailable")
+            for path in source_case.rglob("*"):
+                if opencode_runner._is_reparse_or_symlink(path):  # type: ignore[attr-defined]
+                    raise PersistenceError("import source contains a symlink or reparse point")
+            if (
+                opencode_runner.snapshot_workspace(source_case / "workspace").file_map()
+                != opencode_runner.snapshot_workspace(case.attempt.workspace).file_map()
+                or _config_hash(source_case / "config") != _config_hash(case.attempt.config)
+                or _digest_path(source_case / _PLUGIN_NAME) != _digest_path(case.attempt.plugin_file)
+            ):
+                raise PersistenceError("import source static case inputs are not treatment-equivalent")
+
+            for name in ("data", "cache", "evidence"):
+                source_child = source_case / name
+                target_child = case.attempt.case_root / name
+                if any(target_child.iterdir()):
+                    raise PersistenceError("import target runtime directory is not empty")
+                shutil.copytree(source_child, target_child, dirs_exist_ok=True)
+            for name in ("raw", "audit"):
+                shutil.copytree(source_case / name, case.attempt.case_root / name)
+            for name in ("terminal.json", "metadata.json", "hashes.json", "authoritative.patch"):
+                shutil.copy2(source_case / name, case.attempt.case_root / name)
+            for path in case.attempt.case_root.rglob("*"):
+                if path.is_file() and self.secret_scanner.scan(
+                    path.relative_to(case.attempt.case_root).as_posix(), path.read_bytes()
+                ) is not None:
+                    raise PersistenceError("imported outcome contains credential material")
+
+            transformed = dict(source_row)
+            transformed["plan_sha256"] = self.plan.plan_sha256
+            transformed["bindings"] = dict(case.binding)
+            transformed["model_run_repeated"] = False
+            transformed["imported_outcome"] = {
+                "source_plan_sha256": source_plan_sha,
+                "source_record_sha256": sha256(_json_line(source_row)),
+                "source_physical_identity": source_binding.get("physical_identity"),
+                "target_physical_identity": case.physical_identity,
+                "amendment": "apparatus-only runner and physical-version change",
+            }
+            self._mark_attempted(case)
+            self._append_record(transformed)
+            manifest = {
+                **key.as_mapping(),
+                "plan_sha256": self.plan.plan_sha256,
+                **transformed["imported_outcome"],
+                "target_record_sha256": sha256(_json_line(transformed)),
+            }
+            with self.imported_outcomes_path.open("ab") as handle:
+                handle.write(_json_line(manifest))
+                handle.flush()
+                os.fsync(handle.fileno())
+            imported.append(transformed)
+        return tuple(imported)
+
     def _capsule(self, capsule_sha: str) -> FrozenCapsule:
         for capsule in self.plan.capsules:
             if capsule.capsule_sha == capsule_sha:
@@ -1678,6 +1840,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         runtime_parser.add_argument("--callable-source", default=str(CALLABLE_SOURCE_PATH))
         runtime_parser.add_argument("--image", default=DEFAULT_IMAGE)
 
+    import_parser = sub.add_parser(
+        "import-clean-spec",
+        help="import hash-equivalent clean specification outcomes without another model call",
+    )
+    add_runtime_args(import_parser)
+    import_parser.add_argument("--source-root", required=True)
+    import_parser.add_argument("--capsule-sha", action="append", required=True)
     prepare_parser = sub.add_parser("prepare", help="prepare one local stage; never invokes Docker")
     add_runtime_args(prepare_parser)
     prepare_parser.add_argument("--stage", choices=("spec_tripwire", "spec_remaining", "downstream_tripwire", "downstream_remaining"), required=True)
@@ -1704,6 +1873,20 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(json.dumps({"plan_sha256": plan.plan_sha256, "accounting": controller.audit()}, sort_keys=True, indent=2))
         return 0
     controller = PilotController(plan, args.root, repo=args.repo, auth_file=args.auth_file)
+    if args.command == "import-clean-spec":
+        imported = controller.import_clean_spec_outcomes(args.source_root, args.capsule_sha)
+        print(
+            json.dumps(
+                {
+                    "plan_sha256": plan.plan_sha256,
+                    "imported": len(imported),
+                    "capsule_shas": list(args.capsule_sha),
+                    "model_runs": 0,
+                },
+                sort_keys=True,
+            )
+        )
+        return 0
     if args.command == "prepare":
         cases = controller.prepare_stage(args.stage)
         print(json.dumps({"stage": args.stage, "prepared": len(cases), "plan_sha256": plan.plan_sha256}, sort_keys=True))

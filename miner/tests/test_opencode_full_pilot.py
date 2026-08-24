@@ -510,6 +510,34 @@ def test_explicit_source_repository_does_not_replace_the_harness_root(tmp_path: 
     assert (case.attempt.config / "opencode.json").read_bytes() == expected.read_bytes()
 
 
+def test_clean_spec_import_rebinds_equivalent_outcome_without_model_call(tmp_path: Path):
+    source_runner = FakeRunner()
+    source = _controller(tmp_path / "source", runner=source_runner)
+    source.run_stage("spec_tripwire")
+    key = source.plan.spec_keys[0]
+    source_row = source._record_map()[key]
+    source_case = source.root / source_row["bindings"]["physical_root"]
+    for name in ("raw", "audit"):
+        (source_case / name).mkdir()
+        (source_case / name / "evidence.json").write_text("{}\n", encoding="utf-8")
+    for name in ("terminal.json", "metadata.json", "hashes.json"):
+        (source_case / name).write_text("{}\n", encoding="utf-8")
+    (source_case / "authoritative.patch").write_bytes(b"")
+
+    target_runner = FakeRunner()
+    target = _controller(tmp_path / "target", runner=target_runner)
+    imported = target.import_clean_spec_outcomes(source.root, [key.capsule_sha])
+
+    assert len(imported) == 1
+    assert target_runner.calls == []
+    row = target._record_map()[key]
+    assert row["plan_sha256"] == target.plan.plan_sha256
+    assert row["model_run_repeated"] is False
+    assert row["bindings"]["physical_version"] == pilot.CASE_VERSION
+    assert row["imported_outcome"]["source_plan_sha256"] == source.plan.plan_sha256
+    assert target.imported_outcomes_path.is_file()
+
+
 def test_exact_accounting_rejects_duplicates_and_requires_all_terminal_keys():
     plan = pilot.build_full_pilot_plan()
     rows = [key.as_mapping() | {"terminal": True} for key in plan.logical_keys]
