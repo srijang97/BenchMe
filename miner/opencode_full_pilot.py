@@ -600,7 +600,10 @@ def _git_subject(repo: Path, revision: str) -> str:
     return result.stdout.strip()
 
 
-def _git_source_paths(repo: Path, revision: str) -> tuple[str, ...]:
+def _git_source_paths(repo: Path, revision: str, source_roots: Sequence[str]) -> tuple[str, ...]:
+    roots = tuple(sorted(set(source_roots)))
+    if not roots or any(PurePosixPath(root).parts != (root,) or not _safe_source_path(root) for root in roots):
+        raise StageStopped("frozen source roots are invalid")
     result = subprocess.run(
         ["git", "-C", str(repo), "ls-tree", "-r", "-z", revision],
         check=False,
@@ -615,7 +618,11 @@ def _git_source_paths(repo: Path, revision: str) -> tuple[str, ...]:
         metadata, raw_path = raw_entry.split(b"\t", 1)
         mode, _kind, _object_id = metadata.split()
         path = raw_path.decode("utf-8")
-        if mode in {b"100644", b"100755"} and _safe_source_path(path):
+        if (
+            mode in {b"100644", b"100755"}
+            and _safe_source_path(path)
+            and PurePosixPath(path).parts[0] in roots
+        ):
             paths.append(path)
     if not paths:
         raise StageStopped(f"git parent {revision[:12]} has no safe source files")
@@ -681,17 +688,16 @@ def _render_spec_regions(repo: Path, capsule: FrozenCapsule, source: Mapping[str
         changed = _git_changed_added_lines(repo, capsule.parent_sha, capsule.capsule_sha, path)
         enclosing = regions.enclosing_regions(text, changed)
         if not enclosing:
-            raise StageStopped(f"spec source has no enclosing region: {path}")
+            continue
         rendered = regions.render_region(text, enclosing, changed=changed)
         chunks.append(f"### FILE: {path}\n{rendered}" if len(code_paths) > 1 else rendered)
-    if not chunks:
-        raise StageStopped(f"spec source has no source-only context for {capsule.capsule_sha}")
     return "\n".join(chunks)
 
 
 def _default_source_loader(repo: Path) -> Callable[[FrozenCapsule], SourceBundle]:
     def load(capsule: FrozenCapsule) -> SourceBundle:
-        parent_paths = _git_source_paths(repo, capsule.parent_sha)
+        source_roots = tuple(sorted({PurePosixPath(path).parts[0] for path in capsule.source_files}))
+        parent_paths = _git_source_paths(repo, capsule.parent_sha, source_roots)
         buggy = {path: _git_bytes(repo, capsule.parent_sha, path) for path in parent_paths}
         _tests, listed_code_paths = validate.split_paths(capsule.source_files)
         code_paths = tuple(path for path in listed_code_paths if path in buggy)

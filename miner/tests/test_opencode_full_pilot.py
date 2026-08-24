@@ -425,6 +425,58 @@ def test_auth_string_values_scan_credentials_but_not_auth_metadata():
     assert "api" not in values
 
 
+def test_spec_regions_skip_a_changed_path_without_an_enclosing_region(monkeypatch):
+    capsule = pilot.FrozenCapsule(
+        row_index=1,
+        capsule_sha="a" * 40,
+        parent_sha="b" * 40,
+        source_files=("src/deleted_only.py", "src/changed.py"),
+        source_row_sha256="c" * 64,
+    )
+    source = {
+        "src/deleted_only.py": b"VALUE = 1\n",
+        "src/changed.py": b"def value():\n    return 1\n",
+    }
+
+    monkeypatch.setattr(
+        pilot,
+        "_git_changed_added_lines",
+        lambda _repo, _parent, _child, path: [] if path.endswith("deleted_only.py") else [2],
+    )
+
+    rendered = pilot._render_spec_regions(
+        Path("unused"),
+        capsule,
+        source,
+        ("src/deleted_only.py", "src/changed.py"),
+    )
+
+    assert "src/deleted_only.py" not in rendered
+    assert "### FILE: src/changed.py" in rendered
+    assert "return 1" in rendered
+
+
+def test_git_source_paths_are_limited_to_the_frozen_changed_source_roots(monkeypatch):
+    tree = b"\0".join(
+        (
+            b"100644 blob " + b"1" * 40 + b"\tpydantic/main.py",
+            b"100644 blob " + b"2" * 40 + b"\tpydantic/_internal/helper.py",
+            b"100644 blob " + b"3" * 40 + b"\tdocs/contributing.md",
+            b"100644 blob " + b"4" * 40 + b"\tREADME.md",
+            b"100644 blob " + b"5" * 40 + b"\ttests/test_main.py",
+        )
+    ) + b"\0"
+    monkeypatch.setattr(
+        pilot.subprocess,
+        "run",
+        lambda *args, **kwargs: SimpleNamespace(returncode=0, stdout=tree),
+    )
+
+    paths = pilot._git_source_paths(Path("unused"), "a" * 40, ("pydantic",))
+
+    assert paths == ("pydantic/_internal/helper.py", "pydantic/main.py")
+
+
 def test_exact_accounting_rejects_duplicates_and_requires_all_terminal_keys():
     plan = pilot.build_full_pilot_plan()
     rows = [key.as_mapping() | {"terminal": True} for key in plan.logical_keys]
