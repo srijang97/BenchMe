@@ -154,8 +154,9 @@ Freeze these identities before the first benchmark call:
 - exact step ceiling, wall deadline, attempt/retry policy, and concurrency;
 - the 186 logical keys and their deterministic case order.
 
-Each terminal row records one attempt and zero retries plus prompt/config/tree
-hashes, raw stdout/stderr, parsed JSON events, session ID/export, guard events,
+Each terminal row records one controller attempt and zero controller retries,
+plus any OpenCode/provider-internal retry events, prompt/config/tree hashes,
+raw stdout/stderr, parsed JSON events, session ID/export, guard events,
 before/after manifests, authoritative patch, tool calls, model steps, finish
 reason, tokens, cache tokens, latency, exported cost, and structural status.
 Raw artifacts and attempted physical run roots are append-only. A pre-outcome

@@ -24,7 +24,8 @@ BenchMe `patchrun.py` validator.
 
 - Exact frozen workload: 30 specification, 36 alternate, 120 semantic, 186
   terminal logical rows.
-- Model: `opencode-go/deepseek-v4-flash`; attempts=1; retries=0.
+- Model: `opencode-go/deepseek-v4-flash`; controller attempts=1 and controller
+  retries=0. Persist and report any internal OpenCode/provider retry event.
 - Agentic envelope: steps=32, output tokens=16,384 per response, wall
   timeout=1,800 seconds, jobs=4 for the live three-capsule and full panels.
 - Fresh OpenCode specifications are frozen before alternate scheduling. Never
@@ -200,7 +201,8 @@ BenchMe `patchrun.py` validator.
    before dispatch and verify the remaining call set is exact.
 3. Continue untouched alternate and semantic keys at jobs=4. Never rerun a key
    from the three-capsule subset or a completed later batch.
-4. Require exact 186-row accounting, one attempt, zero retries, complete raw and
+4. Require exact 186-row accounting, one controller attempt, zero controller
+   retries, explicit internal retry counts, complete raw and
    terminal evidence, and no unsafe tool/write event. Stop all child processes.
 
 ## Task 8: External Validation, Comparison, and Final Report
