@@ -80,7 +80,7 @@ def _json_output(attempt: opencode_runner.OpenCodeAttempt, command: tuple[str, .
             + b"\n"
         )
     if command == ("debug", "agent", "benchme"):
-        return b'{"agent":"benchme","model":"opencode-go/deepseek-v4-flash"}\n'
+        return b'{"name":"benchme","model":{"modelID":"deepseek-v4-flash","providerID":"opencode-go"},"steps":32}\n'
     if command == ("auth", "list"):
         return b'{"provider":"opencode-go","type":"api","key":"credential-value"}\n'
     if command == ("models", "opencode-go"):
@@ -267,3 +267,53 @@ def test_ops_wrapper_exports_only_the_preflight_cli():
     from ops.opencode import run_preflight as wrapper
 
     assert wrapper.main is preflight.main
+
+
+def test_version_parser_accepts_the_exact_plain_cli_shape():
+    assert preflight._parse_output_fields("opencode --version", b"1.18.15\n") == {
+        "version": "1.18.15"
+    }
+
+
+def test_preflight_physical_version_is_explicit_and_changes_root_and_identity(tmp_path: Path):
+    auth = tmp_path / "auth.json"
+    auth.write_text('{"opencode-go":{"type":"api","key":"credential-value"}}', encoding="utf-8")
+
+    attempts = preflight.prepare_preflight_attempts(
+        tmp_path / "evidence",
+        repo_root=REPO,
+        auth_file=auth,
+        physical_version="v2",
+    )
+
+    assert {attempt.case_root.name for attempt in attempts} == {"case-v2"}
+    assert {attempt.logical_key for attempt in attempts} == {
+        "opencode-preflight:none:v2",
+        "opencode-preflight:source_edit:v2",
+    }
+
+
+def test_debug_agent_parser_accepts_the_exact_1_18_15_model_object_shape():
+    payload = {
+        "name": "benchme",
+        "mode": "primary",
+        "model": {"modelID": "deepseek-v4-flash", "providerID": "opencode-go"},
+        "steps": 32,
+        "tools": {"read": False, "glob": False, "grep": False, "edit": False},
+        "permission": [
+            {"action": "deny", "pattern": "*", "permission": "*"},
+            {"action": "deny", "pattern": "*", "permission": "external_directory"},
+        ],
+    }
+
+    fields = preflight._parse_output_fields(
+        "opencode debug agent benchme",
+        json.dumps(payload).encode("utf-8"),
+    )
+
+    assert fields == {
+        "agent": "benchme",
+        "model": "opencode-go/deepseek-v4-flash",
+        "provider": "opencode-go",
+        "steps": 32,
+    }

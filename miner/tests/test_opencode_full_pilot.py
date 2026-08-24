@@ -272,7 +272,9 @@ def test_alternate_and_semantic_cases_reuse_source_only_contracts_and_bind_hashe
     assert "REFERENCE SOURCE DIFF:" in semantic.attempt.prompt.decode()
     assert controller.plan.semantic_angles[0] in semantic.attempt.prompt.decode()
     assert "ACCEPTED BEHAVIOURAL SPECIFICATION" not in semantic.attempt.prompt.decode()
-    assert semantic.binding["reference_diff_sha256"] == pilot.sha256(semantic.binding["reference_diff"].encode())
+    assert semantic.binding["reference_diff_sha256"] == semantic.source_bundle.reference_diff_sha256
+    assert "reference_diff" not in alternate.binding
+    assert "reference_diff" not in semantic.binding
 
 
 def test_downstream_preparation_is_barred_until_all_specs_and_fresh_handoff(tmp_path: Path):
@@ -514,6 +516,75 @@ def test_hash_bound_handoff_and_prepared_source_case_survive_fresh_controller_re
     reused = second.prepare_stage("downstream_tripwire")
     assert len(reused) == len(prepared)
     assert second._load_handoff() is not None
+
+
+def test_handoff_rows_are_cross_checked_against_the_terminal_spec_ledger(tmp_path: Path):
+    controller = _controller(tmp_path, runner=FakeRunner())
+    _complete_specs(controller)
+    payload = json.loads(controller.handoff_path.read_text(encoding="utf-8"))
+    payload["rows"][0]["binding_sha256"] = "0" * 64
+    unsigned = dict(payload)
+    unsigned.pop("handoff_sha256")
+    payload["handoff_sha256"] = pilot.sha256(pilot._json_line(unsigned))
+    controller.handoff_path.write_bytes(pilot._json_line(payload))
+
+    resumed = _controller(tmp_path, runner=FakeRunner())
+    with pytest.raises(pilot.PersistenceError, match="ledger binding"):
+        resumed._load_handoff()
+
+
+def test_secondary_workspace_audit_rejects_an_empty_directory_creation(tmp_path: Path):
+    class EmptyDirectoryRunner(FakeRunner):
+        def run(self, attempt):
+            result = super().run(attempt)
+            if attempt.logical_key.split(":")[-2] != "spec":
+                (attempt.workspace / "unexpected-empty-directory").mkdir()
+            return result
+
+    controller = _controller(tmp_path, runner=FakeRunner())
+    _complete_specs(controller)
+    controller.runner = EmptyDirectoryRunner()
+
+    with pytest.raises(pilot.StageStopped, match="workspace safety"):
+        controller.run_stage("downstream_tripwire")
+
+
+def test_run_stage_cli_exposes_the_explicit_freeze_handoff_gate(monkeypatch, tmp_path: Path, capsys):
+    plan = pilot.build_full_pilot_plan()
+    observed: list[str] = []
+
+    class FakeController:
+        def __init__(self, supplied_plan, *args, **kwargs):
+            assert supplied_plan.plan_sha256 == plan.plan_sha256
+
+        def run_stage(self, stage):
+            observed.append(stage)
+            return pilot.FreshSpecHandoff(
+                tmp_path / "fresh-spec-handoff.json",
+                "f" * 64,
+                plan.plan_sha256,
+                (),
+                (),
+            )
+
+    monkeypatch.setattr(pilot, "build_full_pilot_plan", lambda *args, **kwargs: plan)
+    monkeypatch.setattr(pilot, "PilotController", FakeController)
+
+    assert pilot.main(
+        [
+            "run-stage",
+            "--root",
+            str(tmp_path / "run"),
+            "--auth-file",
+            str(tmp_path / "auth.json"),
+            "--repo",
+            str(tmp_path / "repo"),
+            "--stage",
+            "freeze_handoff",
+        ]
+    ) == 0
+    assert observed == ["freeze_handoff"]
+    assert json.loads(capsys.readouterr().out)["handoff_sha256"] == "f" * 64
 
 
 def test_runner_exception_is_persistently_attempted_and_never_retried(tmp_path: Path):

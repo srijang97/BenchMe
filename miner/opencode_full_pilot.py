@@ -766,7 +766,7 @@ def _validate_case_layout(case_root: Path) -> tuple[Path, Path, Path, Path, Path
     return tuple(required[name] for name in ("workspace", "config", "data", "cache", "evidence", _PLUGIN_NAME))  # type: ignore[return-value]
 
 
-def _accepted_spec(text: Any, reference_diff: str, source_bundle: SourceBundle) -> tuple[str | None, str, tuple[str, ...]]:
+def _accepted_spec(text: Any, source_bundle: SourceBundle) -> tuple[str | None, str, tuple[str, ...]]:
     if not isinstance(text, str):
         return None, "unparseable", ()
     validation = validate_response.validate(text, "spec")
@@ -1007,8 +1007,6 @@ class PilotController:
             "reference_diff_sha256": bundle.reference_diff_sha256 if bundle is not None else None,
             "reference_touched_paths": tuple(bundle.allowed_write_paths) if bundle is not None else (),
         }
-        if bundle is not None:
-            binding["reference_diff"] = bundle.reference_source_diff
         attempt = opencode_runner.OpenCodeAttempt(
             logical_key=_case_id(key),
             prompt=prompt_bytes,
@@ -1144,6 +1142,25 @@ class PilotController:
                 raise PersistenceError("fresh specification handoff row order is not canonical")
             if row.get("spec_text") is not None and row.get("spec_text_sha256") != sha256(row["spec_text"]):
                 raise PersistenceError("fresh specification handoff specification hash is invalid")
+        records = self._record_map()
+        for index, row in enumerate(rows, 1):
+            key = self.plan.spec_keys[index - 1]
+            terminal = records.get(key)
+            if terminal is None:
+                raise PersistenceError("fresh specification handoff has no terminal specification ledger row")
+            expected = {
+                "terminal_status": terminal.get("terminal_status"),
+                "spec_text": terminal.get("accepted_spec"),
+                "spec_text_sha256": sha256(terminal["accepted_spec"]) if terminal.get("accepted_spec") is not None else None,
+                "spec_validation_reason": terminal.get("spec_validation_reason"),
+                "spec_leaks": list(terminal.get("spec_leaks", ())),
+                "prompt_sha256": terminal["bindings"]["prompt_sha256"],
+                "reference_diff_sha256": terminal["bindings"].get("reference_diff_sha256"),
+                "capsule_source_row_sha256": next(c.source_row_sha256 for c in self.plan.capsules if c.capsule_sha == key.capsule_sha),
+                "binding_sha256": sha256(_canonical_json(terminal["bindings"])),
+            }
+            if any(row.get(field) != value for field, value in expected.items()):
+                raise PersistenceError("fresh specification handoff ledger binding mismatch")
         self._handoff = FreshSpecHandoff(self.handoff_path, sha256(raw), self.plan.plan_sha256, order, tuple(dict(row) for row in rows))
         return self._handoff
 
@@ -1403,7 +1420,7 @@ class PilotController:
         if key.family != "spec":
             record["structural_status"] = structural_status
         if key.family == "spec" and parsed is not None and isinstance(getattr(parsed, "final_text", None), str):
-            spec_text, reason, leaks = _accepted_spec(parsed.final_text, case.binding.get("reference_diff", ""), case.source_bundle)  # type: ignore[arg-type]
+            spec_text, reason, leaks = _accepted_spec(parsed.final_text, case.source_bundle)  # type: ignore[arg-type]
             record["spec_validation_reason"] = reason
             record["spec_leaks"] = list(leaks)
             if spec_text is None:
@@ -1422,51 +1439,34 @@ class PilotController:
         record.pop("raw_response", None)
         return record
 
-    def _finish_case(self, case: PreparedCase, runner_record: Mapping[str, Any], parsed: Any | None) -> dict[str, Any]:
+    def _finish_case(
+        self,
+        case: PreparedCase,
+        runner_record: Mapping[str, Any],
+        parsed: Any | None,
+        before_snapshot: opencode_runner.WorkspaceSnapshot,
+    ) -> dict[str, Any]:
         key = case.key
-        if key.family == "spec":
-            before_hash = _empty_workspace_tree_sha256()
-            after_hash = _empty_workspace_tree_sha256()
-            structural = "no_change"
-            patch = ""
-        else:
-            try:
-                before_snapshot = opencode_runner.snapshot_workspace(case.attempt.workspace)
-                # The runner normally writes its own terminal/audit artifacts but
-                # its workspace is the only model-visible tree; audit it again.
-                before_hash = case.binding["source_tree_sha256"]
-                after_hash = before_snapshot.tree_sha256
-                before_files = dict(case.source_bundle.buggy_parent_source if key.family == "alternate" else case.source_bundle.gold_applied_source)  # type: ignore[union-attr]
-                before_manifest = _tree_hash(before_files)
-                if before_manifest != before_hash:
-                    raise PersistenceError(f"case preimage hash mismatch for {_case_id(key)}")
-                # The runner's immutable source tree hash is authoritative for
-                # the actual before state. Construct a synthetic snapshot for
-                # source-only fakes by re-reading the staged tree instead of
-                # trusting model-returned status fields.
-                after_files = before_snapshot.file_map()
-                changed = tuple(sorted(path for path, content in after_files.items() if before_files.get(path) != content))
-                missing = set(before_files) - set(after_files)
-                created = set(after_files) - set(before_files)
-                if missing or created:
-                    raise opencode_runner.WorkspaceAuditError(f"created/deleted workspace paths: {sorted(created)}, {sorted(missing)}")
-                forbidden = sorted(set(changed) - set(case.attempt.write_allowlist))
-                if forbidden:
-                    raise opencode_runner.WorkspaceAuditError(f"forbidden changed workspace paths: {forbidden}")
-                if not changed:
-                    structural = "no_change"
-                    patch = ""
-                else:
-                    structural = "changed"
-                    patch_parts: list[str] = []
-                    for path in changed:
-                        old = before_files[path].decode("utf-8").splitlines(keepends=True)
-                        new = after_files[path].decode("utf-8").splitlines(keepends=True)
-                        patch_parts.append(f"diff --git a/{path} b/{path}\n")
-                        patch_parts.extend(difflib.unified_diff(old, new, fromfile=f"a/{path}", tofile=f"b/{path}", n=3))
-                    patch = "".join(patch_parts)
-            except (OSError, ValueError, opencode_runner.WorkspaceAuditError) as exc:
-                raise StageStopped(f"workspace safety/audit failure for {_case_id(key)}") from exc
+        try:
+            expected_files = {} if key.family == "spec" else dict(
+                case.source_bundle.buggy_parent_source
+                if key.family == "alternate"
+                else case.source_bundle.gold_applied_source
+            )  # type: ignore[union-attr]
+            if before_snapshot.file_map() != expected_files:
+                raise opencode_runner.WorkspaceAuditError("case preimage files do not match the frozen source tree")
+            after_snapshot = opencode_runner.snapshot_workspace(case.attempt.workspace)
+            audit = opencode_runner.audit_workspace_change(
+                before_snapshot,
+                after_snapshot,
+                case.attempt.write_allowlist,
+            )
+            before_hash = audit.before_tree_sha256
+            after_hash = audit.after_tree_sha256
+            structural = audit.status
+            patch = audit.authoritative_diff
+        except (OSError, ValueError, opencode_runner.WorkspaceAuditError) as exc:
+            raise StageStopped(f"workspace safety/audit failure for {_case_id(key)}") from exc
         record = self._record_for_result(
             case,
             runner_record,
@@ -1534,9 +1534,10 @@ class PilotController:
 
         def execute(case: PreparedCase) -> tuple[str, dict[str, Any]]:
             self._validate_case_binding(case)
+            before_snapshot = opencode_runner.snapshot_workspace(case.attempt.workspace)
             self._mark_attempted(case)
             runner_record, parsed = self._runner_call(case)
-            return _case_id(case.key), self._finish_case(case, runner_record, parsed)
+            return _case_id(case.key), self._finish_case(case, runner_record, parsed, before_snapshot)
 
         # Batches retain the frozen plan order while keeping the live bound at
         # four workers. No retry path exists around either worker or persistence.
@@ -1678,7 +1679,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     prepare_parser.add_argument("--stage", choices=("spec_tripwire", "spec_remaining", "downstream_tripwire", "downstream_remaining"), required=True)
     run_parser = sub.add_parser("run-stage", help="run one explicitly selected stage")
     add_runtime_args(run_parser)
-    run_parser.add_argument("--stage", choices=("spec_tripwire", "spec_remaining", "downstream_tripwire", "downstream_remaining"), required=True)
+    run_parser.add_argument(
+        "--stage",
+        choices=("spec_tripwire", "spec_remaining", "freeze_handoff", "downstream_tripwire", "downstream_remaining"),
+        required=True,
+    )
     audit_parser = sub.add_parser("audit", help="audit persisted terminal accounting")
     audit_parser.add_argument("--root", required=True)
     audit_parser.add_argument("--repo", required=True)

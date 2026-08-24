@@ -45,7 +45,6 @@ _VERSION_RE = re.compile(r"\b(?:OpenCode\s+v?|version\s*[:=]?\s*v?)(\d+\.\d+\.\d
 _MODEL_RE = re.compile(r"\b(opencode-go/[A-Za-z0-9._-]+)\b")
 _SAFE_VALUE_RE = re.compile(r"^[A-Za-z0-9._:/-]{1,256}$")
 _RECORD_NAME = "preflight.json"
-_CASE_NAME = "case-v1"
 _EXPECTED_CASE_CHILDREN = frozenset({"workspace", "config", "data", "cache", "evidence", "benchme-guard.js"})
 
 
@@ -320,10 +319,32 @@ def _parse_output_fields(command: str, payload: bytes) -> dict[str, Any]:
         if version is None:
             match = _VERSION_RE.search(text)
             version = match.group(1) if match else None
+        if version is None and re.fullmatch(r"\d+\.\d+\.\d+", text.strip()):
+            version = text.strip()
         if version is None or not isinstance(version, str) or re.fullmatch(r"\d+\.\d+\.\d+", version) is None:
             raise PreflightParseError("OpenCode version is missing")
         fields["version"] = version
         return fields
+    if command == "opencode debug agent benchme":
+        if root is None:
+            raise PreflightParseError("OpenCode agent debug output is not a JSON object")
+        raw_model = root.get("model")
+        if not isinstance(raw_model, Mapping):
+            raise PreflightParseError("OpenCode agent model identity is malformed")
+        provider = raw_model.get("providerID")
+        model_id = raw_model.get("modelID")
+        if not isinstance(provider, str) or not isinstance(model_id, str):
+            raise PreflightParseError("OpenCode agent model identity is incomplete")
+        agent = root.get("name")
+        steps = root.get("steps")
+        if not isinstance(steps, int) or isinstance(steps, bool):
+            raise PreflightParseError("OpenCode agent step budget is malformed")
+        return {
+            "agent": _safe_string(agent, "agent"),
+            "model": f"{_safe_string(provider, 'provider')}/{_safe_string(model_id, 'model')}",
+            "provider": _safe_string(provider, "provider"),
+            "steps": steps,
+        }
     fields = _extract_common_fields(root, text)
     if command == "opencode models opencode-go":
         models: list[str] = []
@@ -700,16 +721,26 @@ def _install_frozen_file(source: Path, destination: Path) -> None:
         os.fsync(handle.fileno())
 
 
-def _prepare_profile_root(output_root: Path, repo_root: Path, auth_file: Path, profile: str, image: str) -> opencode_runner.OpenCodeAttempt:
+def _prepare_profile_root(
+    output_root: Path,
+    repo_root: Path,
+    auth_file: Path,
+    profile: str,
+    image: str,
+    physical_version: str,
+) -> opencode_runner.OpenCodeAttempt:
     if profile not in PROFILE_ORDER:
         raise PreflightError(f"unknown preflight tool profile: {profile}")
+    if re.fullmatch(r"v[1-9][0-9]*", physical_version) is None:
+        raise PreflightError("preflight physical version must be v followed by a positive integer")
+    case_name = f"case-{physical_version}"
     profile_root = output_root / profile
     profile_root.mkdir(parents=True, exist_ok=True)
-    allowed_profile_entries = {_CASE_NAME, _RECORD_NAME}
+    allowed_profile_entries = {case_name, _RECORD_NAME}
     actual_profile_entries = {child.name for child in profile_root.iterdir()}
     if not actual_profile_entries <= allowed_profile_entries:
         raise PreflightError(f"preflight profile root contains an unexpected entry: {profile}")
-    case_root = profile_root / _CASE_NAME
+    case_root = profile_root / case_name
     case_root.mkdir(exist_ok=True)
     config = case_root / "config"
     workspace = case_root / "workspace"
@@ -740,7 +771,7 @@ def _prepare_profile_root(output_root: Path, repo_root: Path, auth_file: Path, p
         pass
     else:
         raise PreflightError("auth path must remain outside the preflight output root")
-    logical_key = f"opencode-preflight:{profile}:v1"
+    logical_key = f"opencode-preflight:{profile}:{physical_version}"
     return opencode_runner.OpenCodeAttempt(
         logical_key=logical_key,
         prompt=b"",
@@ -766,12 +797,16 @@ def prepare_preflight_attempts(
     repo_root: str | Path | None = None,
     auth_file: str | Path,
     image: str = pilot.DEFAULT_IMAGE,
+    physical_version: str = "v1",
 ) -> tuple[opencode_runner.OpenCodeAttempt, ...]:
     root = Path(output_root).resolve()
     repo = _repo_root(repo_root)
     auth = Path(auth_file).resolve()
     root.mkdir(parents=True, exist_ok=True)
-    return tuple(_prepare_profile_root(root, repo, auth, profile, image) for profile in PROFILE_ORDER)
+    return tuple(
+        _prepare_profile_root(root, repo, auth, profile, image, physical_version)
+        for profile in PROFILE_ORDER
+    )
 
 
 def _summary_payload(plan: pilot.FullPilotPlan) -> dict[str, Any]:
@@ -797,6 +832,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     debug_parser.add_argument("--output-root", required=True)
     debug_parser.add_argument("--repo", default=str(Path(__file__).resolve().parents[1]))
     debug_parser.add_argument("--image", default=pilot.DEFAULT_IMAGE)
+    debug_parser.add_argument("--physical-version", default="v1")
     args = parser.parse_args(argv)
 
     repo = _repo_root(args.repo)
@@ -813,7 +849,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     except BaseException as exc:
         raise PreflightError(f"auth path could not provide scanner values: {type(exc).__name__}") from exc
     scanner = opencode_runner.ExactValueScanner(auth_values)
-    attempts = prepare_preflight_attempts(args.output_root, repo_root=repo, auth_file=auth_path, image=args.image)
+    attempts = prepare_preflight_attempts(
+        args.output_root,
+        repo_root=repo,
+        auth_file=auth_path,
+        image=args.image,
+        physical_version=args.physical_version,
+    )
     profiles: dict[str, Any] = {}
     for attempt in attempts:
         path = Path(args.output_root).resolve() / attempt.tool_profile / _RECORD_NAME
