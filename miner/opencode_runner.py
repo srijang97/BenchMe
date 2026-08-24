@@ -278,7 +278,7 @@ def _parse_tool_part(part: Mapping[str, Any], *, field: str) -> OpenCodeToolCall
     if raw_path is None:
         raw_path = tool_input.get("path")
     path = None if raw_path is None else _text(raw_path, f"{field}.state.input.path")
-    relative_path = None
+    relative_path = "." if path is None and tool in {"glob", "grep"} else None
     if path is not None:
         try:
             if path.startswith("/workspace"):
@@ -1438,6 +1438,12 @@ def _validate_guard_evidence(value: bytes, parsed: OpenCodeResult) -> None:
         parsed_keys.add(key)
         decision = decisions.get(key)
         if decision is None:
+            if parsed_tool.tool not in OPEN_CODE_NATIVE_TOOLS and parsed_tool.state == "error":
+                # OpenCode rejects disabled or unknown tools before invoking
+                # tool.execute.before, so the guard hook cannot emit a row.
+                # Only terminal errors are admissible; any completed unknown
+                # tool remains a parse failure above.
+                continue
             raise EvidenceError("guard evidence is missing a terminal tool decision")
         guard_decision, guard_tool, guard_path = decision
         denied_unknown_tool = (

@@ -1180,6 +1180,50 @@ def test_guard_unknown_identity_correlates_with_a_denied_noncontract_tool(tmp_pa
     assert result.parsed.tools[0].state == "error"
 
 
+def test_runner_accepts_noncontract_tool_rejected_before_guard_hook(tmp_path):
+    attempt = _attempt(tmp_path)
+    events = copy.deepcopy(_run_events())
+    exported = copy.deepcopy(_export_payload())
+    for tool in (events[2]["part"], exported["messages"][1]["parts"][2]):
+        tool["tool"] = "finish_edit"
+        tool["state"]["status"] = "error"
+        tool["state"]["error"] = 'Tool "finish_edit" not found'
+        tool["state"]["input"] = {"status": "completed"}
+
+    def fake_process(argv, **kwargs):
+        if "export" in argv:
+            return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(exported).encode(), stderr=b"")
+        _write_guard(argv, [])
+        return subprocess.CompletedProcess(argv, 0, stdout=_jsonl(events), stderr=b"")
+
+    result = OpenCodeRunner(process_runner=fake_process).run(attempt)
+
+    assert result.record["terminal_status"] == "completed"
+    assert result.parsed is not None and result.parsed.tools[0].tool == "finish_edit"
+    assert result.parsed.tools[0].state == "error"
+
+
+def test_runner_correlates_omitted_search_path_with_workspace_root(tmp_path):
+    attempt = _attempt(tmp_path)
+    events = copy.deepcopy(_run_events())
+    exported = copy.deepcopy(_export_payload())
+    for tool in (events[2]["part"], exported["messages"][1]["parts"][2]):
+        tool["tool"] = "glob"
+        tool["state"]["input"] = {"pattern": "**/*.py"}
+
+    def fake_process(argv, **kwargs):
+        if "export" in argv:
+            return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(exported).encode(), stderr=b"")
+        _write_guard(argv, [_guard_event(tool="glob", path=".")])
+        return subprocess.CompletedProcess(argv, 0, stdout=_jsonl(events), stderr=b"")
+
+    result = OpenCodeRunner(process_runner=fake_process).run(attempt)
+
+    assert result.record["terminal_status"] == "completed"
+    assert result.parsed is not None and result.parsed.tools[0].path is None
+    assert result.parsed.tools[0].relative_path == "."
+
+
 def test_runner_correlates_the_approved_plugins_empty_root_path_with_workspace_root(tmp_path):
     attempt = _attempt(tmp_path)
     events = copy.deepcopy(_run_events())
