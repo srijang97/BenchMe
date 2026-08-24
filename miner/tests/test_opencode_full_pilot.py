@@ -489,6 +489,25 @@ def test_default_source_loader_fails_fast_when_the_explicit_repository_is_missin
         )
 
 
+def test_explicit_source_repository_does_not_replace_the_harness_root(tmp_path: Path):
+    source_repo = tmp_path / "clean-source"
+    source_repo.mkdir()
+    controller = pilot.PilotController(
+        pilot.build_full_pilot_plan(),
+        tmp_path / "run",
+        repo=source_repo,
+        auth_file=_auth(tmp_path),
+        runner=FakeRunner(),
+        source_loader=_source_loader,
+    )
+
+    case = controller.prepare_case(controller.plan.logical_keys[0])
+
+    assert case is not None
+    expected = Path(__file__).resolve().parents[2] / "ops" / "opencode" / "config-spec" / "opencode.json"
+    assert (case.attempt.config / "opencode.json").read_bytes() == expected.read_bytes()
+
+
 def test_exact_accounting_rejects_duplicates_and_requires_all_terminal_keys():
     plan = pilot.build_full_pilot_plan()
     rows = [key.as_mapping() | {"terminal": True} for key in plan.logical_keys]

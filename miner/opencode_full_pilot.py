@@ -43,6 +43,7 @@ except ImportError:  # pragma: no cover
 
 
 EXPERIMENT_ID = "opencode-go-full-30-pilot-v1"
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
 CAPSULE_SOURCE_PATH = Path(__file__).resolve().parents[1] / "docs" / "miner" / "2026-08-15-pilot-capsules.json"
 CALLABLE_SOURCE_PATH = Path(__file__).resolve().parents[1] / "docs" / "miner" / "2026-08-19-qwen-paired-alternate-specs.json"
 CAPSULE_SOURCE_SHA256 = "2cae61af922b0c56aa17aac65d520e06c78f2c9f125b8e59d6389cf23989549e"
@@ -820,6 +821,7 @@ class PilotController:
         root: str | Path,
         *,
         repo: str | Path = REPO,
+        project_root: str | Path = PROJECT_ROOT,
         auth_file: str | Path | None = None,
         auth_json: str | None = None,
         runner: Any | None = None,
@@ -828,6 +830,7 @@ class PilotController:
         self.plan = plan
         self.root = Path(root)
         self.repo = Path(repo).resolve()
+        self.project_root = Path(project_root).resolve()
         if source_loader is None and not self.repo.is_dir():
             raise FileNotFoundError(f"source repository is missing: {self.repo}")
         self.auth_file = Path(auth_file).resolve() if auth_file is not None else None
@@ -937,7 +940,7 @@ class PilotController:
 
     def _config_path(self, profile: str) -> Path:
         name = "config-spec" if profile == "none" else "config"
-        return self.repo / "ops" / "opencode" / name
+        return self.project_root / "ops" / "opencode" / name
 
     def _prepare_root(
         self,
@@ -956,7 +959,7 @@ class PilotController:
             raise ValueError("an external auth_file is required before preparing a model case")
         case_root = self._case_root(key)
         config_source = self._config_path(profile)
-        plugin_source = self.repo / "ops" / "opencode" / _PLUGIN_NAME
+        plugin_source = self.project_root / "ops" / "opencode" / _PLUGIN_NAME
         if case_root.exists():
             workspace, config, data, cache, evidence, plugin = _validate_case_layout(case_root)
             if any(data.iterdir()) or any(cache.iterdir()) or any(evidence.iterdir()):
