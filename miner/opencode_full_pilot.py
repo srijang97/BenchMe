@@ -174,6 +174,13 @@ class FrozenCallableIdentity:
     parent_sha: str
     source_files: tuple[str, ...]
     code_path_count: int
+    alternate_slots: tuple[int, ...] = (1, 2)
+
+    def __post_init__(self) -> None:
+        slots = tuple(self.alternate_slots)
+        if not slots or slots != tuple(range(1, len(slots) + 1)):
+            raise ValueError("alternate slots must be contiguous and start at one")
+        object.__setattr__(self, "alternate_slots", slots)
 
     def as_mapping(self) -> dict[str, Any]:
         return {
@@ -182,7 +189,7 @@ class FrozenCallableIdentity:
             "parent_sha": self.parent_sha,
             "source_files": list(self.source_files),
             "code_path_count": self.code_path_count,
-            "alternate_slots": [1, 2],
+            "alternate_slots": list(self.alternate_slots),
         }
 
 
@@ -275,6 +282,7 @@ class FullPilotPlan:
     input_hashes: Mapping[str, str]
     tripwire_capsule_shas: tuple[str, ...]
     tripwire_callable_capsule_shas: tuple[str, ...]
+    tripwire_downstream_capsule_shas: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "capsules", tuple(self.capsules))
@@ -285,6 +293,7 @@ class FullPilotPlan:
         object.__setattr__(self, "jobs", MappingProxyType(dict(self.jobs)))
         object.__setattr__(self, "treatment", MappingProxyType({key: MappingProxyType(dict(value)) for key, value in self.treatment.items()}))
         object.__setattr__(self, "input_hashes", MappingProxyType(dict(self.input_hashes)))
+        object.__setattr__(self, "tripwire_downstream_capsule_shas", tuple(self.tripwire_downstream_capsule_shas))
 
     @property
     def plan_sha256(self) -> str:
@@ -337,6 +346,8 @@ class FullPilotPlan:
             "candidate_bases": {"alternate": "parent", "semantic": "gold"},
             "stage_order": list(STAGE_ORDER),
         }
+        if self.tripwire_downstream_capsule_shas:
+            payload["tripwire_downstream_capsules"] = list(self.tripwire_downstream_capsule_shas)
         if include_plan_hash:
             payload["plan_sha256"] = self.plan_sha256
         return payload
@@ -345,13 +356,19 @@ class FullPilotPlan:
         return _canonical_json(self.to_mapping())
 
 
-def _load_capsules(path: Path) -> tuple[FrozenCapsule, ...]:
-    if _digest_path(path) != CAPSULE_SOURCE_SHA256:
-        raise ValueError("capsule source hash does not match the frozen historical source")
+def _load_capsules(
+    path: Path,
+    *,
+    expected_sha256: str = CAPSULE_SOURCE_SHA256,
+    expected_count: int = 30,
+    source_rows_are_json_lines: bool = False,
+) -> tuple[FrozenCapsule, ...]:
+    if _digest_path(path) != expected_sha256:
+        raise ValueError("capsule source hash does not match the frozen source")
     payload = json.loads(path.read_text(encoding="utf-8"))
     rows = payload.get("capsules") if isinstance(payload, Mapping) else None
-    if not isinstance(rows, list) or len(rows) != 30:
-        raise ValueError("frozen capsule source must contain exactly 30 rows")
+    if not isinstance(rows, list) or len(rows) != expected_count:
+        raise ValueError(f"frozen capsule source must contain exactly {expected_count} rows")
     result: list[FrozenCapsule] = []
     seen: set[str] = set()
     for index, raw in enumerate(rows, 1):
@@ -369,8 +386,30 @@ def _load_capsules(path: Path) -> tuple[FrozenCapsule, ...]:
         if any(not _safe_source_path(item) for item in source_files):
             raise ValueError(f"capsule row {index} contains a forbidden source path")
         seen.add(capsule_sha)
-        result.append(FrozenCapsule(index, capsule_sha, parent_sha, tuple(source_files), sha256(inference.canonical_json_bytes(dict(raw)))))
+        canonical_row = inference.canonical_json_bytes(dict(raw))
+        if source_rows_are_json_lines:
+            canonical_row += b"\n"
+        result.append(FrozenCapsule(index, capsule_sha, parent_sha, tuple(source_files), sha256(canonical_row)))
     return tuple(result)
+
+
+def load_frozen_capsules(
+    path: str | Path,
+    *,
+    expected_sha256: str,
+    expected_count: int,
+    source_rows_are_json_lines: bool = False,
+) -> tuple[FrozenCapsule, ...]:
+    """Load a validated frozen capsule source for any approved panel size."""
+
+    if expected_count < 1:
+        raise ValueError("expected capsule count must be positive")
+    return _load_capsules(
+        Path(path),
+        expected_sha256=expected_sha256,
+        expected_count=expected_count,
+        source_rows_are_json_lines=source_rows_are_json_lines,
+    )
 
 
 def _load_callable_identities(path: Path, capsules: tuple[FrozenCapsule, ...]) -> tuple[FrozenCallableIdentity, ...]:
@@ -1720,8 +1759,10 @@ class PilotController:
     def _spec_unusable_rows(self, capsule_sha: str, handoff: FreshSpecHandoff) -> list[dict[str, Any]]:
         spec_row = next(row for row in handoff.rows if row["capsule_sha"] == capsule_sha)
         rows: list[dict[str, Any]] = []
-        for sample in (1, 2):
-            key = LogicalOutcomeKey(EXPERIMENT_ID, capsule_sha, "alternate", sample)
+        scheduled_alternates = tuple(
+            key for key in self.plan.alternate_keys if key.capsule_sha == capsule_sha
+        )
+        for key in scheduled_alternates:
             rows.append(
                 {
                     **key.as_mapping(),
@@ -1785,7 +1826,7 @@ class PilotController:
         if stage == "downstream_tripwire":
             callable_tripwire = set(self.plan.tripwire_callable_capsule_shas)
             alternate = tuple(key for key in self.plan.alternate_keys if key.capsule_sha in callable_tripwire)
-            capsules = set(self.plan.tripwire_capsule_shas)
+            capsules = set(self.plan.tripwire_downstream_capsule_shas or self.plan.tripwire_capsule_shas)
             semantic = tuple(key for key in self.plan.semantic_keys if key.capsule_sha in capsules)
             return alternate + semantic
         if stage == "downstream_remaining":
@@ -2245,6 +2286,7 @@ __all__ = [
     "audit_terminal_accounting",
     "auth_string_values",
     "build_full_pilot_plan",
+    "load_frozen_capsules",
     "main",
     "qwen_leaks",
     "sha256",
