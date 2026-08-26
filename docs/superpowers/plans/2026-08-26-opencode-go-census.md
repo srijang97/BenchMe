@@ -112,7 +112,7 @@ python ops/opencode/run_census_preflight.py `
   --repo $repoRoot `
   --output $packet `
   --auth-file $env:BENCHME_OPENCODE_AUTH_FILE `
-  --auth-mechanism opencode-go
+  --auth-mechanism external_file
 ```
 
 - [ ] **Step 3: Perform one bounded pre-live audit**
