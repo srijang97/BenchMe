@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import difflib
 import json
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -696,6 +697,112 @@ def test_downstream_evidence_import_recovers_guard_false_positive_without_model_
     assert (target.root / row["bindings"]["physical_root"] / "source-terminal.json").is_file()
 
 
+def _make_candidate_import_source(monkeypatch, tmp_path: Path):
+    plan = _synthetic_plan()
+    source = _controller(tmp_path / "source", runner=FakeRunner(write=True), plan=plan)
+    _complete_specs(source)
+    source.run_stage("downstream_tripwire")
+    keys = source.plan.alternate_keys[:2]
+    source_rows = source.read_records()
+
+    for key in keys:
+        logical_id = pilot._case_id(key)
+        source_row = next(
+            row for row in source_rows if pilot.LogicalOutcomeKey.from_mapping(row) == key
+        )
+        source_case = source.root / source_row["bindings"]["physical_root"]
+        candidate_row = source_row["candidate_manifest"]
+        patch = (source.root / candidate_row["candidate_patch"]).read_bytes()
+        (source_case / "authoritative.patch").write_bytes(patch)
+        (source_case / "raw").mkdir(exist_ok=True)
+        (source_case / "raw" / "stdout.jsonl").write_text(logical_id, encoding="utf-8")
+        (source_case / "raw" / "export.json").write_text("{}\n", encoding="utf-8")
+        (source_case / "audit").mkdir(exist_ok=True)
+        (source_case / "audit" / "before-manifest.json").write_text("{}\n", encoding="utf-8")
+        (source_case / "audit" / "after-manifest.json").write_text("{}\n", encoding="utf-8")
+        (source_case / "evidence" / "guard.jsonl").write_text("{}\n", encoding="utf-8")
+        for name in ("metadata.json", "hashes.json"):
+            (source_case / name).write_text("{}\n", encoding="utf-8")
+        source_row.update(
+            {
+                "run_returncode": 0,
+                "export_returncode": 0,
+                "container_cleanup_status": "not_required",
+            }
+        )
+        (source_case / "terminal.json").write_bytes(pilot._json_line(source_row))
+
+    source.ledger_path.write_bytes(b"".join(pilot._json_line(row) for row in source_rows))
+
+    def parse_imported(stdout, _exported):
+        logical_id = stdout.decode("utf-8")
+        return SimpleNamespace(
+            session_id="ses_imported",
+            provider_id="opencode-go",
+            model_id="deepseek-v4-flash",
+            agent="benchme",
+            title=logical_id,
+            version=pilot.opencode_runner.OPEN_CODE_VERSION,
+            directory="/workspace",
+            steps=(),
+            tools=(),
+            finish_reasons=("stop",),
+            tokens=SimpleNamespace(
+                as_mapping=lambda: {
+                    "input": 1,
+                    "output": 1,
+                    "reasoning": 0,
+                    "cache": {"read": 0, "write": 0},
+                }
+            ),
+            cost=0.01,
+            final_text="done",
+            internal_events=(),
+            session_created=1.0,
+            session_updated=2.0,
+            session_latency=1.0,
+            assistant_timings=(),
+        )
+
+    monkeypatch.setattr(pilot.opencode_runner, "parse_opencode_result", parse_imported)
+    monkeypatch.setattr(pilot.opencode_runner, "_validate_guard_evidence", lambda *_args, **_kwargs: None)
+    return plan, source, keys
+
+
+def test_downstream_candidate_imports_are_canonicalized_before_manifest_append(
+    monkeypatch, tmp_path: Path
+):
+    plan, source, keys = _make_candidate_import_source(monkeypatch, tmp_path)
+    target = _controller(tmp_path / "target", runner=FakeRunner(), plan=plan)
+    _complete_specs(target)
+
+    imported = target.import_downstream_outcomes(source.root, tuple(reversed(keys)))
+
+    assert tuple(pilot.LogicalOutcomeKey.from_mapping(row) for row in imported) == keys
+    manifest_keys = tuple(
+        pilot.LogicalOutcomeKey.from_mapping(json.loads(line))
+        for line in target.candidate_manifest_path.read_text(encoding="utf-8").splitlines()
+    )
+    assert manifest_keys == keys
+    resumed = _controller(tmp_path / "target", runner=FakeRunner(), plan=plan)
+    assert resumed.candidate_manifest_path.read_bytes() == target.candidate_manifest_path.read_bytes()
+
+
+def test_partial_out_of_order_candidate_import_fails_before_any_target_append(
+    monkeypatch, tmp_path: Path
+):
+    plan, source, keys = _make_candidate_import_source(monkeypatch, tmp_path)
+    target = _controller(tmp_path / "target", runner=FakeRunner(), plan=plan)
+    _complete_specs(target)
+    records_before = target.ledger_path.read_bytes()
+
+    with pytest.raises(pilot.PersistenceError, match="canonical.*prefix"):
+        target.import_downstream_outcomes(source.root, [keys[1]])
+
+    assert target.ledger_path.read_bytes() == records_before
+    assert not target.candidate_manifest_path.exists()
+
+
 def test_exact_accounting_rejects_duplicates_and_requires_all_terminal_keys():
     plan = pilot.build_full_pilot_plan()
     rows = [key.as_mapping() | {"terminal": True} for key in plan.logical_keys]
@@ -863,3 +970,631 @@ def test_persisted_terminal_row_rejects_tampered_input_hash_binding(tmp_path: Pa
     controller.ledger_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     with pytest.raises(pilot.PersistenceError, match="config_sha256"):
         controller.read_records()
+
+
+def _spec_only_plan(count: int) -> pilot.FullPilotPlan:
+    frozen = pilot.build_full_pilot_plan()
+    capsules = frozen.capsules[:count]
+    return replace(
+        frozen,
+        capsules=capsules,
+        callable_identities=(),
+        logical_keys=frozen.spec_keys[:count],
+        counts={"spec": count, "alternate": 0, "semantic": 0, "total": count},
+        tripwire_capsule_shas=tuple(capsule.capsule_sha for capsule in capsules),
+        tripwire_callable_capsule_shas=(),
+        tripwire_downstream_capsule_shas=(),
+    )
+
+
+class QuotaFixtureRunner:
+    def __init__(self, pause_key: str):
+        self.pause_key = pause_key
+        self.pause_once = True
+        self.calls: list[str] = []
+        self.attempts: list[object] = []
+        self.active = 0
+        self.max_active = 0
+        self._lock = threading.Lock()
+        self.quota_seen = threading.Event()
+
+    def run(self, attempt):
+        with self._lock:
+            self.calls.append(attempt.logical_key)
+            self.attempts.append(attempt)
+            self.active += 1
+            self.max_active = max(self.max_active, self.active)
+        try:
+            if attempt.logical_key == self.pause_key and self.pause_once:
+                self.pause_once = False
+                self.quota_seen.set()
+                raise pilot.QuotaPause(
+                    pilot.opencode_runner.classify_quota_evidence(
+                        returncode=1,
+                        stderr=b"weekly usage quota exceeded",
+                    )
+                )
+            if not self.quota_seen.is_set() and self.pause_once:
+                assert self.quota_seen.wait(timeout=2)
+            return SimpleNamespace(
+                record={
+                    "terminal": True,
+                    "terminal_status": "completed",
+                    "apparatus_status": "clean",
+                    "structural_status": "no_change",
+                },
+                parsed=SimpleNamespace(final_text=json.dumps({"spec": "observable behavior changes", "unclear": False}))
+                if attempt.logical_key.split(":")[-2] == "spec"
+                else None,
+            )
+        finally:
+            with self._lock:
+                self.active -= 1
+
+
+def test_rolling_dispatch_caps_in_flight_calls_at_plan_jobs(tmp_path: Path):
+    plan = _spec_only_plan(8)
+    runner = FakeRunner()
+    controller = _controller(tmp_path, runner=runner, plan=plan)
+
+    rows = controller.run_stage("spec_tripwire")
+
+    assert len(rows) == 8
+    assert runner.max_active <= plan.jobs["spec"]
+    assert set(runner.calls) == {pilot._case_id(key) for key in plan.logical_keys}
+    assert tuple(pilot.LogicalOutcomeKey.from_mapping(row) for row in rows) == plan.logical_keys
+
+
+def test_mixed_family_dispatch_uses_one_global_jobs_window(tmp_path: Path, monkeypatch):
+    plan = _synthetic_plan()
+    controller = _controller(tmp_path, runner=FakeRunner(), plan=plan)
+    _complete_specs(controller)
+    cases = controller.prepare_stage("downstream_tripwire")
+    assert len(cases) == 6
+    assert {case.key.family for case in cases} == {"alternate", "semantic"}
+
+    class ImmediateExecutor:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            return False
+
+        def submit(self, function, case):
+            future = Future()
+            try:
+                future.set_result(function(case))
+            except BaseException as exc:
+                future.set_exception(exc)
+            return future
+
+    active_windows = []
+
+    def snapshot_wait(futures, *, return_when, timeout=None):
+        active = set(futures)
+        active_windows.append(len(active))
+        return {future for future in active if future.done()}, {
+            future for future in active if not future.done()
+        }
+
+    monkeypatch.setattr(pilot, "ThreadPoolExecutor", lambda **_kwargs: ImmediateExecutor())
+    monkeypatch.setattr(pilot, "wait", snapshot_wait)
+
+    rows = controller._execute_cases(cases)
+
+    assert len(rows) == len(cases)
+    assert max(active_windows) == plan.jobs["spec"] == 4
+
+
+def test_quota_pause_stops_refill_drains_valid_futures_and_keeps_denied_key_untouched(tmp_path: Path):
+    plan = _spec_only_plan(6)
+    denied_key = pilot._case_id(plan.logical_keys[1])
+    runner = QuotaFixtureRunner(denied_key)
+    controller = _controller(tmp_path, runner=runner, plan=plan)
+
+    with pytest.raises(pilot.QuotaPause) as paused:
+        controller.run_stage("spec_tripwire")
+
+    assert paused.value.evidence.signal_id == "weekly_quota"
+    assert set(runner.calls) == {pilot._case_id(key) for key in plan.logical_keys[:4]}
+    terminal_ids = {
+        row["experiment_id"] + ":" + row["capsule_sha"] + ":" + row["family"] + ":" + str(row["sample_index"])
+        for row in controller.read_records()
+    }
+    assert denied_key not in terminal_ids
+    assert denied_key not in {pilot._case_id(key) for key in controller._attempted_keys()}
+    assert len(controller.read_records()) == 3
+
+    launch_rows = [json.loads(line) for line in controller.launch_attempts_path.read_text(encoding="utf-8").splitlines()]
+    assert len(launch_rows) == 4
+    assert any(row["logical_id"] == denied_key and row["signal_id"] == "weekly_quota" for row in launch_rows)
+    assert all("prompt" not in row and "auth" not in json.dumps(row).casefold() for row in launch_rows)
+    assert all(not Path(value).is_absolute() for row in launch_rows for value in row.values() if isinstance(value, str))
+
+
+def test_quota_resume_uses_fresh_physical_root_and_canonical_untouched_order(tmp_path: Path):
+    plan = _spec_only_plan(6)
+    denied_key = pilot._case_id(plan.logical_keys[1])
+    runner = QuotaFixtureRunner(denied_key)
+    controller = _controller(tmp_path, runner=runner, plan=plan)
+
+    with pytest.raises(pilot.QuotaPause):
+        controller.run_stage("spec_tripwire")
+    denied_first = next(attempt for attempt in runner.attempts if attempt.logical_key == denied_key)
+
+    controller.run_stage("spec_tripwire", max_new=1)
+
+    denied_attempts = [attempt for attempt in runner.attempts if attempt.logical_key == denied_key]
+    assert len(denied_attempts) == 2
+    assert denied_attempts[-1].case_root != denied_first.case_root
+    assert denied_attempts[-1].physical_identity != denied_first.physical_identity
+    assert denied_attempts[-1].logical_key == denied_first.logical_key == denied_key
+    assert json.loads((controller.root / "plan.json").read_text(encoding="utf-8"))["plan_sha256"] == plan.plan_sha256
+
+
+def test_run_stage_max_new_is_per_invocation_and_does_not_change_plan_hash(tmp_path: Path):
+    plan = _spec_only_plan(6)
+    runner = FakeRunner()
+    controller = _controller(tmp_path, runner=runner, plan=plan)
+    plan_hash = plan.plan_sha256
+
+    assert len(controller.run_stage("spec_tripwire", max_new=2)) == 2
+    assert len(controller.read_records()) == 2
+    assert len(controller.run_stage("spec_tripwire", max_new=2)) == 2
+    assert len(controller.read_records()) == 4
+    assert plan.plan_sha256 == plan_hash
+    with pytest.raises(ValueError, match="positive"):
+        controller.run_stage("spec_tripwire", max_new=0)
+
+
+def test_safety_failure_precedes_quota_after_in_flight_drain(tmp_path: Path):
+    plan = _spec_only_plan(4)
+    quota_key = pilot._case_id(plan.logical_keys[1])
+    apparatus_key = pilot._case_id(plan.logical_keys[0])
+    quota_seen = threading.Event()
+
+    class SafetyAndQuotaRunner(FakeRunner):
+        def run(self, attempt):
+            if attempt.logical_key == quota_key:
+                quota_seen.set()
+                raise pilot.QuotaPause(
+                    pilot.opencode_runner.classify_quota_evidence(
+                        returncode=1,
+                        stderr=b"weekly usage quota exceeded",
+                    )
+                )
+            if attempt.logical_key == apparatus_key:
+                assert quota_seen.wait(timeout=2)
+                return SimpleNamespace(
+                    record={
+                        "terminal": True,
+                        "terminal_status": "apparatus",
+                        "apparatus_status": "apparatus",
+                        "structural_status": "not_measured",
+                    },
+                    parsed=None,
+                )
+            return super().run(attempt)
+
+    controller = _controller(tmp_path, runner=SafetyAndQuotaRunner(), plan=plan)
+
+    with pytest.raises(pilot.StageStopped, match="apparatus|safety|worker"):
+        controller.run_stage("spec_tripwire")
+
+
+def test_safety_terminal_future_done_during_batch_processing_cannot_be_refilled(
+    tmp_path: Path, monkeypatch
+):
+    plan = replace(
+        _spec_only_plan(3),
+        jobs={"spec": 2, "alternate": 2, "semantic": 2},
+    )
+    first_id = pilot._case_id(plan.logical_keys[0])
+    safety_id = pilot._case_id(plan.logical_keys[1])
+    late_id = pilot._case_id(plan.logical_keys[2])
+    runner = FakeRunner(apparatus={safety_id})
+    controller = _controller(tmp_path, runner=runner, plan=plan)
+
+    class DeterministicExecutor:
+        def __init__(self):
+            self.pending: dict[str, tuple[Future, object, object]] = {}
+            self.submissions: list[str] = []
+            self.late_launch = False
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            return False
+
+        @staticmethod
+        def _run(future: Future, function, case) -> None:
+            if not future.set_running_or_notify_cancel():
+                return
+            try:
+                future.set_result(function(case))
+            except BaseException as exc:
+                future.set_exception(exc)
+
+        def submit(self, function, case):
+            future = Future()
+            case_id = pilot._case_id(case.key)
+            self.submissions.append(case_id)
+            if case_id == first_id:
+                self._run(future, function, case)
+            elif case_id == safety_id:
+                self.pending[case_id] = (future, function, case)
+            else:
+                self.late_launch = True
+                self._run(future, function, case)
+            return future
+
+        def complete(self, case_id: str) -> None:
+            future, function, case = self.pending.pop(case_id)
+            self._run(future, function, case)
+
+    executor = DeterministicExecutor()
+    monkeypatch.setattr(pilot, "ThreadPoolExecutor", lambda **_kwargs: executor)
+    wait_calls = 0
+
+    def deterministic_wait(futures, *, return_when, timeout=None):
+        nonlocal wait_calls
+        active = set(futures)
+        if wait_calls == 0:
+            wait_calls += 1
+            first_future = next(future for future in active if future.done())
+            return {first_future}, active - {first_future}
+        done = {future for future in active if future.done()}
+        return done, active - done
+
+    monkeypatch.setattr(pilot, "wait", deterministic_wait)
+    real_stop = controller._stop_if_terminal_failure
+
+    def complete_safety_during_current_batch(records):
+        if any(pilot._case_id(pilot.LogicalOutcomeKey.from_mapping(row)) == first_id for row in records):
+            executor.complete(safety_id)
+        return real_stop(records)
+
+    monkeypatch.setattr(controller, "_stop_if_terminal_failure", complete_safety_during_current_batch)
+
+    with pytest.raises(pilot.StageStopped, match="apparatus|safety|worker"):
+        controller.run_stage("spec_tripwire")
+
+    assert executor.submissions == [first_id, safety_id]
+    assert late_id not in runner.calls
+    assert not executor.late_launch
+
+
+def test_stop_publication_is_synchronized_with_refill_without_zero_time_polling(
+    tmp_path: Path, monkeypatch
+):
+    plan = _spec_only_plan(5)
+    first_id = pilot._case_id(plan.logical_keys[0])
+    safety_id = pilot._case_id(plan.logical_keys[1])
+    running_ids = tuple(pilot._case_id(key) for key in plan.logical_keys[2:4])
+    late_id = pilot._case_id(plan.logical_keys[4])
+    release_safety = threading.Event()
+    release_running = threading.Event()
+    stop_published_before_completion = threading.Event()
+    allow_safety_completion = threading.Event()
+
+    class BarrierRunner(FakeRunner):
+        def run(self, attempt):
+            if attempt.logical_key == safety_id:
+                assert release_safety.wait(timeout=2)
+            elif attempt.logical_key in running_ids:
+                assert release_running.wait(timeout=2)
+            return super().run(attempt)
+
+    runner = BarrierRunner(apparatus={safety_id})
+    controller = _controller(tmp_path, runner=runner, plan=plan)
+
+    class BarrierExecutor:
+        def __init__(self):
+            self.submissions: list[str] = []
+            self.futures: dict[str, Future] = {}
+            self.threads: list[threading.Thread] = []
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            allow_safety_completion.set()
+            release_running.set()
+            for thread in self.threads:
+                thread.join(timeout=2)
+                assert not thread.is_alive()
+            return False
+
+        def submit(self, function, case):
+            future = Future()
+            case_id = pilot._case_id(case.key)
+            self.submissions.append(case_id)
+            self.futures[case_id] = future
+            if case_id == first_id:
+                assert future.set_running_or_notify_cancel()
+                try:
+                    future.set_result(function(case))
+                except BaseException as exc:
+                    future.set_exception(exc)
+                return future
+
+            running = threading.Event()
+
+            def work():
+                assert future.set_running_or_notify_cancel()
+                running.set()
+                try:
+                    result = function(case)
+                    if case_id == safety_id:
+                        stop_published_before_completion.set()
+                        assert allow_safety_completion.wait(timeout=2)
+                    future.set_result(result)
+                except BaseException as exc:
+                    future.set_exception(exc)
+
+            thread = threading.Thread(target=work)
+            self.threads.append(thread)
+            thread.start()
+            assert running.wait(timeout=2)
+            return future
+
+    executor = BarrierExecutor()
+    monkeypatch.setattr(pilot, "ThreadPoolExecutor", lambda **_kwargs: executor)
+    real_wait = pilot.wait
+
+    def blocking_wait_only(futures, *, return_when, timeout=None):
+        assert timeout is None, "scheduler must not rely on zero-time done polling"
+        return real_wait(futures, return_when=return_when)
+
+    monkeypatch.setattr(pilot, "wait", blocking_wait_only)
+    real_stop = controller._stop_if_terminal_failure
+
+    def publish_stop_at_refill_boundary(records):
+        if any(pilot._case_id(pilot.LogicalOutcomeKey.from_mapping(row)) == first_id for row in records):
+            release_safety.set()
+            assert stop_published_before_completion.wait(timeout=2)
+            assert not executor.futures[safety_id].done()
+            allow_safety_completion.set()
+            release_running.set()
+        return real_stop(records)
+
+    monkeypatch.setattr(controller, "_stop_if_terminal_failure", publish_stop_at_refill_boundary)
+
+    with pytest.raises(pilot.StageStopped, match="apparatus|safety|worker"):
+        controller.run_stage("spec_tripwire")
+
+    assert executor.submissions == [first_id, safety_id, *running_ids]
+    assert late_id not in runner.calls
+
+
+def test_stop_cancels_unstarted_futures_and_drains_running_valid_outcomes(
+    tmp_path: Path, monkeypatch
+):
+    plan = _spec_only_plan(4)
+    logical_ids = [pilot._case_id(key) for key in plan.logical_keys]
+    stop_id, running_id, *cancelled_ids = logical_ids
+    runner = FakeRunner(apparatus={stop_id})
+    controller = _controller(tmp_path, runner=runner, plan=plan)
+
+    class CancellationExecutor:
+        def __init__(self):
+            self.entries: dict[str, tuple[Future, object, object, bool]] = {}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            return False
+
+        def submit(self, function, case):
+            future = Future()
+            case_id = pilot._case_id(case.key)
+            running = case_id == running_id
+            if running:
+                assert future.set_running_or_notify_cancel()
+            self.entries[case_id] = (future, function, case, running)
+            return future
+
+        def future(self, case_id: str) -> Future:
+            return self.entries[case_id][0]
+
+        def complete(self, case_id: str) -> None:
+            future, function, case, running = self.entries[case_id]
+            if not running and not future.set_running_or_notify_cancel():
+                return
+            try:
+                future.set_result(function(case))
+            except BaseException as exc:
+                future.set_exception(exc)
+
+    executor = CancellationExecutor()
+    monkeypatch.setattr(pilot, "ThreadPoolExecutor", lambda **_kwargs: executor)
+    wait_calls = 0
+
+    def staged_wait(futures, *, return_when, timeout=None):
+        nonlocal wait_calls
+        active = set(futures)
+        if wait_calls == 0:
+            wait_calls += 1
+            executor.complete(stop_id)
+            stop_future = executor.future(stop_id)
+            return {stop_future}, active - {stop_future}
+        done = {future for future in active if future.done()}
+        if done or timeout == 0:
+            return done, active - done
+        executor.complete(running_id)
+        for case_id in cancelled_ids:
+            executor.complete(case_id)
+        done = {future for future in active if future.done()}
+        return done, active - done
+
+    monkeypatch.setattr(pilot, "wait", staged_wait)
+
+    with pytest.raises(pilot.StageStopped, match="apparatus|safety|worker"):
+        controller.run_stage("spec_tripwire")
+
+    assert runner.calls == [stop_id, running_id]
+    assert {pilot._case_id(key) for key in controller._attempted_keys()} == {stop_id, running_id}
+    rows = controller.read_records()
+    assert {pilot._case_id(pilot.LogicalOutcomeKey.from_mapping(row)) for row in rows} == {
+        stop_id,
+        running_id,
+    }
+    assert next(row for row in rows if pilot._case_id(pilot.LogicalOutcomeKey.from_mapping(row)) == running_id)[
+        "terminal_status"
+    ] == "completed"
+    assert all(not executor.future(case_id).running() for case_id in cancelled_ids)
+
+
+def test_max_new_counts_spec_unusable_rows_before_any_downstream_model_launch(tmp_path: Path):
+    plan = _synthetic_plan()
+    callable_sha = plan.callable_identities[0].capsule_sha
+    unusable_key = pilot._case_id(next(key for key in plan.spec_keys if key.capsule_sha == callable_sha))
+    runner = FakeRunner(unusable={unusable_key})
+    controller = _controller(tmp_path, runner=runner, plan=plan)
+    _complete_specs(controller)
+    calls_before = tuple(runner.calls)
+
+    first = controller.run_stage("downstream_tripwire", max_new=1)
+    assert len(first) == 1
+    assert first[0]["terminal_status"] == "spec_unusable"
+    assert tuple(runner.calls) == calls_before
+
+    second = controller.run_stage("downstream_tripwire", max_new=1)
+    assert len(second) == 1
+    assert second[0]["terminal_status"] == "spec_unusable"
+    assert tuple(runner.calls) == calls_before
+
+    third = controller.run_stage("downstream_tripwire", max_new=1)
+    assert len(third) == 1
+    assert len(runner.calls) == len(calls_before) + 1
+
+
+def test_candidate_manifest_is_reconstructed_from_terminal_rows_after_interrupted_index_write(tmp_path: Path):
+    controller = _controller(tmp_path, runner=FakeRunner(write=True))
+    _complete_specs(controller)
+    controller.run_stage("downstream_tripwire")
+    expected = controller.candidate_manifest_path.read_bytes()
+    controller.candidate_manifest_path.unlink()
+
+    resumed = _controller(tmp_path, runner=FakeRunner(write=True))
+
+    assert resumed.candidate_manifest_path.read_bytes() == expected
+
+
+def test_candidate_manifest_recovers_a_malformed_trailing_row_from_terminal_backing(tmp_path: Path):
+    controller = _controller(tmp_path, runner=FakeRunner(write=True))
+    _complete_specs(controller)
+    controller.run_stage("downstream_tripwire")
+    expected = controller.candidate_manifest_path.read_bytes()
+    lines = expected.splitlines(keepends=True)
+    assert len(lines) >= 2
+    final_record = lines[-1].rstrip(b"\r\n")
+    truncated_tail = final_record[: max(1, len(final_record) // 2)]
+    controller.candidate_manifest_path.write_bytes(b"".join(lines[:-1]) + truncated_tail)
+
+    resumed = _controller(tmp_path, runner=FakeRunner(write=True))
+
+    assert resumed.candidate_manifest_path.read_bytes() == expected
+
+
+@pytest.mark.parametrize("mutation", ("reordered", "missing_interior"))
+def test_candidate_manifest_existing_rows_must_be_an_exact_canonical_prefix(
+    tmp_path: Path, mutation: str
+):
+    controller = _controller(tmp_path, runner=FakeRunner(write=True))
+    _complete_specs(controller)
+    controller.run_stage("downstream_tripwire")
+    lines = controller.candidate_manifest_path.read_bytes().splitlines(keepends=True)
+    assert len(lines) >= 3
+    if mutation == "reordered":
+        mutated = [lines[1], lines[0], *lines[2:]]
+    else:
+        mutated = [lines[0], *lines[2:]]
+    controller.candidate_manifest_path.write_bytes(b"".join(mutated))
+
+    with pytest.raises(pilot.PersistenceError, match="canonical prefix"):
+        _controller(tmp_path, runner=FakeRunner(write=True))
+
+
+@pytest.mark.parametrize("filename", ("plan.json", "physical-runs.jsonl"))
+def test_controller_initialization_never_exposes_a_partial_frozen_file(
+    tmp_path: Path, monkeypatch, filename: str
+):
+    plan = _synthetic_plan()
+    auth_file = _auth(tmp_path)
+    root = tmp_path / "run"
+    opened = threading.Event()
+    release = threading.Event()
+    real_open = pilot.Path.open
+
+    def delayed_open(path: Path, mode="r", *args, **kwargs):
+        handle = real_open(path, mode, *args, **kwargs)
+        if path.parent == root and filename in path.name and any(flag in mode for flag in ("w", "x", "a")):
+            opened.set()
+            assert release.wait(timeout=2)
+        return handle
+
+    monkeypatch.setattr(pilot.Path, "open", delayed_open)
+    controllers = []
+    errors = []
+
+    def create_controller():
+        try:
+            controllers.append(
+                pilot.PilotController(
+                    plan,
+                    root,
+                    repo=Path(__file__).resolve().parents[2],
+                    auth_file=auth_file,
+                    runner=FakeRunner(),
+                    source_loader=_source_loader,
+                )
+            )
+        except BaseException as exc:
+            errors.append(exc)
+
+    thread = threading.Thread(target=create_controller)
+    thread.start()
+    assert opened.wait(timeout=2)
+    target = root / filename
+    observed = [target.read_bytes()] if target.exists() else []
+    release.set()
+    thread.join(timeout=2)
+
+    assert not thread.is_alive()
+    assert not errors
+    final = target.read_bytes()
+    assert all(value == final for value in observed)
+    if filename == "plan.json":
+        assert json.loads(final) == plan.to_mapping(include_plan_hash=True)
+    else:
+        rows = [json.loads(line) for line in final.splitlines()]
+        assert len(rows) == 1
+        assert rows[0]["plan_sha256"] == plan.plan_sha256
+
+
+def test_concurrent_controller_initialization_uses_one_atomic_physical_run_identity(tmp_path: Path):
+    plan = _synthetic_plan()
+    auth_file = _auth(tmp_path)
+
+    def create_controller():
+        return pilot.PilotController(
+            plan,
+            tmp_path / "run",
+            repo=Path(__file__).resolve().parents[2],
+            auth_file=auth_file,
+            runner=FakeRunner(),
+            source_loader=_source_loader,
+        )
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        controllers = tuple(executor.map(lambda _index: create_controller(), range(2)))
+
+    assert len({controller._physical_run_id for controller in controllers}) == 1
+    rows = [
+        json.loads(line)
+        for line in controllers[0].physical_runs_path.read_text(encoding="utf-8").splitlines()
+    ]
+    assert len(rows) == 1

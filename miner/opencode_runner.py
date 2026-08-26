@@ -73,6 +73,87 @@ class EvidenceError(RuntimeError):
     """Raised when immutable physical evidence cannot be safely created."""
 
 
+_QUOTA_SIGNAL_IDS = frozenset({"http_429", "weekly_quota", "monthly_quota", "usage_limit"})
+_LAUNCH_SIGNAL_IDS = _QUOTA_SIGNAL_IDS | frozenset(
+    {"assistant_result", "apparatus", "runner_exception"}
+)
+
+
+@dataclass(frozen=True, slots=True)
+class QuotaPauseEvidence:
+    """Redacted provider signal retained when a launch cannot yield an outcome."""
+
+    signal_id: str
+    returncode: int | None
+    stdout_length: int
+    stdout_sha256: str
+    stderr_length: int
+    stderr_sha256: str
+    export_length: int
+    export_sha256: str
+    patch_length: int
+    patch_sha256: str
+    assistant_valid: bool
+    session_patch_valid: bool
+
+    def __post_init__(self) -> None:
+        if self.signal_id not in _QUOTA_SIGNAL_IDS:
+            raise ValueError("quota signal ID is not allowlisted")
+        if self.returncode is not None and (
+            isinstance(self.returncode, bool) or not isinstance(self.returncode, int)
+        ):
+            raise ValueError("quota return code is malformed")
+        for field in (
+            "stdout_length",
+            "stderr_length",
+            "export_length",
+            "patch_length",
+        ):
+            value = getattr(self, field)
+            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                raise ValueError(f"quota {field} is malformed")
+        for field in (
+            "stdout_sha256",
+            "stderr_sha256",
+            "export_sha256",
+            "patch_sha256",
+        ):
+            value = getattr(self, field)
+            if not isinstance(value, str) or re.fullmatch(r"[0-9a-f]{64}", value) is None:
+                raise ValueError(f"quota {field} is malformed")
+        if not isinstance(self.assistant_valid, bool) or not isinstance(self.session_patch_valid, bool):
+            raise ValueError("quota validity flags are malformed")
+
+    def as_mapping(self) -> dict[str, Any]:
+        return {
+            "signal_id": self.signal_id,
+            "returncode": self.returncode,
+            "stdout_length": self.stdout_length,
+            "stdout_sha256": self.stdout_sha256,
+            "stderr_length": self.stderr_length,
+            "stderr_sha256": self.stderr_sha256,
+            "export_length": self.export_length,
+            "export_sha256": self.export_sha256,
+            "patch_length": self.patch_length,
+            "patch_sha256": self.patch_sha256,
+            "assistant_valid": self.assistant_valid,
+            "session_patch_valid": self.session_patch_valid,
+        }
+
+
+QuotaEvidence = QuotaPauseEvidence
+
+
+class QuotaPause(EvidenceError):
+    """Raised when a provider quota signal has no valid accepted outcome."""
+
+    def __init__(self, evidence: QuotaPauseEvidence):
+        if not isinstance(evidence, QuotaPauseEvidence):
+            raise TypeError("QuotaPause requires redacted quota evidence")
+        self.evidence = evidence
+        super().__init__(f"OpenCode quota pause: {evidence.signal_id}")
+
+
 class _ContainerCleanupUnresolved(EvidenceError):
     """Raised when the controller cannot prove a timed-out container is gone."""
 
@@ -906,6 +987,180 @@ def _digest(value: bytes) -> str:
     return hashlib.sha256(value).hexdigest()
 
 
+def _evidence_bytes(value: bytes | str | None) -> bytes:
+    if value is None:
+        return b""
+    if isinstance(value, bytes):
+        return value
+    if isinstance(value, str):
+        return value.encode("utf-8")
+    raise TypeError("evidence output must be bytes, text, or None")
+
+
+def _quota_signal_id(value: bytes) -> str | None:
+    text = value.decode("utf-8", errors="replace").casefold().strip()
+
+    def exact_provider_signature(signature: str) -> bool:
+        return text == signature or text.startswith(f"{signature};")
+
+    if text in {"http 429", "provider response: http 429 too many requests"}:
+        return "http_429"
+    if exact_provider_signature("weekly usage quota exceeded"):
+        return "weekly_quota"
+    if exact_provider_signature("monthly usage limit reached"):
+        return "monthly_quota"
+    if exact_provider_signature("usage limit reached for this account"):
+        return "usage_limit"
+    return None
+
+
+def classify_quota_evidence(
+    *,
+    returncode: int | None,
+    stdout: bytes | str | None = None,
+    stderr: bytes | str | None = None,
+    exported: bytes | str | None = None,
+    patch: bytes | str | None = None,
+    assistant_valid: bool = False,
+    session_patch_valid: bool = False,
+) -> QuotaPauseEvidence | None:
+    """Classify only a quota signal that lacks a valid assistant or patch result."""
+
+    stdout_bytes = _evidence_bytes(stdout)
+    stderr_bytes = _evidence_bytes(stderr)
+    export_bytes = _evidence_bytes(exported)
+    patch_bytes = _evidence_bytes(patch)
+    if returncode is None or returncode == 0:
+        return None
+    # OpenCode's run stream and session export are model/session evidence.  The
+    # frozen provider/transport error channel is stderr only; model text in the
+    # other channels must never pause a run as quota.
+    signal_id = _quota_signal_id(stderr_bytes)
+    if signal_id is None or assistant_valid or session_patch_valid:
+        return None
+    return QuotaPauseEvidence(
+        signal_id=signal_id,
+        returncode=returncode,
+        stdout_length=len(stdout_bytes),
+        stdout_sha256=_digest(stdout_bytes),
+        stderr_length=len(stderr_bytes),
+        stderr_sha256=_digest(stderr_bytes),
+        export_length=len(export_bytes),
+        export_sha256=_digest(export_bytes),
+        patch_length=len(patch_bytes),
+        patch_sha256=_digest(patch_bytes),
+        assistant_valid=assistant_valid,
+        session_patch_valid=session_patch_valid,
+    )
+
+
+classify_quota_pause = classify_quota_evidence
+
+
+@dataclass(frozen=True, slots=True)
+class LaunchEvidence:
+    """Append-only, path-free physical launch evidence."""
+
+    signal_id: str
+    returncode: int | None
+    stdout_length: int
+    stdout_sha256: str
+    stderr_length: int
+    stderr_sha256: str
+    export_length: int
+    export_sha256: str
+    patch_length: int
+    patch_sha256: str
+    assistant_valid: bool
+    session_patch_valid: bool
+    logical_id: str
+    plan_sha256: str
+    stage: str
+    physical_identity: str
+
+    def __post_init__(self) -> None:
+        if self.signal_id not in _LAUNCH_SIGNAL_IDS:
+            raise ValueError("launch signal ID is not allowlisted")
+        if self.returncode is not None and (
+            isinstance(self.returncode, bool) or not isinstance(self.returncode, int)
+        ):
+            raise ValueError("launch return code is malformed")
+        for field in ("stdout_length", "stderr_length", "export_length", "patch_length"):
+            value = getattr(self, field)
+            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                raise ValueError(f"launch {field} is malformed")
+        for field in ("stdout_sha256", "stderr_sha256", "export_sha256", "patch_sha256"):
+            value = getattr(self, field)
+            if not isinstance(value, str) or re.fullmatch(r"[0-9a-f]{64}", value) is None:
+                raise ValueError(f"launch {field} is malformed")
+        if not isinstance(self.assistant_valid, bool) or not isinstance(self.session_patch_valid, bool):
+            raise ValueError("launch validity flags are malformed")
+        for field in ("logical_id", "stage", "physical_identity"):
+            value = getattr(self, field)
+            if not isinstance(value, str) or not value or "\x00" in value:
+                raise ValueError(f"launch {field} is malformed")
+        if not isinstance(self.plan_sha256, str) or re.fullmatch(r"[0-9a-f]{64}", self.plan_sha256) is None:
+            raise ValueError("launch plan hash is malformed")
+        if any(Path(part).is_absolute() for part in (self.logical_id, self.stage, self.physical_identity)):
+            raise ValueError("launch identity must not contain an absolute path")
+
+    @classmethod
+    def from_outputs(
+        cls,
+        *,
+        signal_id: str,
+        returncode: int | None,
+        stdout: bytes | str | None,
+        stderr: bytes | str | None,
+        exported: bytes | str | None,
+        patch: bytes | str | None,
+        assistant_valid: bool,
+        session_patch_valid: bool,
+        logical_id: str,
+        plan_sha256: str,
+        stage: str,
+        physical_identity: str,
+    ) -> "LaunchEvidence":
+        return cls(
+            signal_id=signal_id,
+            returncode=returncode,
+            stdout_length=len(_evidence_bytes(stdout)),
+            stdout_sha256=_digest(_evidence_bytes(stdout)),
+            stderr_length=len(_evidence_bytes(stderr)),
+            stderr_sha256=_digest(_evidence_bytes(stderr)),
+            export_length=len(_evidence_bytes(exported)),
+            export_sha256=_digest(_evidence_bytes(exported)),
+            patch_length=len(_evidence_bytes(patch)),
+            patch_sha256=_digest(_evidence_bytes(patch)),
+            assistant_valid=assistant_valid,
+            session_patch_valid=session_patch_valid,
+            logical_id=logical_id,
+            plan_sha256=plan_sha256,
+            stage=stage,
+            physical_identity=physical_identity,
+        )
+
+    def as_mapping(self) -> dict[str, Any]:
+        return {
+            "signal_id": self.signal_id,
+            "returncode": self.returncode,
+            "stdout_length": self.stdout_length,
+            "stdout_sha256": self.stdout_sha256,
+            "stderr_length": self.stderr_length,
+            "stderr_sha256": self.stderr_sha256,
+            "export_length": self.export_length,
+            "export_sha256": self.export_sha256,
+            "patch_length": self.patch_length,
+            "patch_sha256": self.patch_sha256,
+            "assistant_valid": self.assistant_valid,
+            "session_patch_valid": self.session_patch_valid,
+            "logical_id": self.logical_id,
+            "plan_sha256": self.plan_sha256,
+            "stage": self.stage,
+            "physical_identity": self.physical_identity,
+        }
+
+
 @dataclass(frozen=True, slots=True)
 class SecretMatch:
     artifact: str
@@ -965,6 +1220,9 @@ class OpenCodeAttempt:
     tool_profile: str = "source_edit"
     provider_id: str = OPEN_CODE_PROVIDER
     model_id: str = OPEN_CODE_MODEL
+    physical_identity: str | None = None
+    plan_sha256: str | None = None
+    stage: str | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.prompt, bytes):
@@ -987,6 +1245,19 @@ class OpenCodeAttempt:
             value = getattr(self, field_name)
             if not isinstance(value, str) or not value or "\x00" in value:
                 raise ValueError(f"{field_name} must be a non-empty NUL-free string")
+        if self.physical_identity is not None and (
+            not isinstance(self.physical_identity, str)
+            or not self.physical_identity
+            or "\x00" in self.physical_identity
+            or Path(self.physical_identity).is_absolute()
+        ):
+            raise ValueError("physical_identity must be a non-empty path-free identity")
+        if self.plan_sha256 is not None and re.fullmatch(r"[0-9a-f]{64}", self.plan_sha256) is None:
+            raise ValueError("plan_sha256 must be a lowercase SHA-256")
+        if self.stage is not None and (
+            not isinstance(self.stage, str) or not self.stage or "\x00" in self.stage
+        ):
+            raise ValueError("stage must be a non-empty NUL-free string")
         for field_name in ("case_root", "workspace", "config", "data", "cache", "evidence", "auth_file", "plugin_file"):
             object.__setattr__(self, field_name, Path(getattr(self, field_name)))
         object.__setattr__(self, "write_allowlist", tuple(self.write_allowlist))
@@ -1012,7 +1283,10 @@ def _mount(source: Path, destination: str, mode: str) -> str:
 
 
 def _container_name(attempt: OpenCodeAttempt) -> str:
-    identity = f"{attempt.case_root.resolve()}\0{attempt.logical_key}".encode("utf-8")
+    identity_text = f"{attempt.case_root.resolve()}\0{attempt.logical_key}"
+    if attempt.physical_identity is not None:
+        identity_text += f"\0{attempt.physical_identity}"
+    identity = identity_text.encode("utf-8")
     return f"benchme-opencode-{hashlib.sha256(identity).hexdigest()[:32]}"
 
 
@@ -1126,6 +1400,7 @@ class TerminalResult:
     terminal_path: Path
     parsed: OpenCodeResult | None = None
     audit: WorkspaceAudit | None = None
+    launch_evidence: LaunchEvidence | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1849,9 +2124,9 @@ class OpenCodeRunner:
                 reason = "timeout" if isinstance(process_exception, subprocess.TimeoutExpired) else "process_exception"
                 if cleanup_status not in {"succeeded", "absence_confirmed"}:
                     raise _ContainerCleanupUnresolved("container cleanup did not establish container absence")
-            elif returncode != 0:
-                reason = "process_exit"
             else:
+                if returncode != 0:
+                    reason = "process_exit"
                 try:
                     run_trace = _parse_run_events(stdout)
                     export_invocation = build_export_invocation(attempt, run_trace.session_id, evidence_mount=guard_temp)
@@ -1905,6 +2180,8 @@ class OpenCodeRunner:
                                 agent=attempt.agent,
                             ),
                         )
+                        if returncode != 0:
+                            reason = "completed"
                 except _ContainerCleanupUnresolved:
                     raise
                 except BaseException as exc:
@@ -1918,12 +2195,23 @@ class OpenCodeRunner:
                 reason = "workspace_snapshot_failure"
             guard_file = guard_temp / "guard.jsonl"
             guard_present = False
-            if guard_file.exists() and not _is_reparse_or_symlink(guard_file) and guard_file.is_file():
-                guard = guard_file.read_bytes()
-                guard_present = True
+            guard_path_invalid = False
+            if guard_file.exists() or _is_reparse_or_symlink(guard_file):
+                if _is_reparse_or_symlink(guard_file) or not guard_file.is_file():
+                    guard = b""
+                    guard_path_invalid = True
+                else:
+                    try:
+                        guard = guard_file.read_bytes()
+                        guard_present = True
+                    except OSError:
+                        guard = b""
+                        guard_path_invalid = True
             else:
                 guard = b""
-            if not guard_present and reason == "completed":
+            if guard_path_invalid:
+                reason = "guard_evidence_failure"
+            elif not guard_present and reason == "completed":
                 reason = "missing_guard_evidence"
             if parsed is not None and guard_present:
                 try:
@@ -1950,6 +2238,60 @@ class OpenCodeRunner:
                     patch = None
             elif reason == "completed":
                 reason = "missing_terminal_measurement"
+
+            pre_quota_match = _find_secret(
+                self.secret_scanner,
+                {
+                    name: value
+                    for name, value in (
+                        ("stdout", stdout),
+                        ("stderr", stderr),
+                        ("export", exported),
+                        ("guard", guard),
+                        ("patch", patch),
+                    )
+                    if value is not None
+                },
+            )
+            if pre_quota_match is not None:
+                _sanitize_contamination(
+                    attempt,
+                    before,
+                    self.secret_scanner,
+                    restore_workspace=before is not None,
+                )
+                persistence_started = True
+                return _write_terminal_only(
+                    paths, _contamination_record(pre_quota_match), self.secret_scanner
+                )
+
+            quota_evidence = None
+            quota_eligible = (
+                process_exception is None
+                and reason == "process_exit"
+                and parsed is None
+                and not guard_present
+                and not guard_path_invalid
+                and audit is not None
+                and audit.status == "no_change"
+                and not patch
+            )
+            if quota_eligible:
+                quota_evidence = classify_quota_evidence(
+                    returncode=returncode,
+                    stdout=stdout,
+                    stderr=stderr,
+                    exported=exported,
+                    patch=patch,
+                    assistant_valid=parsed is not None,
+                    session_patch_valid=(
+                        audit is not None
+                        and audit.status == "changed"
+                        and bool(patch)
+                    ),
+                )
+            if quota_evidence is not None:
+                raise QuotaPause(quota_evidence)
 
             internal_retry_count = (
                 sum(event.kind == "retry" for event in parsed.internal_events) if parsed is not None else None
@@ -2050,6 +2392,24 @@ class OpenCodeRunner:
             }
             hashes_bytes = _json_bytes(hash_values)
             terminal_bytes = _json_bytes(record)
+            launch_evidence = LaunchEvidence.from_outputs(
+                signal_id="assistant_result" if parsed is not None else "apparatus",
+                returncode=returncode,
+                stdout=stdout,
+                stderr=stderr,
+                exported=exported,
+                patch=patch,
+                assistant_valid=parsed is not None,
+                session_patch_valid=(
+                    audit is not None
+                    and audit.status == "changed"
+                    and bool(patch)
+                ),
+                logical_id=attempt.logical_key,
+                plan_sha256=attempt.plan_sha256 or "0" * 64,
+                stage=attempt.stage or "unknown",
+                physical_identity=attempt.physical_identity or attempt.logical_key,
+            )
             artifacts = _artifact_map(
                 stdout=stdout,
                 stderr=stderr,
@@ -2070,7 +2430,9 @@ class OpenCodeRunner:
                 return _write_terminal_only(paths, _contamination_record(match), self.secret_scanner)
             persistence_started = True
             _write_clean_artifacts(attempt, paths, artifacts)
-            return TerminalResult(record, paths.terminal, parsed, audit)
+            return TerminalResult(record, paths.terminal, parsed, audit, launch_evidence)
+        except QuotaPause:
+            raise
         except _ContainerCleanupUnresolved:
             preserve_guard_temp = True
             raise
@@ -2126,7 +2488,24 @@ class OpenCodeRunner:
                 return _write_terminal_only(paths, _contamination_record(match), self.secret_scanner)
             persistence_started = True
             _write_clean_artifacts(attempt, paths, artifacts)
-            return TerminalResult(safe_record, paths.terminal)
+            return TerminalResult(
+                safe_record,
+                paths.terminal,
+                launch_evidence=LaunchEvidence.from_outputs(
+                    signal_id="runner_exception",
+                    returncode=returncode,
+                    stdout=stdout,
+                    stderr=stderr,
+                    exported=exported,
+                    patch=patch,
+                    assistant_valid=parsed is not None,
+                    session_patch_valid=False,
+                    logical_id=attempt.logical_key,
+                    plan_sha256=attempt.plan_sha256 or "0" * 64,
+                    stage=attempt.stage or "unknown",
+                    physical_identity=attempt.physical_identity or attempt.logical_key,
+                ),
+            )
         finally:
             if guard_temp.exists() and not preserve_guard_temp:
                 shutil.rmtree(guard_temp)
@@ -2136,6 +2515,7 @@ __all__ = [
     "DockerInvocation",
     "EvidenceError",
     "ExactValueScanner",
+    "LaunchEvidence",
     "OPEN_CODE_BASE_IMAGE",
     "OPEN_CODE_FULL_MODEL",
     "OPEN_CODE_MODEL",
@@ -2153,6 +2533,9 @@ __all__ = [
     "OpenCodeStep",
     "OpenCodeTokens",
     "OpenCodeToolCall",
+    "QuotaEvidence",
+    "QuotaPause",
+    "QuotaPauseEvidence",
     "SecretMatch",
     "TerminalResult",
     "WorkspaceAudit",
@@ -2162,6 +2545,8 @@ __all__ = [
     "audit_workspace_change",
     "build_docker_invocation",
     "build_export_invocation",
+    "classify_quota_evidence",
+    "classify_quota_pause",
     "parse_opencode_result",
     "snapshot_workspace",
 ]

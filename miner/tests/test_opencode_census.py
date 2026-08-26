@@ -452,3 +452,79 @@ def test_census_plan_rejects_a_count_preserving_noncanonical_tripwire(monkeypatc
 
     with pytest.raises(ValueError, match="18-row downstream tripwire"):
         census.build_census_plan(SCHEDULE, CAPSULES)
+
+
+def test_census_cli_delegates_max_new_without_changing_the_frozen_plan(monkeypatch, tmp_path: Path, capsys):
+    plan = _small_plan()
+    observed: list[tuple[str, int | None]] = []
+
+    class FakeController:
+        def __init__(self, supplied_plan, *args, **kwargs):
+            assert supplied_plan.plan_sha256 == plan.plan_sha256
+
+        def run_stage(self, stage, *, max_new=None):
+            observed.append((stage, max_new))
+            return ({"terminal": True},)
+
+    monkeypatch.setattr(census, "build_census_plan", lambda *args, **kwargs: plan)
+    monkeypatch.setattr(pilot, "PilotController", FakeController)
+    runtime = [
+        "--root", str(tmp_path / "run"),
+        "--repo", str(REPO_ROOT),
+        "--auth-file", str(tmp_path / "auth.json"),
+        "--stage", "spec_tripwire",
+        "--max-new", "32",
+    ]
+
+    assert census.main(["run-stage", *runtime]) == 0
+    assert observed == [("spec_tripwire", 32)]
+    assert json.loads(capsys.readouterr().out)["terminal_rows"] == 1
+
+
+def test_census_cli_returns_redacted_machine_readable_quota_pause(monkeypatch, tmp_path: Path, capsys):
+    plan = _small_plan()
+    evidence = pilot.opencode_runner.classify_quota_evidence(
+        returncode=1,
+        stderr=b"monthly usage limit reached; raw provider detail must not escape",
+    )
+    assert evidence is not None
+
+    class FakeController:
+        def __init__(self, supplied_plan, *args, **kwargs):
+            assert supplied_plan.plan_sha256 == plan.plan_sha256
+
+        def run_stage(self, stage, *, max_new=None):
+            raise pilot.QuotaPause(evidence)
+
+    monkeypatch.setattr(census, "build_census_plan", lambda *args, **kwargs: plan)
+    monkeypatch.setattr(pilot, "PilotController", FakeController)
+    runtime = [
+        "--root", str(tmp_path / "run"),
+        "--repo", str(REPO_ROOT),
+        "--auth-file", str(tmp_path / "auth.json"),
+        "--stage", "spec_tripwire",
+    ]
+
+    status = census.main(["run-stage", *runtime])
+    payload = json.loads(capsys.readouterr().out)
+
+    assert status == census.QUOTA_PAUSE_EXIT_STATUS
+    assert payload["status"] == "quota_pause"
+    assert payload["signal_id"] == "monthly_quota"
+    assert payload["plan_sha256"] == plan.plan_sha256
+    assert "raw provider detail" not in json.dumps(payload)
+
+
+def test_census_cli_rejects_nonpositive_max_new(monkeypatch, tmp_path: Path):
+    monkeypatch.setattr(census, "build_census_plan", lambda *args, **kwargs: _small_plan())
+    with pytest.raises(SystemExit):
+        census.main(
+            [
+                "run-stage",
+                "--root", str(tmp_path / "run"),
+                "--repo", str(REPO_ROOT),
+                "--auth-file", str(tmp_path / "auth.json"),
+                "--stage", "spec_tripwire",
+                "--max-new", "0",
+            ]
+        )

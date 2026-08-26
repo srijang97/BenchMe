@@ -29,6 +29,7 @@ SCHEDULE_PATH = PROJECT_ROOT / "docs" / "miner" / "2026-08-26-opencode-go-census
 CAPSULE_SOURCE_PATH = PROJECT_ROOT / "docs" / "miner" / "2026-08-20-census-capsules.json"
 DEFAULT_IMAGE = pilot.DEFAULT_IMAGE
 FROZEN_SCHEDULE_SHA256 = "b8ca0b500fb868de9b9b896a9a8c0a83d38def38989bce3e78a535f06db673bc"
+QUOTA_PAUSE_EXIT_STATUS = 75
 RUNTIME_STAGES = (
     "spec_tripwire",
     "spec_remaining",
@@ -319,6 +320,16 @@ def _add_runtime_inputs(parser: argparse.ArgumentParser, *, auth: bool = True) -
         parser.add_argument("--auth-file", required=True)
 
 
+def _positive_int(value: str) -> int:
+    try:
+        parsed = int(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("value must be a positive integer") from exc
+    if parsed <= 0:
+        raise argparse.ArgumentTypeError("value must be a positive integer")
+    return parsed
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Guarded OpenCode Go matched census controller")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -333,6 +344,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     run_parser = commands.add_parser("run-stage", help="run one explicit generation stage")
     _add_runtime_inputs(run_parser)
     run_parser.add_argument("--stage", choices=RUNTIME_STAGES, required=True)
+    run_parser.add_argument("--max-new", type=_positive_int)
 
     freeze_parser = commands.add_parser("freeze-handoff", help="freeze the complete fresh specification handoff")
     _add_runtime_inputs(freeze_parser)
@@ -367,7 +379,26 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(json.dumps({"stage": "freeze_handoff", "handoff_sha256": handoff.file_sha256, "plan_sha256": plan.plan_sha256}, sort_keys=True))
         return 0
 
-    rows = controller.run_stage(args.stage)
+    try:
+        rows = (
+            controller.run_stage(args.stage)
+            if args.max_new is None
+            else controller.run_stage(args.stage, max_new=args.max_new)
+        )
+    except pilot.QuotaPause as pause:
+        print(
+            json.dumps(
+                {
+                    "status": "quota_pause",
+                    "stage": args.stage,
+                    "signal_id": pause.evidence.signal_id,
+                    "plan_sha256": plan.plan_sha256,
+                    "evidence": pause.evidence.as_mapping(),
+                },
+                sort_keys=True,
+            )
+        )
+        return QUOTA_PAUSE_EXIT_STATUS
     print(json.dumps({"stage": args.stage, "terminal_rows": len(rows), "plan_sha256": plan.plan_sha256}, sort_keys=True))
     return 0
 
@@ -377,6 +408,7 @@ __all__ = [
     "DEFAULT_IMAGE",
     "FROZEN_SCHEDULE_SHA256",
     "PROJECT_ROOT",
+    "QUOTA_PAUSE_EXIT_STATUS",
     "SCHEDULE_PATH",
     "build_census_plan",
     "load_schedule",

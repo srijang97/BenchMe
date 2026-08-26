@@ -3,7 +3,7 @@ import hashlib
 import json
 import re
 import subprocess
-from dataclasses import replace
+from dataclasses import FrozenInstanceError, replace
 from pathlib import Path
 
 import pytest
@@ -1562,3 +1562,200 @@ def test_persistence_failure_propagates_without_retry_overwrite_or_false_termina
     assert writes.count(attempt.case_root / "metadata.json") == 1
     assert attempt.case_root / "terminal.json" not in writes
     assert not (attempt.case_root / "terminal.json").exists()
+
+
+@pytest.mark.parametrize(
+    ("fixture", "signal_id"),
+    (
+        (b"provider response: HTTP 429 Too Many Requests", "http_429"),
+        (b"weekly usage quota exceeded", "weekly_quota"),
+        (b"monthly usage limit reached", "monthly_quota"),
+        (b"usage limit reached for this account", "usage_limit"),
+    ),
+)
+def test_quota_fixtures_produce_strict_redacted_evidence(fixture, signal_id):
+    evidence = opencode_runner.classify_quota_evidence(returncode=1, stderr=fixture)
+
+    assert isinstance(evidence, opencode_runner.QuotaPauseEvidence)
+    assert evidence.signal_id == signal_id
+    assert evidence.returncode == 1
+    assert evidence.stderr_length == len(fixture)
+    assert evidence.stderr_sha256 == hashlib.sha256(fixture).hexdigest()
+    assert fixture.decode() not in json.dumps(evidence.as_mapping(), sort_keys=True)
+
+
+def test_ordinary_transport_and_valid_outcomes_do_not_classify_as_quota_pause():
+    assert opencode_runner.classify_quota_evidence(returncode=1, stderr=b"connection reset by peer") is None
+    assert opencode_runner.classify_quota_evidence(
+        returncode=1,
+        stderr=b"HTTP 429 but a valid assistant result was exported",
+        assistant_valid=True,
+    ) is None
+    assert opencode_runner.classify_quota_evidence(
+        returncode=1,
+        stderr=b"monthly quota reached after session patch",
+        session_patch_valid=True,
+    ) is None
+
+
+@pytest.mark.parametrize(
+    "fixture",
+    (
+        b"processed 429 records successfully",
+        b"model context limit reached",
+        b"context window usage limit reached",
+        b"local rate limiter cache initialized",
+    ),
+)
+def test_quota_classifier_requires_nonzero_exit_and_frozen_provider_signatures(fixture):
+    assert opencode_runner.classify_quota_evidence(returncode=1, stderr=fixture) is None
+    assert opencode_runner.classify_quota_evidence(
+        returncode=0,
+        stderr=b"provider response: HTTP 429 Too Many Requests",
+    ) is None
+
+
+@pytest.mark.parametrize("field", ("stdout", "exported"))
+def test_quota_classifier_never_scans_assistant_or_session_text_channels(field):
+    model_text = b"The answer discusses HTTP 429 Too Many Requests and weekly usage quota exceeded."
+
+    assert opencode_runner.classify_quota_evidence(
+        returncode=1,
+        stderr=b"connection reset by peer",
+        **{field: model_text},
+    ) is None
+
+
+def test_quota_evidence_signal_id_is_allowlisted():
+    empty = hashlib.sha256(b"").hexdigest()
+    with pytest.raises(ValueError, match="signal"):
+        opencode_runner.QuotaPauseEvidence(
+            signal_id="credential_dump",
+            returncode=1,
+            stdout_length=0,
+            stdout_sha256=empty,
+            stderr_length=0,
+            stderr_sha256=empty,
+            export_length=0,
+            export_sha256=empty,
+            patch_length=0,
+            patch_sha256=empty,
+            assistant_valid=False,
+            session_patch_valid=False,
+        )
+
+
+def test_launch_evidence_accepts_only_frozen_internal_signals():
+    evidence = opencode_runner.LaunchEvidence.from_outputs(
+        signal_id="runner_exception",
+        returncode=None,
+        stdout=b"",
+        stderr=b"",
+        exported=b"",
+        patch=b"",
+        assistant_valid=False,
+        session_patch_valid=False,
+        logical_id="opencode-go:spec:synthetic:1",
+        plan_sha256="0" * 64,
+        stage="spec",
+        physical_identity="physical-1",
+    )
+    assert evidence.signal_id == "runner_exception"
+
+    with pytest.raises(ValueError, match="signal"):
+        opencode_runner.LaunchEvidence.from_outputs(
+            signal_id="credential_dump",
+            returncode=None,
+            stdout=b"",
+            stderr=b"",
+            exported=b"",
+            patch=b"",
+            assistant_valid=False,
+            session_patch_valid=False,
+            logical_id="opencode-go:spec:synthetic:1",
+            plan_sha256="0" * 64,
+            stage="spec",
+            physical_identity="physical-1",
+        )
+
+
+def test_quota_pause_is_an_evidence_error_with_immutable_redacted_payload():
+    evidence = opencode_runner.classify_quota_evidence(returncode=1, stderr=b"HTTP 429")
+    assert evidence is not None
+
+    pause = opencode_runner.QuotaPause(evidence)
+
+    assert isinstance(pause, EvidenceError)
+    assert pause.evidence == evidence
+    with pytest.raises(FrozenInstanceError):
+        evidence.signal_id = "changed"
+
+
+def test_nonzero_quota_exit_does_best_effort_parse_before_classifying(tmp_path):
+    attempt = _attempt(tmp_path)
+    calls = []
+
+    def fake_process(argv, **kwargs):
+        calls.append(tuple(argv))
+        if "export" in argv:
+            return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(_export_payload()).encode(), stderr=b"")
+        _write_guard(argv)
+        (attempt.workspace / "src" / "target.py").write_text("value = 2\n", encoding="utf-8")
+        return subprocess.CompletedProcess(
+            argv,
+            1,
+            stdout=_jsonl(_run_events()),
+                    stderr=b"HTTP 429 after a complete assistant response",
+        )
+
+    result = OpenCodeRunner(process_runner=fake_process).run(attempt)
+
+    assert result.record["terminal_status"] == "completed"
+    assert result.parsed is not None
+    assert calls and "export" in calls[-1]
+
+
+def test_workspace_audit_failure_suppresses_quota_and_persists_safety_terminal(tmp_path):
+    attempt = _attempt(tmp_path)
+
+    def unsafe_quota_exit(argv, **kwargs):
+        (attempt.workspace / "outside-allowlist.py").write_text("unsafe = True\n", encoding="utf-8")
+        return subprocess.CompletedProcess(
+            argv,
+            1,
+            stdout=b"provider denied before a valid session\n",
+            stderr=b"provider response: HTTP 429 Too Many Requests",
+        )
+
+    result = OpenCodeRunner(process_runner=unsafe_quota_exit).run(attempt)
+
+    assert result.record["terminal_status"] == "apparatus"
+    assert result.record["apparatus_status"] == "apparatus"
+    assert result.record["reason"] == "workspace_audit_failure"
+    assert result.launch_evidence is not None
+    assert result.launch_evidence.signal_id == "apparatus"
+    assert json.loads((attempt.case_root / "terminal.json").read_text(encoding="utf-8")) == result.record
+
+
+def test_invalid_guard_path_suppresses_quota_and_persists_guard_safety_terminal(tmp_path):
+    attempt = _attempt(tmp_path)
+
+    def invalid_guard_quota_exit(argv, **kwargs):
+        evidence_source = _mount_source(argv, "/evidence")
+        evidence_source.mkdir(parents=True, exist_ok=True)
+        (evidence_source / "guard.jsonl").mkdir()
+        return subprocess.CompletedProcess(
+            argv,
+            1,
+            stdout=b'{"malformed-session"\n',
+            stderr=b"provider response: HTTP 429 Too Many Requests",
+        )
+
+    result = OpenCodeRunner(process_runner=invalid_guard_quota_exit).run(attempt)
+
+    assert result.record["terminal_status"] == "apparatus"
+    assert result.record["apparatus_status"] == "apparatus"
+    assert result.record["reason"] == "guard_evidence_failure"
+    assert result.launch_evidence is not None
+    assert result.launch_evidence.signal_id == "apparatus"
+    assert json.loads((attempt.case_root / "terminal.json").read_text(encoding="utf-8")) == result.record

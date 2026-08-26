@@ -11,9 +11,10 @@ can only consume untouched keys.
 from __future__ import annotations
 
 import argparse
-from concurrent.futures import FIRST_EXCEPTION, ThreadPoolExecutor, wait
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 import difflib
 from dataclasses import dataclass
+from contextlib import contextmanager
 import hashlib
 import json
 import os
@@ -22,8 +23,10 @@ import re
 import shutil
 import subprocess
 import threading
+import time
 from types import MappingProxyType
 from typing import Any, Callable, Iterable, Mapping, Sequence
+import uuid
 
 try:  # pragma: no cover - supports package and direct script imports
     from . import dsh_pipeline, inference, opencode_guard, opencode_runner, prompts, regions, validate, validate_response
@@ -56,6 +59,7 @@ OPEN_CODE_IMAGE = DEFAULT_IMAGE
 JOBS = 4
 ATTEMPTS_PER_KEY = 1
 CONTROLLER_RETRIES = 0
+QUOTA_PAUSE_EXIT_STATUS = 75
 SEMANTIC_ANGLES = tuple(prompts.ANGLES)
 CASE_VERSION = "v6"
 STAGE_ORDER = (
@@ -69,6 +73,29 @@ STAGE_ORDER = (
 _IMAGE_DIGEST = "@sha256:"
 _PLUGIN_NAME = "benchme-guard.js"
 _CONFIG_NAMES = (".gitignore", "opencode.json")
+_LAUNCH_EVIDENCE_FIELDS = frozenset(
+    {
+        "signal_id",
+        "returncode",
+        "stdout_length",
+        "stdout_sha256",
+        "stderr_length",
+        "stderr_sha256",
+        "export_length",
+        "export_sha256",
+        "patch_length",
+        "patch_sha256",
+        "assistant_valid",
+        "session_patch_valid",
+        "logical_id",
+        "plan_sha256",
+        "stage",
+        "physical_identity",
+    }
+)
+QUOTA_PAUSE_EXIT_STATUS = 75
+QuotaPause = opencode_runner.QuotaPause
+QuotaPauseEvidence = opencode_runner.QuotaPauseEvidence
 
 
 class PilotError(RuntimeError):
@@ -561,10 +588,79 @@ def _key_from_id(value: str) -> LogicalOutcomeKey:
 
 def _write_exclusive(path: Path, content: bytes) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("xb") as handle:
-        handle.write(content)
-        handle.flush()
-        os.fsync(handle.fileno())
+    temporary = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
+    created = False
+    try:
+        with temporary.open("xb") as handle:
+            created = True
+            handle.write(content)
+            handle.flush()
+            os.fsync(handle.fileno())
+        # A hard-link publish is atomic and remains exclusive: it cannot
+        # replace a file another controller already published.
+        os.link(temporary, path)
+    finally:
+        if created:
+            try:
+                temporary.unlink()
+            except FileNotFoundError:
+                pass
+
+
+def _rewrite_jsonl_atomically(path: Path, rows: Iterable[Mapping[str, Any]]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
+    created = False
+    try:
+        with temporary.open("xb") as handle:
+            created = True
+            for row in rows:
+                handle.write(_json_line(row))
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, path)
+    finally:
+        if created:
+            try:
+                temporary.unlink()
+            except FileNotFoundError:
+                pass
+
+
+@contextmanager
+def _initialization_lock(root: Path):
+    """Serialize plan/run initialization across controllers and processes."""
+
+    lock_path = root / ".initialization.lock"
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    with lock_path.open("a+b") as handle:
+        if os.name == "nt":
+            import msvcrt
+
+            handle.seek(0, os.SEEK_END)
+            if handle.tell() == 0:
+                handle.write(b"0")
+                handle.flush()
+            handle.seek(0)
+            while True:
+                try:
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+                    break
+                except OSError:
+                    time.sleep(0.01)
+            try:
+                yield
+            finally:
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+        else:  # pragma: no cover - exercised on POSIX workers
+            import fcntl
+
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
 
 
 def _read_jsonl(path: Path) -> list[dict[str, Any]]:
@@ -579,6 +675,39 @@ def _read_jsonl(path: Path) -> list[dict[str, Any]]:
             raise PersistenceError(f"ledger line {line_number} is not an object")
         rows.append(value)
     return rows
+
+
+def _read_candidate_manifest(path: Path) -> tuple[list[dict[str, Any]], bool]:
+    """Read candidate rows and identify only a malformed final JSONL record."""
+
+    if not path.exists():
+        return [], False
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise PersistenceError("candidate manifest is unreadable") from exc
+    rows: list[dict[str, Any]] = []
+    lines = text.splitlines()
+    for line_number, line in enumerate(lines, 1):
+        if not line.strip():
+            raise PersistenceError(f"blank candidate manifest line {line_number}")
+        try:
+            value = json.loads(line)
+        except json.JSONDecodeError as exc:
+            if line_number == len(lines):
+                return rows, True
+            raise PersistenceError("candidate manifest contains malformed interior JSON") from exc
+        if not isinstance(value, dict):
+            if line_number == len(lines):
+                return rows, True
+            raise PersistenceError("candidate manifest interior row is not an object")
+        if line_number == len(lines):
+            try:
+                LogicalOutcomeKey.from_mapping(value)
+            except (TypeError, ValueError):
+                return rows, True
+        rows.append(value)
+    return rows, False
 
 
 def _auth_string_values(value: Any) -> tuple[str, ...]:
@@ -891,11 +1020,18 @@ class PilotController:
         self.root.mkdir(parents=True, exist_ok=True)
         self._plan_path = self.root / "plan.json"
         encoded_plan = _json_line(self.plan.to_mapping(include_plan_hash=True))
-        if self._plan_path.exists():
-            if self._plan_path.read_bytes() != encoded_plan:
-                raise PersistenceError("existing plan JSON does not match the frozen plan hash")
-        else:
-            _write_exclusive(self._plan_path, encoded_plan)
+        with _initialization_lock(self.root):
+            if self._plan_path.exists():
+                if self._plan_path.read_bytes() != encoded_plan:
+                    raise PersistenceError("existing plan JSON does not match the frozen plan hash")
+            else:
+                try:
+                    _write_exclusive(self._plan_path, encoded_plan)
+                except FileExistsError:
+                    if self._plan_path.read_bytes() != encoded_plan:
+                        raise PersistenceError("concurrent plan initialization produced a different frozen plan")
+            self._physical_run_id = self._load_or_create_physical_run()
+            self._reconcile_candidate_manifest()
 
     @property
     def ledger_path(self) -> Path:
@@ -912,6 +1048,65 @@ class PilotController:
     @property
     def imported_outcomes_path(self) -> Path:
         return self.root / "imported-outcomes.jsonl"
+
+    @property
+    def launch_attempts_path(self) -> Path:
+        return self.root / "launch-attempts.jsonl"
+
+    @property
+    def physical_runs_path(self) -> Path:
+        return self.root / "physical-runs.jsonl"
+
+    def _append_physical_run(self, physical_run_id: str) -> None:
+        row = {
+            "physical_run_id": physical_run_id,
+            "plan_sha256": self.plan.plan_sha256,
+        }
+        try:
+            with self.physical_runs_path.open("ab") as handle:
+                handle.write(_json_line(row))
+                handle.flush()
+                os.fsync(handle.fileno())
+        except OSError as exc:
+            raise PersistenceError("physical run identity persistence failed") from exc
+
+    def _load_or_create_physical_run(self) -> str:
+        def validated_last(rows: Sequence[Mapping[str, Any]]) -> str | None:
+            if not rows:
+                return None
+            for row in rows:
+                physical_run_id = row.get("physical_run_id")
+                if (
+                    row.get("plan_sha256") != self.plan.plan_sha256
+                    or not isinstance(physical_run_id, str)
+                    or re.fullmatch(r"run-[0-9a-f]{32}", physical_run_id) is None
+                ):
+                    raise PersistenceError("physical run identity is not bound to the frozen plan")
+            return str(rows[-1]["physical_run_id"])
+
+        with self._ledger_lock:
+            existing = validated_last(_read_jsonl(self.physical_runs_path))
+            if existing is not None:
+                return existing
+            physical_run_id = f"run-{uuid.uuid4().hex}"
+            encoded = _json_line(
+                {"physical_run_id": physical_run_id, "plan_sha256": self.plan.plan_sha256}
+            )
+            try:
+                _write_exclusive(self.physical_runs_path, encoded)
+                return physical_run_id
+            except FileExistsError:
+                concurrent = validated_last(_read_jsonl(self.physical_runs_path))
+                if concurrent is None:
+                    raise PersistenceError("concurrent physical run initialization left no identity")
+                return concurrent
+
+    def _new_physical_run(self) -> str:
+        physical_run_id = f"run-{uuid.uuid4().hex}"
+        with self._ledger_lock:
+            self._append_physical_run(physical_run_id)
+        self._physical_run_id = physical_run_id
+        return physical_run_id
 
     def import_clean_spec_outcomes(
         self,
@@ -1004,7 +1199,7 @@ class PilotController:
             source_normalized = json.loads(json.dumps(dict(source_binding)))
             target_normalized = json.loads(json.dumps(dict(case.binding)))
             for binding in (source_normalized, target_normalized):
-                for field in ("physical_identity", "physical_version", "physical_root"):
+                for field in ("physical_identity", "physical_version", "physical_root", "physical_run_id"):
                     binding.pop(field, None)
             if source_normalized != target_normalized:
                 differing = sorted(
@@ -1132,15 +1327,61 @@ class PilotController:
                 raise PersistenceError("import source contains duplicate logical outcomes")
             source_by_key[key] = row
 
-        imported: list[dict[str, Any]] = []
-        for key in keys:
+        self._reconcile_candidate_manifest()
+        requested_keys = tuple(keys)
+        if len(set(requested_keys)) != len(requested_keys):
+            raise PersistenceError("import request contains duplicate logical outcomes")
+        target_records = self._record_map()
+        for key in requested_keys:
             if key.family not in {"alternate", "semantic"} or key not in self.plan.logical_keys:
                 raise PersistenceError(f"import target is not a downstream plan key: {_case_id(key)}")
-            if key in self._record_map():
+            if key in target_records:
                 raise PersistenceError(f"import target key is unavailable: {_case_id(key)}")
             source_row = source_by_key.get(key)
-            if source_row is None or source_row.get("plan_sha256") != source_plan_sha or source_row.get("terminal") is not True:
+            if (
+                source_row is None
+                or source_row.get("plan_sha256") != source_plan_sha
+                or source_row.get("terminal") is not True
+            ):
                 raise PersistenceError(f"import source has no bound terminal outcome: {_case_id(key)}")
+
+        plan_positions = {key: index for index, key in enumerate(self.plan.logical_keys)}
+        source_candidate_keys = tuple(
+            key
+            for key in self.plan.logical_keys
+            if key.family in {"alternate", "semantic"}
+            and key in source_by_key
+            and source_by_key[key].get("plan_sha256") == source_plan_sha
+            and source_by_key[key].get("terminal") is True
+            and (
+                isinstance(source_by_key[key].get("candidate_manifest"), Mapping)
+                or (
+                    source_by_key[key].get("structural_status") == "changed"
+                    and isinstance(source_by_key[key].get("authoritative_patch_length"), int)
+                    and source_by_key[key]["authoritative_patch_length"] > 0
+                )
+            )
+        )
+        source_candidate_set = set(source_candidate_keys)
+        prospective_candidate_keys = {
+            key
+            for key, record in target_records.items()
+            if isinstance(record.get("candidate_manifest"), Mapping)
+        } | (set(requested_keys) & source_candidate_set)
+        if prospective_candidate_keys:
+            final_position = max(plan_positions[key] for key in prospective_candidate_keys)
+            required_prefix = {
+                key for key in source_candidate_keys if plan_positions[key] <= final_position
+            }
+            if not required_prefix.issubset(prospective_candidate_keys):
+                raise PersistenceError(
+                    "candidate imports are not an exact canonical source prefix"
+                )
+
+        ordered_keys = tuple(sorted(requested_keys, key=plan_positions.__getitem__))
+        imported: list[dict[str, Any]] = []
+        for key in ordered_keys:
+            source_row = source_by_key[key]
             source_clean = (
                 source_row.get("terminal_status") == "completed"
                 and source_row.get("apparatus_status") == "clean"
@@ -1168,7 +1409,7 @@ class PilotController:
             source_normalized = json.loads(json.dumps(dict(source_binding)))
             target_normalized = json.loads(json.dumps(dict(case.binding)))
             for binding in (source_normalized, target_normalized):
-                for field in ("physical_identity", "physical_version", "physical_root", "handoff_sha256"):
+                for field in ("physical_identity", "physical_version", "physical_root", "physical_run_id", "handoff_sha256"):
                     binding.pop(field, None)
             if source_normalized != target_normalized:
                 differing = sorted(
@@ -1325,6 +1566,9 @@ class PilotController:
                 "amendment": "apparatus-only runner evidence reconciliation and physical-version change",
                 "recovered_guard_evidence": source_recoverable,
             }
+            candidate_row = self._write_candidate(case, transformed, patch) if patch else None
+            if candidate_row is not None:
+                transformed["candidate_manifest"] = candidate_row
             recovery = {
                 **key.as_mapping(),
                 **transformed["imported_outcome"],
@@ -1337,16 +1581,14 @@ class PilotController:
             }
             _write_exclusive(case.attempt.case_root / "recovery.json", _json_line(recovery))
             _write_exclusive(case.attempt.case_root / "terminal.json", _json_line(transformed))
-            candidate_row = self._write_candidate(case, transformed, patch) if patch else None
             self._mark_attempted(case)
             self._append_record(transformed)
-            if candidate_row is not None:
-                self._append_candidate_manifest(candidate_row)
             with self.imported_outcomes_path.open("ab") as handle:
                 handle.write(_json_line(recovery))
                 handle.flush()
                 os.fsync(handle.fileno())
             imported.append(transformed)
+        self._reconcile_candidate_manifest()
         return tuple(imported)
 
     def _capsule(self, capsule_sha: str) -> FrozenCapsule:
@@ -1416,7 +1658,15 @@ class PilotController:
             raise PersistenceError(f"terminal row tool profile mismatch: {_case_id(key)}")
 
     def _case_root(self, key: LogicalOutcomeKey) -> Path:
-        return self.root / "cases" / key.family / key.capsule_sha / str(key.sample_index) / CASE_VERSION
+        return (
+            self.root
+            / "cases"
+            / self._physical_run_id
+            / key.family
+            / key.capsule_sha
+            / str(key.sample_index)
+            / CASE_VERSION
+        )
 
     def _config_path(self, profile: str) -> Path:
         name = "config-spec" if profile == "none" else "config"
@@ -1434,6 +1684,7 @@ class PilotController:
         spec_sha256: str | None = None,
         handoff_sha256: str | None = None,
         angle: str | None = None,
+        stage: str = "unknown",
     ) -> PreparedCase:
         if self.auth_file is None:
             raise ValueError("an external auth_file is required before preparing a model case")
@@ -1460,8 +1711,10 @@ class PilotController:
             workspace_writer(workspace)
         relative_allowlist = tuple(sorted(write_allowlist))
         prompt_bytes = prompt.encode("utf-8")
+        physical_identity = f"{self._physical_run_id}:{_case_id(key)}:{CASE_VERSION}"
         binding: dict[str, Any] = {
-            "physical_identity": f"{_case_id(key)}:{CASE_VERSION}",
+            "physical_run_id": self._physical_run_id,
+            "physical_identity": physical_identity,
             "physical_version": CASE_VERSION,
             "physical_root": case_root.relative_to(self.root).as_posix(),
             "prompt_sha256": sha256(prompt_bytes),
@@ -1506,6 +1759,9 @@ class PilotController:
             title=_case_id(key),
             agent="benchme",
             tool_profile=profile,
+            physical_identity=physical_identity,
+            plan_sha256=self.plan.plan_sha256,
+            stage=stage,
         )
         prepared = PreparedCase(key, attempt, binding, bundle)
         self._validate_case_binding(prepared)
@@ -1520,6 +1776,14 @@ class PilotController:
             raise ValueError(f"case tool profile does not match family: {_case_id(key)}")
         if binding.get("image") != self.plan.image or case.attempt.image != self.plan.image:
             raise ValueError("case image is not bound to the frozen plan")
+        if (
+            binding.get("physical_identity") != case.physical_identity
+            or case.attempt.physical_identity != case.physical_identity
+            or binding.get("physical_run_id") != case.physical_identity.split(":", 1)[0]
+        ):
+            raise ValueError("case physical identity binding mismatch")
+        if case.attempt.plan_sha256 != self.plan.plan_sha256:
+            raise ValueError("case plan identity binding mismatch")
         if tuple(case.attempt.write_allowlist) != tuple(binding.get("write_allowlist", ())):
             raise ValueError("case write allowlist binding mismatch")
         if key.family == "spec" and (case.attempt.write_allowlist or any(case.attempt.workspace.iterdir())):
@@ -1529,10 +1793,11 @@ class PilotController:
         if case.attempt.title != _case_id(key) or case.attempt.agent != "benchme":
             raise ValueError("case title/agent identity mismatch")
 
-    def prepare_case(self, key: LogicalOutcomeKey) -> PreparedCase | None:
+    def prepare_case(self, key: LogicalOutcomeKey, *, stage: str = "unknown") -> PreparedCase | None:
         expected = set(self.plan.logical_keys)
         if key not in expected:
             raise ValueError("logical key is not in the frozen plan")
+        self._rotate_after_quota_if_needed()
         existing = self._record_map().get(key)
         if existing is not None:
             return None
@@ -1540,7 +1805,7 @@ class PilotController:
         if key.family == "spec":
             bundle = self.source_loader(capsule)
             prompt = _spec_prompt(bundle)
-            return self._prepare_root(key, prompt, "none", (), lambda _workspace: None, bundle)
+            return self._prepare_root(key, prompt, "none", (), lambda _workspace: None, bundle, stage=stage)
         handoff = self._load_handoff()
         if handoff is None:
             raise StageBarrierError("downstream case preparation requires a hash-bound fresh handoff")
@@ -1571,6 +1836,7 @@ class PilotController:
                 bundle,
                 spec_sha256=sha256(spec_text or ""),
                 handoff_sha256=handoff.file_sha256,
+                stage=stage,
             )
         angle = self.plan.semantic_angles[key.sample_index - 1]
         request = dsh_pipeline.FullSourceSemanticRequest(
@@ -1596,6 +1862,7 @@ class PilotController:
             bundle,
             handoff_sha256=handoff.file_sha256,
             angle=angle,
+            stage=stage,
         )
 
     def _load_handoff(self) -> FreshSpecHandoff | None:
@@ -1715,6 +1982,118 @@ class PilotController:
             except OSError as exc:
                 raise PersistenceError(f"terminal record persistence failed: {_case_id(key)}") from exc
 
+    def _launch_records(self) -> list[dict[str, Any]]:
+        rows = _read_jsonl(self.launch_attempts_path)
+        seen_physical: set[str] = set()
+        for row in rows:
+            if set(row) != _LAUNCH_EVIDENCE_FIELDS:
+                raise PersistenceError("launch evidence contains an unexpected or missing field")
+            try:
+                opencode_runner.LaunchEvidence(**row)
+            except (TypeError, ValueError) as exc:
+                raise PersistenceError("launch evidence is malformed") from exc
+            if row.get("plan_sha256") != self.plan.plan_sha256:
+                raise PersistenceError("launch evidence is bound to another plan")
+            logical_id = row.get("logical_id")
+            if not isinstance(logical_id, str):
+                raise PersistenceError("launch evidence logical identity is malformed")
+            try:
+                key = _key_from_id(logical_id)
+            except ValueError as exc:
+                raise PersistenceError("launch evidence logical identity is malformed") from exc
+            if key not in set(self.plan.logical_keys):
+                raise PersistenceError("launch evidence logical identity is outside the frozen plan")
+            for field in ("stage", "physical_identity"):
+                value = row.get(field)
+                if not isinstance(value, str) or not value or "\x00" in value or Path(value).is_absolute():
+                    raise PersistenceError(f"launch evidence {field} is malformed")
+            physical_identity = row["physical_identity"]
+            if physical_identity in seen_physical:
+                raise PersistenceError("launch evidence contains a duplicate physical identity")
+            seen_physical.add(physical_identity)
+        return rows
+
+    def _append_launch_evidence(self, evidence: opencode_runner.LaunchEvidence) -> None:
+        if not isinstance(evidence, opencode_runner.LaunchEvidence):
+            raise PersistenceError("launch evidence has the wrong immutable type")
+        row = evidence.as_mapping()
+        if set(row) != _LAUNCH_EVIDENCE_FIELDS:
+            raise PersistenceError("launch evidence shape is not redacted")
+        with self._ledger_lock:
+            existing = self._launch_records()
+            if any(item["physical_identity"] == row["physical_identity"] for item in existing):
+                raise PersistenceError("physical launch identity was already recorded")
+            try:
+                self.launch_attempts_path.parent.mkdir(parents=True, exist_ok=True)
+                with self.launch_attempts_path.open("ab") as handle:
+                    handle.write(_json_line(row))
+                    handle.flush()
+                    os.fsync(handle.fileno())
+            except OSError as exc:
+                raise PersistenceError("launch evidence persistence failed") from exc
+
+    def _launch_evidence_for_case(
+        self,
+        case: PreparedCase,
+        record: Mapping[str, Any],
+        parsed: Any | None,
+        supplied: opencode_runner.LaunchEvidence | None = None,
+    ) -> opencode_runner.LaunchEvidence:
+        if supplied is not None:
+            if not isinstance(supplied, opencode_runner.LaunchEvidence):
+                raise PersistenceError("runner launch evidence has the wrong type")
+            if supplied.logical_id != _case_id(case.key) or supplied.physical_identity != case.physical_identity:
+                raise StageStopped(f"runner launch identity mismatch for {_case_id(case.key)}")
+            if supplied.plan_sha256 != self.plan.plan_sha256:
+                raise StageStopped(f"runner launch plan mismatch for {_case_id(case.key)}")
+            return supplied
+        return opencode_runner.LaunchEvidence.from_outputs(
+            signal_id="assistant_result" if parsed is not None else "apparatus",
+            returncode=record.get("run_returncode"),
+            stdout=b"",
+            stderr=b"",
+            exported=b"",
+            patch=b"",
+            assistant_valid=parsed is not None,
+            session_patch_valid=(
+                record.get("apparatus_status") in {"clean", None}
+                and record.get("structural_status") == "changed"
+            ),
+            logical_id=_case_id(case.key),
+            plan_sha256=self.plan.plan_sha256,
+            stage=case.attempt.stage or "unknown",
+            physical_identity=case.physical_identity,
+        )
+
+    def _quota_launch_evidence(
+        self,
+        case: PreparedCase,
+        pause: opencode_runner.QuotaPause,
+    ) -> opencode_runner.LaunchEvidence:
+        evidence = pause.evidence
+        return opencode_runner.LaunchEvidence(
+            **evidence.as_mapping(),
+            logical_id=_case_id(case.key),
+            plan_sha256=self.plan.plan_sha256,
+            stage=case.attempt.stage or "unknown",
+            physical_identity=case.physical_identity,
+        )
+
+    def _has_quota_launch_in_current_run(self) -> bool:
+        for row in self._launch_records():
+            if row["physical_identity"].startswith(f"{self._physical_run_id}:") and row["signal_id"] in {
+                "http_429",
+                "weekly_quota",
+                "monthly_quota",
+                "usage_limit",
+            }:
+                return True
+        return False
+
+    def _rotate_after_quota_if_needed(self) -> None:
+        if self._has_quota_launch_in_current_run():
+            self._new_physical_run()
+
     @property
     def attempts_path(self) -> Path:
         return self.root / "attempts.jsonl"
@@ -1805,16 +2184,32 @@ class PilotController:
             )
         return rows
 
-    def _ensure_spec_unusable_rows(self, handoff: FreshSpecHandoff) -> None:
+    def _ensure_spec_unusable_rows(
+        self,
+        handoff: FreshSpecHandoff,
+        *,
+        max_new: int | None = None,
+    ) -> tuple[int, bool]:
         existing = self._record_map()
+        pending_by_key: dict[LogicalOutcomeKey, dict[str, Any]] = {}
         for identity in self.plan.callable_identities:
             if identity.capsule_sha in handoff.specs:
                 continue
             for row in self._spec_unusable_rows(identity.capsule_sha, handoff):
                 key = LogicalOutcomeKey.from_mapping(row)
                 if key not in existing:
-                    self._append_record(row)
-                    existing[key] = row
+                    pending_by_key[key] = row
+        pending = tuple(
+            pending_by_key[key]
+            for key in self.plan.alternate_keys
+            if key in pending_by_key
+        )
+        selected = pending if max_new is None else pending[:max_new]
+        for row in selected:
+            key = LogicalOutcomeKey.from_mapping(row)
+            self._append_record(row)
+            existing[key] = row
+        return len(selected), len(selected) < len(pending)
 
     def _stage_keys(self, stage: str) -> tuple[LogicalOutcomeKey, ...]:
         if stage == "spec_tripwire":
@@ -1834,7 +2229,10 @@ class PilotController:
             return tuple(key for key in self.plan.alternate_keys + self.plan.semantic_keys if key not in subset)
         raise ValueError(f"unknown executable stage: {stage}")
 
-    def prepare_stage(self, stage: str) -> tuple[PreparedCase, ...]:
+    def prepare_stage(self, stage: str, *, max_new: int | None = None) -> tuple[PreparedCase, ...]:
+        if max_new is not None and (isinstance(max_new, bool) or not isinstance(max_new, int) or max_new <= 0):
+            raise ValueError("max_new must be positive")
+        materialized = 0
         if stage in {"downstream_tripwire", "downstream_remaining"}:
             if len(self._record_map()) < len(self.plan.spec_keys) or any(
                 key not in self._record_map() for key in self.plan.spec_keys
@@ -1845,12 +2243,22 @@ class PilotController:
             handoff = self._load_handoff()
             if handoff is None:
                 raise StageBarrierError("downstream preparation requires a hash-bound fresh handoff")
-            self._ensure_spec_unusable_rows(handoff)
+            materialized, unusable_remaining = self._ensure_spec_unusable_rows(
+                handoff,
+                max_new=max_new,
+            )
+            if unusable_remaining:
+                return ()
+        case_budget = None if max_new is None else max_new - materialized
+        if case_budget == 0:
+            return ()
         cases: list[PreparedCase] = []
         for key in self._stage_keys(stage):
+            if case_budget is not None and len(cases) >= case_budget:
+                break
             if key in self._record_map():
                 continue
-            prepared = self.prepare_case(key)
+            prepared = self.prepare_case(key, stage=stage)
             if prepared is not None:
                 cases.append(prepared)
         return tuple(cases)
@@ -1873,11 +2281,17 @@ class PilotController:
             return dict(result), None
         raise PersistenceError("injected runner returned no terminal record")
 
-    def _runner_call(self, case: PreparedCase) -> tuple[dict[str, Any], Any | None]:
+    def _runner_call(
+        self,
+        case: PreparedCase,
+    ) -> tuple[dict[str, Any], Any | None, opencode_runner.LaunchEvidence | None]:
         runner = self._runner()
         try:
             result = runner.run(case.attempt) if hasattr(runner, "run") else runner(case.attempt)
-            return self._result_parts(result)
+            record, parsed = self._result_parts(result)
+            return record, parsed, getattr(result, "launch_evidence", None)
+        except opencode_runner.QuotaPause:
+            raise
         except BaseException as exc:
             raise StageStopped(f"runner apparatus failure for {_case_id(case.key)}: {type(exc).__name__}") from exc
 
@@ -1979,6 +2393,7 @@ class PilotController:
         candidate_row = None
         if patch and record.get("apparatus_status") == "clean" and record.get("terminal_status") not in {"apparatus", "secret_contamination", "spec_unusable"}:
             candidate_row = self._write_candidate(case, record, patch)
+            record["candidate_manifest"] = candidate_row
         self._append_record(record)
         if candidate_row is not None:
             record = dict(record)
@@ -2020,59 +2435,259 @@ class PilotController:
         except (OSError, ValueError) as exc:
             raise PersistenceError("candidate manifest persistence failed") from exc
 
-    def _execute_cases(self, cases: Sequence[PreparedCase]) -> tuple[dict[str, Any], ...]:
+    def _validate_candidate_manifest_row(
+        self, key: LogicalOutcomeKey, candidate_row: Mapping[str, Any]
+    ) -> None:
+        if candidate_row.get("plan_sha256") != self.plan.plan_sha256:
+            raise PersistenceError("candidate manifest row is not bound to the frozen plan")
+        relative = candidate_row.get("candidate_patch")
+        expected_hash = candidate_row.get("candidate_patch_sha256")
+        if (
+            not isinstance(relative, str)
+            or not relative
+            or "\\" in relative
+            or PurePosixPath(relative).is_absolute()
+            or ".." in PurePosixPath(relative).parts
+        ):
+            raise PersistenceError("candidate manifest row has an unsafe patch path")
+        patch_path = self.root / Path(*PurePosixPath(relative).parts)
+        current = self.root
+        for part in PurePosixPath(relative).parts:
+            current = current / part
+            if current.exists() and opencode_runner._is_reparse_or_symlink(current):  # type: ignore[attr-defined]
+                raise PersistenceError("candidate manifest row uses a symlinked patch path")
+        try:
+            patch_path.resolve().relative_to(self.root.resolve())
+        except ValueError as exc:
+            raise PersistenceError("candidate manifest row escapes its run root") from exc
+        if (
+            not isinstance(expected_hash, str)
+            or patch_path.is_symlink()
+            or not patch_path.is_file()
+            or _digest_path(patch_path) != expected_hash
+        ):
+            raise PersistenceError(
+                f"candidate manifest row does not match its immutable patch: {_case_id(key)}"
+            )
+
+    def _reconcile_candidate_manifest(self) -> None:
+        if self.candidate_manifest_path.is_symlink():
+            raise PersistenceError("candidate manifest is not a regular file")
+        existing_rows, malformed_tail = _read_candidate_manifest(self.candidate_manifest_path)
+        existing: dict[LogicalOutcomeKey, dict[str, Any]] = {}
+        for raw in existing_rows:
+            try:
+                key = LogicalOutcomeKey.from_mapping(raw)
+            except (TypeError, ValueError) as exc:
+                raise PersistenceError("candidate manifest contains a malformed logical identity") from exc
+            if key in existing:
+                raise PersistenceError("candidate manifest contains a duplicate logical identity")
+            existing[key] = raw
+
+        records = self._record_map()
+        terminal_candidates: dict[LogicalOutcomeKey, dict[str, Any]] = {}
+        for key in self.plan.logical_keys:
+            record = records.get(key)
+            candidate = record.get("candidate_manifest") if record is not None else None
+            if candidate is None:
+                continue
+            if not isinstance(candidate, Mapping):
+                raise PersistenceError("terminal candidate index is malformed")
+            candidate_row = dict(candidate)
+            try:
+                candidate_key = LogicalOutcomeKey.from_mapping(candidate_row)
+            except (TypeError, ValueError) as exc:
+                raise PersistenceError("terminal candidate index has a malformed logical identity") from exc
+            if candidate_key != key or candidate_row.get("plan_sha256") != self.plan.plan_sha256:
+                raise PersistenceError("terminal candidate index is not bound to its logical plan key")
+            self._validate_candidate_manifest_row(key, candidate_row)
+            terminal_candidates[key] = candidate_row
+
+        for key, prior in existing.items():
+            candidate = terminal_candidates.get(key)
+            if candidate is None:
+                raise PersistenceError("candidate manifest row has no immutable terminal backing")
+            if prior != candidate:
+                raise PersistenceError("candidate manifest conflicts with terminal candidate index")
+
+        canonical_rows = [
+            terminal_candidates[key]
+            for key in self.plan.logical_keys
+            if key in terminal_candidates
+        ]
+        if (
+            len(existing_rows) > len(canonical_rows)
+            or existing_rows != canonical_rows[: len(existing_rows)]
+        ):
+            raise PersistenceError(
+                "candidate manifest existing rows are not an exact canonical prefix"
+            )
+        if malformed_tail:
+            if len(existing_rows) >= len(canonical_rows):
+                raise PersistenceError(
+                    "candidate manifest trailing corruption has no deterministic terminal backing"
+                )
+            _rewrite_jsonl_atomically(self.candidate_manifest_path, canonical_rows)
+            return
+
+        for candidate_row in canonical_rows[len(existing_rows) :]:
+            self._append_candidate_manifest(candidate_row)
+
+    def _execute_cases(
+        self,
+        cases: Sequence[PreparedCase],
+        *,
+        max_new: int | None = None,
+    ) -> tuple[dict[str, Any], ...]:
+        if max_new is not None and (isinstance(max_new, bool) or not isinstance(max_new, int) or max_new <= 0):
+            raise ValueError("max_new must be positive")
         if not cases:
             return ()
+        if max_new is not None:
+            cases = tuple(cases[:max_new])
+        ordered_cases = tuple(cases)
+        case_positions = {_case_id(case.key): index for index, case in enumerate(ordered_cases)}
         results: dict[str, dict[str, Any]] = {}
-        failures: list[BaseException] = []
+        failures: list[tuple[int, BaseException]] = []
+        pauses: list[tuple[int, opencode_runner.QuotaPause]] = []
+        candidate_rows: dict[str, Mapping[str, Any]] = {}
+        job_values = {int(value) for value in self.plan.jobs.values()}
+        if len(job_values) != 1 or any(value <= 0 for value in job_values):
+            raise ValueError("plan jobs must define one positive global bound")
+        worker_count = next(iter(job_values))
+        active: dict[Any, PreparedCase] = {}
+        next_index = 0
+        scheduler_lock = threading.RLock()
+        stop_event = threading.Event()
+
+        def is_terminal_safety(record: Mapping[str, Any]) -> bool:
+            return (
+                record.get("apparatus_status") not in {"clean", None}
+                or record.get("terminal_status") in {"apparatus", "secret_contamination"}
+            )
+
+        def publish_stop() -> None:
+            with scheduler_lock:
+                stop_event.set()
+                for future in tuple(active):
+                    if not future.done():
+                        future.cancel()
 
         def execute(case: PreparedCase) -> tuple[str, dict[str, Any]]:
-            self._validate_case_binding(case)
-            before_snapshot = opencode_runner.snapshot_workspace(case.attempt.workspace)
-            self._mark_attempted(case)
-            runner_record, parsed = self._runner_call(case)
-            return _case_id(case.key), self._finish_case(case, runner_record, parsed, before_snapshot)
+            try:
+                self._validate_case_binding(case)
+                before_snapshot = opencode_runner.snapshot_workspace(case.attempt.workspace)
+                try:
+                    runner_record, parsed, supplied_evidence = self._runner_call(case)
+                except opencode_runner.QuotaPause as pause:
+                    launch_evidence = self._quota_launch_evidence(case, pause)
+                    self._append_launch_evidence(launch_evidence)
+                    pause.launch_evidence = launch_evidence
+                    raise
+                except BaseException:
+                    self._mark_attempted(case)
+                    raise
+                launch_evidence = self._launch_evidence_for_case(
+                    case, runner_record, parsed, supplied_evidence
+                )
+                self._append_launch_evidence(launch_evidence)
+                self._mark_attempted(case)
+                record = self._finish_case(case, runner_record, parsed, before_snapshot)
+            except opencode_runner.QuotaPause:
+                publish_stop()
+                raise
+            except BaseException:
+                publish_stop()
+                raise
+            if is_terminal_safety(record):
+                publish_stop()
+            return _case_id(case.key), record
 
-        # Batches retain the frozen plan order while keeping the live bound at
-        # four workers. No retry path exists around either worker or persistence.
-        for offset in range(0, len(cases), JOBS):
-            batch = tuple(cases[offset : offset + JOBS])
-            with ThreadPoolExecutor(max_workers=JOBS, thread_name_prefix="opencode-pilot") as executor:
-                futures = {executor.submit(execute, case): case for case in batch}
-                done, pending = wait(futures, return_when=FIRST_EXCEPTION)
-                for future in pending:
-                    # A pending future is not a retry; it is cancelled only when
-                    # a same-batch safety failure has already made continuation
-                    # unknowable.
-                    if any(item.exception() is not None for item in done):
-                        future.cancel()
-                for future in futures:
+        def submit_available(executor: ThreadPoolExecutor) -> None:
+            nonlocal next_index
+            with scheduler_lock:
+                while (
+                    not stop_event.is_set()
+                    and next_index < len(ordered_cases)
+                    and len(active) < worker_count
+                ):
+                    case = ordered_cases[next_index]
+                    future = executor.submit(execute, case)
+                    active[future] = case
+                    next_index += 1
+
+        def process_done(done: Iterable[Any]) -> None:
+            with scheduler_lock:
+                ordered_done = sorted(
+                    (future for future in done if future in active),
+                    key=lambda item: case_positions[_case_id(active[item].key)],
+                )
+            for future in ordered_done:
+                with scheduler_lock:
+                    case = active.pop(future)
+                if future.cancelled():
+                    continue
+                position = case_positions[_case_id(case.key)]
+                try:
+                    case_id, record = future.result()
+                except opencode_runner.QuotaPause as exc:
+                    pauses.append((position, exc))
+                    publish_stop()
+                except BaseException as exc:
+                    failures.append((position, exc))
+                    publish_stop()
+                else:
+                    results[case_id] = record
+                    candidate_row = record.get("_candidate_row")
+                    if candidate_row is not None:
+                        candidate_rows[case_id] = candidate_row
                     try:
-                        case_id, record = future.result()
-                    except BaseException as exc:
-                        failures.append(exc)
-                    else:
-                        results[case_id] = record
-                for case in batch:
-                    record = results.get(_case_id(case.key))
-                    if record is not None and record.get("_candidate_row") is not None:
-                        candidate_row = record.pop("_candidate_row")
-                        self._append_candidate_manifest(candidate_row)
-            if failures:
-                first = failures[0]
-                if isinstance(first, StageStopped):
-                    raise first
-                raise StageStopped("OpenCode stage stopped on worker failure") from first
-        return tuple(results[case_id] for case_id in (_case_id(case.key) for case in cases) if case_id in results)
+                        self._stop_if_terminal_failure((record,))
+                    except StageStopped as exc:
+                        failures.append((position, exc))
+                        publish_stop()
+
+        with ThreadPoolExecutor(max_workers=worker_count, thread_name_prefix="opencode-pilot") as executor:
+            submit_available(executor)
+            while active:
+                done, _pending = wait(tuple(active), return_when=FIRST_COMPLETED)
+                process_done(done)
+                submit_available(executor)
+
+        for case in ordered_cases:
+            case_id = _case_id(case.key)
+            record = results.get(case_id)
+            if record is not None and case_id in candidate_rows:
+                candidate_row = record.pop("_candidate_row")
+                self._append_candidate_manifest(candidate_row)
+        if failures:
+            first = sorted(failures, key=lambda item: item[0])[0][1]
+            if isinstance(first, StageStopped):
+                raise first
+            raise StageStopped("OpenCode stage stopped on worker failure") from first
+        if pauses:
+            raise sorted(pauses, key=lambda item: item[0])[0][1]
+        return tuple(
+            results[case_id]
+            for case_id in (_case_id(case.key) for case in ordered_cases)
+            if case_id in results
+        )
 
     def _stop_if_terminal_failure(self, records: Sequence[Mapping[str, Any]]) -> None:
         for record in records:
             if record.get("apparatus_status") not in {"clean", None} or record.get("terminal_status") in {"apparatus", "secret_contamination"}:
                 raise StageStopped(f"stage stopped on apparatus terminal row: {_case_id(LogicalOutcomeKey.from_mapping(record))}")
 
-    def run_stage(self, stage: str) -> tuple[dict[str, Any], ...] | dict[str, int] | FreshSpecHandoff:
+    def run_stage(
+        self,
+        stage: str,
+        *,
+        max_new: int | None = None,
+    ) -> tuple[dict[str, Any], ...] | dict[str, int] | FreshSpecHandoff:
         if stage not in STAGE_ORDER:
             raise ValueError(f"unknown stage: {stage}")
+        if max_new is not None and (isinstance(max_new, bool) or not isinstance(max_new, int) or max_new <= 0):
+            raise ValueError("max_new must be positive")
         if stage == "freeze_handoff":
             return self.freeze_handoff()
         if stage == "accounting":
@@ -2112,9 +2727,16 @@ class PilotController:
                 row = persisted.get(key)
                 if row is not None and (row.get("apparatus_status") not in {"clean", None} or row.get("terminal_status") in {"apparatus", "secret_contamination"}):
                     raise StageStopped(f"stage has a terminal apparatus row: {_case_id(key)}")
-        cases = self.prepare_stage(stage)
-        records = self._execute_cases(cases)
-        self._stop_if_terminal_failure(records)
+        before = set(self._record_map())
+        cases = self.prepare_stage(stage, max_new=max_new)
+        executed = self._execute_cases(cases, max_new=max_new)
+        after = self._record_map()
+        records = tuple(
+            after[key]
+            for key in self.plan.logical_keys
+            if key in after and key not in before
+        )
+        self._stop_if_terminal_failure(records or executed)
         return records
 
     def audit(self) -> dict[str, int]:
@@ -2150,6 +2772,16 @@ def _dry_run_payload(plan: FullPilotPlan) -> dict[str, Any]:
         }
     )
     return payload
+
+
+def _positive_int(value: str) -> int:
+    try:
+        parsed = int(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("value must be a positive integer") from exc
+    if parsed <= 0:
+        raise argparse.ArgumentTypeError("value must be a positive integer")
+    return parsed
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -2197,6 +2829,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         choices=("spec_tripwire", "spec_remaining", "freeze_handoff", "downstream_tripwire", "downstream_remaining"),
         required=True,
     )
+    run_parser.add_argument("--max-new", type=_positive_int)
     audit_parser = sub.add_parser("audit", help="audit persisted terminal accounting")
     audit_parser.add_argument("--root", required=True)
     audit_parser.add_argument("--repo", required=True)
@@ -2255,7 +2888,26 @@ def main(argv: Sequence[str] | None = None) -> int:
         cases = controller.prepare_stage(args.stage)
         print(json.dumps({"stage": args.stage, "prepared": len(cases), "plan_sha256": plan.plan_sha256}, sort_keys=True))
         return 0
-    result = controller.run_stage(args.stage)
+    try:
+        result = (
+            controller.run_stage(args.stage)
+            if args.max_new is None
+            else controller.run_stage(args.stage, max_new=args.max_new)
+        )
+    except QuotaPause as pause:
+        print(
+            json.dumps(
+                {
+                    "status": "quota_pause",
+                    "stage": args.stage,
+                    "signal_id": pause.evidence.signal_id,
+                    "plan_sha256": plan.plan_sha256,
+                    "evidence": pause.evidence.as_mapping(),
+                },
+                sort_keys=True,
+            )
+        )
+        return QUOTA_PAUSE_EXIT_STATUS
     if isinstance(result, FreshSpecHandoff):
         payload = {"stage": args.stage, "handoff_sha256": result.file_sha256, "plan_sha256": plan.plan_sha256}
     else:
@@ -2279,6 +2931,7 @@ __all__ = [
     "PilotError",
     "PersistenceError",
     "PreparedCase",
+    "QUOTA_PAUSE_EXIT_STATUS",
     "SEMANTIC_ANGLES",
     "SourceBundle",
     "StageBarrierError",
