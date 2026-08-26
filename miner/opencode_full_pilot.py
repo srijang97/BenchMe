@@ -1574,7 +1574,7 @@ class PilotController:
         order = tuple(payload.get("source_order", ()))
         expected_order = tuple(capsule.capsule_sha for capsule in self.plan.capsules)
         rows = payload.get("rows")
-        if order != expected_order or not isinstance(rows, list) or len(rows) != 30:
+        if order != expected_order or not isinstance(rows, list) or len(rows) != len(self.plan.spec_keys):
             raise PersistenceError("fresh specification handoff order or denominator is not frozen")
         declared_hash = payload.get("handoff_sha256")
         unsigned = dict(payload)
@@ -1614,7 +1614,9 @@ class PilotController:
         for index, key in enumerate(self.plan.spec_keys, 1):
             row = records.get(key)
             if row is None:
-                raise StageBarrierError("fresh specification handoff requires all 30 terminal specification rows")
+                raise StageBarrierError(
+                    f"fresh specification handoff requires all {len(self.plan.spec_keys)} terminal specification rows"
+                )
             if row.get("apparatus_status") != "clean":
                 raise StageStopped("fresh specification handoff cannot freeze apparatus outcomes")
             if row.get("terminal_status") not in {"completed", "spec_unusable"}:
@@ -1775,11 +1777,14 @@ class PilotController:
 
     def _stage_keys(self, stage: str) -> tuple[LogicalOutcomeKey, ...]:
         if stage == "spec_tripwire":
-            return self.plan.spec_keys[:3]
+            tripwire = set(self.plan.tripwire_capsule_shas)
+            return tuple(key for key in self.plan.spec_keys if key.capsule_sha in tripwire)
         if stage == "spec_remaining":
-            return self.plan.spec_keys[3:]
+            tripwire = set(self._stage_keys("spec_tripwire"))
+            return tuple(key for key in self.plan.spec_keys if key not in tripwire)
         if stage == "downstream_tripwire":
-            alternate = self.plan.alternate_keys[:6]
+            callable_tripwire = set(self.plan.tripwire_callable_capsule_shas)
+            alternate = tuple(key for key in self.plan.alternate_keys if key.capsule_sha in callable_tripwire)
             capsules = set(self.plan.tripwire_capsule_shas)
             semantic = tuple(key for key in self.plan.semantic_keys if key.capsule_sha in capsules)
             return alternate + semantic
@@ -1790,8 +1795,12 @@ class PilotController:
 
     def prepare_stage(self, stage: str) -> tuple[PreparedCase, ...]:
         if stage in {"downstream_tripwire", "downstream_remaining"}:
-            if len(self._record_map()) < 30 or any(key not in self._record_map() for key in self.plan.spec_keys):
-                raise StageBarrierError("downstream preparation requires all 30 terminal specification rows")
+            if len(self._record_map()) < len(self.plan.spec_keys) or any(
+                key not in self._record_map() for key in self.plan.spec_keys
+            ):
+                raise StageBarrierError(
+                    f"downstream preparation requires all {len(self.plan.spec_keys)} terminal specification rows"
+                )
             handoff = self._load_handoff()
             if handoff is None:
                 raise StageBarrierError("downstream preparation requires a hash-bound fresh handoff")
@@ -2027,17 +2036,22 @@ class PilotController:
             return self.freeze_handoff()
         if stage == "accounting":
             summary = self.audit()
-            if summary["total"] != 186:
+            if summary["total"] != self.plan.counts["total"]:
                 raise StageBarrierError(f"exact accounting is incomplete: {summary}")
             return summary
         if stage == "spec_remaining":
             records = self._record_map()
-            if any(key not in records for key in self.plan.spec_keys[:3]):
-                raise StageBarrierError("remaining specifications require the designated three specifications first")
+            tripwire = self._stage_keys("spec_tripwire")
+            if any(key not in records for key in tripwire):
+                raise StageBarrierError(
+                    f"remaining specifications require the designated {len(tripwire)} specifications first"
+                )
         if stage == "downstream_tripwire":
             records = self._record_map()
             if any(key not in records for key in self.plan.spec_keys):
-                raise StageBarrierError("downstream tripwire requires all 30 terminal specification rows")
+                raise StageBarrierError(
+                    f"downstream tripwire requires all {len(self.plan.spec_keys)} terminal specification rows"
+                )
             if self._load_handoff() is None:
                 raise StageBarrierError("downstream tripwire requires a hash-bound fresh handoff")
         if stage == "downstream_remaining":

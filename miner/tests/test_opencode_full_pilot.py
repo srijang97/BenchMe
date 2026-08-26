@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import difflib
 import json
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 import threading
@@ -162,8 +163,14 @@ def _auth(tmp_path: Path) -> Path:
     return path
 
 
-def _controller(tmp_path: Path, runner: FakeRunner | None = None, **kwargs) -> pilot.PilotController:
-    plan = pilot.build_full_pilot_plan()
+def _controller(
+    tmp_path: Path,
+    runner: FakeRunner | None = None,
+    *,
+    plan: pilot.FullPilotPlan | None = None,
+    **kwargs,
+) -> pilot.PilotController:
+    plan = plan or pilot.build_full_pilot_plan()
     return pilot.PilotController(
         plan,
         tmp_path / "run",
@@ -179,6 +186,44 @@ def _complete_specs(controller: pilot.PilotController) -> None:
     controller.run_stage("spec_tripwire")
     controller.run_stage("spec_remaining")
     controller.freeze_handoff()
+
+
+def _synthetic_plan() -> pilot.FullPilotPlan:
+    frozen = pilot.build_full_pilot_plan()
+    return replace(
+        frozen,
+        capsules=frozen.capsules[:4],
+        callable_identities=frozen.callable_identities[:1],
+        logical_keys=frozen.spec_keys[:4] + frozen.alternate_keys[:2] + frozen.semantic_keys[:8],
+        counts={"spec": 4, "alternate": 2, "semantic": 8, "total": 14},
+        tripwire_capsule_shas=(frozen.capsules[0].capsule_sha,),
+        tripwire_callable_capsule_shas=(frozen.callable_identities[0].capsule_sha,),
+    )
+
+
+def _complete_all_with_fake_runner(controller: pilot.PilotController) -> None:
+    controller.run_stage("spec_tripwire")
+    controller.run_stage("spec_remaining")
+    controller.freeze_handoff()
+    controller.run_stage("downstream_tripwire")
+    controller.run_stage("downstream_remaining")
+    controller.run_stage("accounting")
+
+
+def test_controller_barriers_use_plan_counts_not_30_or_186(tmp_path: Path):
+    controller = _controller(tmp_path, plan=_synthetic_plan())
+
+    _complete_all_with_fake_runner(controller)
+
+    assert controller.audit() == {"spec": 4, "alternate": 2, "semantic": 8, "total": 14}
+    assert {key.capsule_sha for key in controller._stage_keys("spec_tripwire")} == set(
+        controller.plan.tripwire_capsule_shas
+    )
+    assert {
+        key.capsule_sha
+        for key in controller._stage_keys("downstream_tripwire")
+        if key.family == "alternate"
+    } == set(controller.plan.tripwire_callable_capsule_shas)
 
 
 def test_plan_freezes_exact_historical_order_identities_angles_counts_and_hash():
