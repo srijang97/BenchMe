@@ -1116,7 +1116,7 @@ class PilotController:
         """Import clean specification outcomes across an apparatus-only amendment.
 
         This never invokes the model. Static treatment bindings must be equal;
-        only planner/runner hashes and the physical version may differ.
+        only planner/controller/runner hashes and the physical version may differ.
         """
 
         source = Path(source_root).resolve()
@@ -1155,7 +1155,7 @@ class PilotController:
         if not isinstance(source_hashes, Mapping) or not isinstance(current_hashes, Mapping):
             raise PersistenceError("import plan input hashes are malformed")
         for field, value in current_hashes.items():
-            if field not in {"planner", "runner"} and source_hashes.get(field) != value:
+            if field not in {"planner", "controller", "runner"} and source_hashes.get(field) != value:
                 raise PersistenceError(f"import source changed frozen input {field}")
 
         source_by_key: dict[LogicalOutcomeKey, dict[str, Any]] = {}
@@ -1317,7 +1317,7 @@ class PilotController:
         if not isinstance(source_hashes, Mapping) or not isinstance(current_hashes, Mapping):
             raise PersistenceError("import plan input hashes are malformed")
         for field, value in current_hashes.items():
-            if field not in {"planner", "runner"} and source_hashes.get(field) != value:
+            if field not in {"planner", "controller", "runner"} and source_hashes.get(field) != value:
                 raise PersistenceError(f"import source changed frozen input {field}")
 
         source_by_key: dict[LogicalOutcomeKey, dict[str, Any]] = {}

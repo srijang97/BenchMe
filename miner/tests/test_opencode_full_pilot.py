@@ -584,6 +584,37 @@ def test_clean_spec_import_rebinds_equivalent_outcome_without_model_call(tmp_pat
     assert target.imported_outcomes_path.is_file()
 
 
+def test_clean_spec_import_allows_only_apparatus_controller_hash_change(tmp_path: Path):
+    base_plan = pilot.build_full_pilot_plan()
+    plan = replace(
+        base_plan,
+        input_hashes={**base_plan.input_hashes, "controller": "e" * 64},
+    )
+    source = _controller(tmp_path / "source", runner=FakeRunner(), plan=plan)
+    source.run_stage("spec_tripwire")
+    key = source.plan.spec_keys[0]
+    source_row = source._record_map()[key]
+    source_case = source.root / source_row["bindings"]["physical_root"]
+    for name in ("raw", "audit"):
+        (source_case / name).mkdir()
+        (source_case / name / "evidence.json").write_text("{}\n", encoding="utf-8")
+    for name in ("terminal.json", "metadata.json", "hashes.json"):
+        (source_case / name).write_text("{}\n", encoding="utf-8")
+    (source_case / "authoritative.patch").write_bytes(b"")
+
+    source_plan = json.loads((source.root / "plan.json").read_text(encoding="utf-8"))
+    source_plan["input_hashes"]["controller"] = "f" * 64
+    (source.root / "plan.json").write_text(
+        json.dumps(source_plan, sort_keys=True) + "\n", encoding="utf-8"
+    )
+
+    target = _controller(tmp_path / "target", runner=FakeRunner(), plan=plan)
+    imported = target.import_clean_spec_outcomes(source.root, [key.capsule_sha])
+
+    assert len(imported) == 1
+    assert imported[0]["model_run_repeated"] is False
+
+
 def test_clean_spec_import_preserves_spec_unusable_without_model_call(tmp_path: Path):
     plan = pilot.build_full_pilot_plan()
     key = plan.spec_keys[0]
@@ -698,7 +729,11 @@ def test_downstream_evidence_import_recovers_guard_false_positive_without_model_
 
 
 def _make_candidate_import_source(monkeypatch, tmp_path: Path):
-    plan = _synthetic_plan()
+    base_plan = _synthetic_plan()
+    plan = replace(
+        base_plan,
+        input_hashes={**base_plan.input_hashes, "controller": "e" * 64},
+    )
     source = _controller(tmp_path / "source", runner=FakeRunner(write=True), plan=plan)
     _complete_specs(source)
     source.run_stage("downstream_tripwire")
@@ -786,6 +821,22 @@ def test_downstream_candidate_imports_are_canonicalized_before_manifest_append(
     assert manifest_keys == keys
     resumed = _controller(tmp_path / "target", runner=FakeRunner(), plan=plan)
     assert resumed.candidate_manifest_path.read_bytes() == target.candidate_manifest_path.read_bytes()
+
+
+def test_downstream_import_allows_apparatus_controller_hash_change(monkeypatch, tmp_path: Path):
+    plan, source, keys = _make_candidate_import_source(monkeypatch, tmp_path)
+    source_plan = json.loads((source.root / "plan.json").read_text(encoding="utf-8"))
+    source_plan["input_hashes"]["controller"] = "f" * 64
+    (source.root / "plan.json").write_text(
+        json.dumps(source_plan, sort_keys=True) + "\n", encoding="utf-8"
+    )
+    target = _controller(tmp_path / "target", runner=FakeRunner(), plan=plan)
+    _complete_specs(target)
+
+    imported = target.import_downstream_outcomes(source.root, keys)
+
+    assert tuple(pilot.LogicalOutcomeKey.from_mapping(row) for row in imported) == keys
+    assert all(row["model_run_repeated"] is False for row in imported)
 
 
 def test_partial_out_of_order_candidate_import_fails_before_any_target_append(
