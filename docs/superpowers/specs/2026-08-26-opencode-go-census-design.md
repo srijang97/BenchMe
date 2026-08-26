@@ -76,6 +76,11 @@ envelope without outcome-conditioned tuning:
   authoritative diffs, and terminal rows;
 - controller-side credential-value scanning before evidence acceptance.
 
+The completed 30-pilot plan and outcomes remain immutable historical evidence.
+Because a plan binds the controller-source hash, a fresh plan built after the
+census generalization must carry a new hash. The controller must reject, not
+resume or relabel, old run roots whose historical plan hash differs.
+
 The model may attempt disallowed actions. Such attempts are evidence to retain,
 not reasons to weaken the guard. Unsafe access or writes stop the run; ordinary
 model-quality failures, no-change, and wrong patches do not.
@@ -223,4 +228,3 @@ The run is complete when:
   evidence;
 - the experiment branch, archive inventory, and future PR extraction strategy
   are coherent and documented.
-

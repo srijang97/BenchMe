@@ -110,7 +110,9 @@ Commit: `feat: freeze matched OpenCode census schedule`
 - Consumes: existing `FullPilotPlan.counts`, `spec_keys`,
   `tripwire_capsule_shas`, and downstream logical keys.
 - Produces: the same public 30-pilot behavior plus dynamic barriers and exact
-  accounting for any frozen plan.
+  accounting for any frozen plan. Historical 30-pilot artifacts keep their
+  original plan hash and are never resumed under this amended controller; a
+  newly built plan truthfully carries the amended controller-source hash.
 
 - [ ] **Step 1: Add RED regression tests for a non-30 synthetic plan**
 
@@ -131,16 +133,20 @@ Run the new test plus the complete existing OpenCode full-pilot test file.
 - [ ] **Step 3: Replace literals with plan-derived values**
 
 Use `len(plan.spec_keys)`, `plan.counts[family]`, `plan.counts["total"]`, and
-the explicit tripwire SHA sets. Preserve `build_full_pilot_plan()` and all
-existing 30-pilot plan hashes unchanged.
+the explicit tripwire SHA sets. Preserve `build_full_pilot_plan()` behavior,
+counts, ordering, stage semantics, and historical frozen artifacts. Do not pin
+or spoof the old controller hash: a fresh rebuild must change because the plan
+binds the current planner source.
 
 - [ ] **Step 4: Verify backward compatibility**
 
 Run:
 `python -m pytest miner/tests/test_opencode_full_pilot.py -q`
 
-Expected: all existing and new tests pass with the original frozen 30-pilot
-hash unchanged.
+Expected: all existing and new tests pass; a fresh 30-pilot rebuild records the
+new controller-bound hash, while committed historical 30-pilot plans and
+terminal evidence remain byte-for-byte untouched and are rejected rather than
+silently resumed under the amended identity.
 
 - [ ] **Step 5: Commit**
 
@@ -426,4 +432,3 @@ worktrees until those extractions and the later shared adjudication finish.
 
 Report experiment outcomes, limitations, quota usage, comparison, archive and
 branch locations, deferred adjudication status, and next PR/adjudication gates.
-
