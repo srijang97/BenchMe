@@ -137,14 +137,14 @@ source change, no credential match, and stopped children. Do not repeat the
 historical boundary or jobs=1/jobs=4 comparison: the guard and concurrency
 envelope were already established by the 30-capsule pilot.
 
-- [ ] **Step 2: Run four final specification rows at jobs=4**
+- [x] **Step 2: Run four final specification rows at jobs=4**
 
 Run the three frozen `spec_tripwire` rows, then one `spec_remaining` row with
 `--max-new 1`, without a review between the two commands. These are final census
 outcomes. Check only unique identities, raw plus terminal persistence, no model
 tools, no credential match, and clean child shutdown.
 
-- [ ] **Step 3: Continue automatically after a clean mechanical checkpoint**
+- [x] **Step 3: Continue automatically after a clean mechanical checkpoint**
 
 Do not request a reviewer, judge specification quality, or stop for usage
 telemetry variance. Pause only for the Global Constraints above.
