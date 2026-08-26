@@ -33,9 +33,10 @@ and one deterministic final reconciliation.
   corrupt/missing evidence, unknown treatment identity, or quota pause.
 - Specifications are tool-free. Alternates are fix-blind/test-blind on the
   buggy parent. Semantics are test-blind on the gold-applied source.
-- Adjudicate the frozen survivor population only after external validation,
-  through the guarded OpenCode Go DeepSeek V4 Flash harness. Adjudication has
-  its own frozen packet and may never feed back into generation or validation.
+- Do not adjudicate survivors in this run. After external validation, freeze
+  the survivor population, deliver the complete generation/validation report,
+  and wait for explicit founder review and approval. Any later adjudication is
+  a separate guarded OpenCode DeepSeek run with its own frozen packet.
 - Do not modify the Claude/main worktree or merge this branch into it.
 - No broad repository suite, repeated independent reviews, per-batch manual
   approval, second archive-copy gate, or production-release hardening.
@@ -188,7 +189,27 @@ telemetry variance. Pause only for the Global Constraints above.
 - [ ] Create one verified local evidence archive and one SHA-256 inventory. A
   second copy is optional housekeeping, not a completion gate.
 
-### Task 11: Guarded OpenCode DeepSeek Survivor Adjudication
+### Task 11: Final Reconciliation, GitHub Handoff, and Founder Review
+
+- [ ] Run one deterministic audit of exact counts, duplicate/missing keys,
+  candidate hashes, validation joins, safety stops, credentials, and report
+  denominators. Correct report/apparatus defects against frozen artifacts only;
+  never rerun a model outcome.
+- [ ] Freeze the exact survivor inventory without correctness or meaningfulness
+  labels. Document the later adjudication adaptation, but do not build an
+  adjudication packet or invoke an adjudicator in this run.
+- [ ] Commit the report and inventory, secret-scan the branch, and push
+  `codex/opencode-go-census-v1` as a provenance branch. Do not merge it into
+  `main` and do not require another model-review gate.
+- [ ] Document two later small main-based extraction PRs: provider-neutral
+  evidence/schedule contracts, then guarded OpenCode runner/coordinator.
+- [ ] Delete the supervisor automation and deliver the generation, validation,
+  comparison, safety, usage, and frozen-survivor report for founder review.
+
+### Task 12: Deferred Guarded OpenCode DeepSeek Survivor Adjudication
+
+This task is outside the current run and requires fresh explicit founder
+approval after reviewing Task 11's report.
 
 - [ ] After external validation fixes the exact survivor population, build a
   separate hash-bound adjudication packet. Reuse the `stage5-v1` package,
@@ -210,26 +231,13 @@ telemetry variance. Pause only for the Global Constraints above.
   their Luna-plus-DeepSeek two-model panel; compare agreement and label rates
   separately and preserve all raw role records append-only.
 
-### Task 12: Final Reconciliation and GitHub Handoff
-
-- [ ] Run one deterministic audit of exact counts, duplicate/missing keys,
-  candidate hashes, validation joins, safety stops, credentials, and report
-  denominators. Correct report/apparatus defects against frozen artifacts only;
-  never rerun a model outcome.
-- [ ] Commit the report and inventory, secret-scan the branch, and push
-  `codex/opencode-go-census-v1` as a provenance branch. Do not merge it into
-  `main` and do not require another model-review gate.
-- [ ] Document two later small main-based extraction PRs: provider-neutral
-  evidence/schedule contracts, then guarded OpenCode runner/coordinator.
-- [ ] Delete the supervisor automation and deliver the experiment results.
-
 ## Revised Effort Estimate
 
 - Remaining development/freeze work: 2–4 hours after agent usage returns.
 - Minimal live smoke plus specification checkpoint: 1–2 hours.
 - Full generation at jobs=4: approximately 18–36 hours of provider runtime,
   excluding quota-reset waits.
-- Validation, adjudication, comparison, and report: approximately 18–34 hours,
-  depending on the frozen survivor count.
-- Uninterrupted calendar estimate: about 2–4 days; quota pauses add the reset
+- Validation, comparison, reconciliation, and report: 6–10 hours.
+- Uninterrupted calendar estimate to the founder review gate: about 1.5–3
+  days; quota pauses add the reset
   delay but no repeated engineering/review cycle.
