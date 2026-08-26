@@ -152,18 +152,18 @@ telemetry variance. Pause only for the Global Constraints above.
 
 ### Task 8: Complete Specifications and Freeze the Handoff
 
-- [x] Run all untouched specification keys at jobs=4 until 322 terminal rows or
+- [ ] Run all untouched specification keys at jobs=4 until 322 terminal rows or
   quota pause. Internal chunks may bound dispatch, but they do not create manual
   review gates.
 - [ ] On quota pause, preserve redacted launch evidence and resume only untouched
   keys under fresh physical identities after usage returns.
-- [x] Reconcile exactly 322 unique specification rows and freeze one hash-bound
+- [ ] Reconcile exactly 322 unique specification rows and freeze one hash-bound
   handoff. Materialize every scheduled `spec_unusable` alternate row without a
   replacement model call.
 
 ### Task 9: Complete Alternates and Semantics
 
-- [x] Run the frozen 6-alternate/12-semantic scheduled checkpoint once at
+- [ ] Run the frozen 6-alternate/12-semantic scheduled checkpoint once at
   jobs=4. Audit only source base, target-only writes, complete traces, unique
   terminal identities, credentials, and stopped children.
 - [ ] If mechanically clean, continue all untouched downstream keys
