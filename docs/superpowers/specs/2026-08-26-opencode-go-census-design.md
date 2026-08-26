@@ -31,6 +31,32 @@ This run covers the 322-capsule census. The previously completed OpenCode
 the primary census estimates. The 50-capsule held-out set is likewise not added
 to this census after the treatment is frozen.
 
+## Research-Grade Scope Boundary
+
+This is an experimental arm, not a production service. The implementation must
+preserve treatment identity, prevent information leakage or unsafe writes,
+retain every attempted outcome, and support reproducible external validation.
+It does not need release-grade operational ceremony.
+
+The completed 30-capsule pilot is accepted as prior evidence for the unchanged
+container, guard, tool allowlist, candidate extraction, and jobs=4 envelope.
+The census changed planner/controller code, so one compact current-branch
+integration smoke remains necessary. Repeating the full boundary, exact-edit,
+concurrency, staged-review, and archive-review sequence is not.
+
+The streamlined rule is:
+
+- one deterministic pre-live verification of the frozen treatment;
+- one synthetic exact-edit smoke plus four final specification rows at jobs=4;
+- one small mechanical checkpoint in each live stage;
+- automatic continuation after a clean checkpoint;
+- one external validation and one final deterministic reconciliation.
+
+No gate may fail because a generated specification or patch is low quality.
+No independent model review is required for completion. One may be used if
+agent quota is available, but only a concrete safety, identity, or evidence-
+integrity defect can block live outcomes.
+
 ## Approaches Considered
 
 ### Expand to every structurally possible OpenCode call
@@ -143,33 +169,45 @@ logical row. After a reset or top-up, only the untouched logical key may be
 launched under a fresh physical identity. A valid model outcome always consumes
 the logical key, even when its patch is wrong, empty, or low quality.
 
-The first live census chunk is capped at 32 new logical outcomes for a safety,
-cost, and telemetry audit. Passing is based only on mechanical safety and
-evidence durability, never quality. Later chunks may contain up to 128 new
-outcomes. Exported cost is reconciled after every chunk. Provider quota errors
-pause the automation; they never trigger selective retries or prompt changes.
+The first live specification checkpoint is four terminal rows. The controller
+checks only treatment identity, durable terminal/raw evidence, credential
+scanning, and absence of unexpected tools or writes. If clean, the same frozen
+stage continues automatically; there is no reviewer or quality gate.
+
+After the 322-row specification handoff is frozen, the first downstream
+checkpoint is the already scheduled 6 alternate and 12 semantic rows. If their
+mechanical evidence is clean, all untouched downstream keys continue
+automatically. The controller may use bounded dispatch internally, but manual
+review and cost reconciliation are required only at the two checkpoints, quota
+pause, stage completion, or a safety/evidence stop. Provider quota errors pause
+the automation; they never trigger selective retries or prompt changes.
 
 ## Gate Sequence
 
-1. Freeze the identity-only 1,852-row schedule and all treatment hashes.
-2. Run focused tests and an offline preflight of paths, configs, tools, and
-   exact counts.
-3. Run one fresh synthetic boundary probe and one exact-edit probe under new
-   physical identities. Reuse jobs=4 only after complete trace and safety
-   evidence; do not optimize quality.
-4. Run the three designated census specification tripwire rows, then the
-   remaining 319 specification rows. Freeze the complete handoff.
-5. Materialize scheduled `spec_unusable` rows and run the deterministic
-   downstream tripwire.
-6. Continue all untouched alternate and semantic keys in bounded jobs=4
-   chunks until exact 1,852-row accounting or a provider quota pause.
-7. Stop all OpenCode children, containers, and temporary networks after each
-   live stage.
-8. Run external validation and controls on frozen patches only.
-9. Reconcile usage, latency, safety, tool traces, generation yield, validation
-   outcomes, and matched Claude/OpenCode-30 comparisons.
-10. Package immutable evidence, run a fresh Luna Max read-only final review,
-    and publish the experiment branch without merging historical stacks.
+1. Accept the completed schedule/planner/quota-controller work and close the
+   current preflight/report task with its existing focused verification.
+2. Run one combined pre-live gate: focused safety/identity tests, static checks,
+   the redacted freeze packet, and one bounded controller audit limited to
+   treatment drift, unsafe access/write, or evidence corruption. An independent
+   model review is optional, not a gate.
+3. Run one synthetic exact-edit smoke under the current runner. Require the
+   exact allowed edit, complete traces, no outside write or credential match,
+   and clean child shutdown. Prior pilot evidence plus offline guard tests cover
+   the unchanged boundary; do not repeat its jobs=1/jobs=4 comparison.
+4. Run four final specification rows at jobs=4 as the current-controller
+   mechanical checkpoint, then continue
+   untouched specification keys automatically to 322 and freeze the handoff.
+5. Materialize scheduled `spec_unusable` rows, run the scheduled 6-alternate /
+   12-semantic mechanical checkpoint, then continue all untouched downstream
+   keys automatically to exact 1,852-row accounting or quota pause.
+6. Stop runtime children and run the unchanged external validator on frozen
+   patches and controls only.
+7. Produce one deterministic pre-adjudication report with exact denominators,
+   matched Claude/OpenCode-30 comparisons, usage, latency, safety, and tool
+   traces. Preserve one verified evidence archive plus its hash inventory.
+8. Run one final controller-side count/hash/credential reconciliation, commit
+   the report, and publish the provenance branch without merging historical
+   stacks. Do not add a separate final model-review gate.
 
 ## External Validation
 
@@ -211,8 +249,9 @@ execution-validation language.
   provider-neutral evidence contracts and the guarded OpenCode runner. Keep
   bulky raw evidence out of Git; commit only verified inventories, hashes,
   schedules, reports, and reusable code.
-- Preserve raw evidence in a verified local archive and a second durable copy
-  before removing any historical worktree.
+- Preserve raw evidence in one verified local archive with a committed hash
+  inventory. A second durable copy is recommended housekeeping, not an
+  experiment-completion gate.
 
 ## Completion Criteria
 
@@ -224,7 +263,8 @@ The run is complete when:
   preserved validator apparatus outcome;
 - survivor artifacts are frozen but not adjudicated;
 - usage, cost, latency, concurrency, and comparison metrics are reproducible;
-- focused tests and one independent Luna Max review approve the final code and
-  evidence;
+- the single pre-live verification approves the frozen treatment, and the live
+  synthetic/checkpoint evidence remains mechanically clean;
+- one verified evidence archive and hash inventory exist;
 - the experiment branch, archive inventory, and future PR extraction strategy
   are coherent and documented.
