@@ -1793,12 +1793,18 @@ class PilotController:
         if case.attempt.title != _case_id(key) or case.attempt.agent != "benchme":
             raise ValueError("case title/agent identity mismatch")
 
-    def prepare_case(self, key: LogicalOutcomeKey, *, stage: str = "unknown") -> PreparedCase | None:
+    def prepare_case(
+        self,
+        key: LogicalOutcomeKey,
+        *,
+        stage: str = "unknown",
+        persisted: Mapping[LogicalOutcomeKey, Mapping[str, Any]] | None = None,
+    ) -> PreparedCase | None:
         expected = set(self.plan.logical_keys)
         if key not in expected:
             raise ValueError("logical key is not in the frozen plan")
         self._rotate_after_quota_if_needed()
-        existing = self._record_map().get(key)
+        existing = (self._record_map() if persisted is None else persisted).get(key)
         if existing is not None:
             return None
         capsule = self._capsule(key.capsule_sha)
@@ -2233,9 +2239,10 @@ class PilotController:
         if max_new is not None and (isinstance(max_new, bool) or not isinstance(max_new, int) or max_new <= 0):
             raise ValueError("max_new must be positive")
         materialized = 0
+        persisted = self._record_map()
         if stage in {"downstream_tripwire", "downstream_remaining"}:
-            if len(self._record_map()) < len(self.plan.spec_keys) or any(
-                key not in self._record_map() for key in self.plan.spec_keys
+            if len(persisted) < len(self.plan.spec_keys) or any(
+                key not in persisted for key in self.plan.spec_keys
             ):
                 raise StageBarrierError(
                     f"downstream preparation requires all {len(self.plan.spec_keys)} terminal specification rows"
@@ -2249,6 +2256,8 @@ class PilotController:
             )
             if unusable_remaining:
                 return ()
+            if materialized:
+                persisted = self._record_map()
         case_budget = None if max_new is None else max_new - materialized
         if case_budget == 0:
             return ()
@@ -2256,9 +2265,9 @@ class PilotController:
         for key in self._stage_keys(stage):
             if case_budget is not None and len(cases) >= case_budget:
                 break
-            if key in self._record_map():
+            if key in persisted:
                 continue
-            prepared = self.prepare_case(key, stage=stage)
+            prepared = self.prepare_case(key, stage=stage, persisted=persisted)
             if prepared is not None:
                 cases.append(prepared)
         return tuple(cases)

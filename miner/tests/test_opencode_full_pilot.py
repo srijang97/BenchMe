@@ -341,6 +341,28 @@ def test_downstream_preparation_is_barred_until_all_specs_and_fresh_handoff(tmp_
     assert len(prepared) == 18
 
 
+def test_downstream_preparation_reads_terminal_ledger_a_bounded_number_of_times(
+    tmp_path: Path,
+    monkeypatch,
+):
+    controller = _controller(tmp_path)
+    _complete_specs(controller)
+    original_record_map = controller._record_map
+    record_map_calls = 0
+
+    def counted_record_map():
+        nonlocal record_map_calls
+        record_map_calls += 1
+        return original_record_map()
+
+    monkeypatch.setattr(controller, "_record_map", counted_record_map)
+
+    prepared = controller.prepare_stage("downstream_remaining", max_new=2)
+
+    assert len(prepared) == 2
+    assert record_map_calls <= 3
+
+
 def test_unusable_fresh_spec_creates_two_terminal_alternates_without_model_calls_or_historical_text(tmp_path: Path):
     plan = pilot.build_full_pilot_plan()
     first_key = f"{plan.experiment_id}:{CALLABLE_ORDER[0]}:spec:1"
