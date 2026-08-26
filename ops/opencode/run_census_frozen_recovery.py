@@ -5,7 +5,9 @@ normalizes those bytes to the same immutable source blob, so a checkout can be
 semantically identical while failing the raw-byte plan check.  This launcher
 rebinds only that historical byte hash, and only after proving the current
 controller normalizes to the exact frozen Git blob and the complete plan hash
-reconstructs exactly.
+reconstructs exactly.  It also memoizes the immutable terminal ledger only
+while the original preparation method runs; any append changes the file
+signature and invalidates that cache before the next lookup.
 """
 
 from __future__ import annotations
@@ -69,6 +71,37 @@ def _bind_frozen_controller_hash() -> dict[str, str]:
     return {"raw_sha256": raw_sha256, "logical_blob": logical_blob}
 
 
+def _install_preparation_ledger_cache() -> None:
+    original_prepare_stage = pilot.PilotController.prepare_stage
+
+    def memoized_prepare_stage(self: pilot.PilotController, *args: Any, **kwargs: Any):
+        original_record_map = self._record_map
+        cached_signature: tuple[int, int] | None = None
+        cached_records: dict[Any, dict[str, Any]] | None = None
+
+        def ledger_signature() -> tuple[int, int]:
+            if not self.ledger_path.exists():
+                return (0, 0)
+            stat = self.ledger_path.stat()
+            return (stat.st_size, stat.st_mtime_ns)
+
+        def cached_record_map():
+            nonlocal cached_signature, cached_records
+            signature = ledger_signature()
+            if cached_records is None or signature != cached_signature:
+                cached_records = original_record_map()
+                cached_signature = ledger_signature()
+            return cached_records
+
+        self._record_map = cached_record_map
+        try:
+            return original_prepare_stage(self, *args, **kwargs)
+        finally:
+            self._record_map = original_record_map
+
+    pilot.PilotController.prepare_stage = memoized_prepare_stage
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(add_help=False)
     parser.add_argument("--frozen-root", required=True)
@@ -84,6 +117,7 @@ def main(argv: list[str] | None = None) -> int:
         raise RuntimeError("frozen root controller hash is not the authorized census controller")
 
     _bind_frozen_controller_hash()
+    _install_preparation_ledger_cache()
     reconstructed = census.build_census_plan()
     if reconstructed.plan_sha256 != FROZEN_PLAN_SHA256:
         raise RuntimeError("reconstructed census plan does not match the frozen plan")
