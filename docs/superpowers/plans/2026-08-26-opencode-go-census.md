@@ -33,7 +33,9 @@ and one deterministic final reconciliation.
   corrupt/missing evidence, unknown treatment identity, or quota pause.
 - Specifications are tool-free. Alternates are fix-blind/test-blind on the
   buggy parent. Semantics are test-blind on the gold-applied source.
-- Do not adjudicate survivors in this run.
+- Adjudicate the frozen survivor population only after external validation,
+  through the guarded OpenCode Go DeepSeek V4 Flash harness. Adjudication has
+  its own frozen packet and may never feed back into generation or validation.
 - Do not modify the Claude/main worktree or merge this branch into it.
 - No broad repository suite, repeated independent reviews, per-batch manual
   approval, second archive-copy gate, or production-release hardening.
@@ -62,14 +64,14 @@ and one deterministic final reconciliation.
 - `miner/tests/test_opencode_census_report.py`
 - `ops/opencode/run_census_preflight.py`
 
-- [ ] **Step 1: Accept the recorded verification and inspect changed paths**
+- [x] **Step 1: Accept the recorded verification and inspect changed paths**
 
 The current tree already produced 96 passing focused tests with py_compile and
 whitespace checks clean after the last fix. Do not rerun that same gate here;
 Task 6 performs the one combined pre-live verification. Confirm the five listed
 paths are the complete Task 5 change set.
 
-- [ ] **Step 2: Commit without another review wave**
+- [x] **Step 2: Commit without another review wave**
 
 Do not add more reporter features or schema hardening. A deterministic test
 failure may be fixed narrowly; reviewer preferences are not a gate.
@@ -78,7 +80,7 @@ Commit: `feat: add OpenCode census preflight and reporting`
 
 ### Task 6: Single Pre-Live Treatment Freeze
 
-- [ ] **Step 1: Run one combined safety/identity verification**
+- [x] **Step 1: Run one combined safety/identity verification**
 
 ```powershell
 python -m pytest `
@@ -99,7 +101,7 @@ python -m py_compile `
 git diff --check
 ```
 
-- [ ] **Step 2: Build the redacted freeze packet once**
+- [x] **Step 2: Build the redacted freeze packet once**
 
 Use the frozen plan, schedule, census, current image, and the existing external
 OpenCode auth file. The packet must contain hashes and auth mechanism metadata,
@@ -115,7 +117,7 @@ python ops/opencode/run_census_preflight.py `
   --auth-mechanism external_file
 ```
 
-- [ ] **Step 3: Perform one bounded pre-live audit**
+- [x] **Step 3: Perform one bounded pre-live audit**
 
 Review only: exact 1,852 identities, frozen settings/hashes, information
 boundaries, credential exclusion, target-only writes, one-outcome semantics,
@@ -127,7 +129,7 @@ census row. No re-review loop.
 
 ### Task 7: Minimal Current-Branch Live Smoke
 
-- [ ] **Step 1: Run one fresh synthetic exact-edit case**
+- [x] **Step 1: Run one fresh synthetic exact-edit case**
 
 Use the existing `run-edit` operator under a fresh physical root. Require one
 exact existing-file edit, complete raw/session/guard/tree evidence, no other
@@ -182,11 +184,33 @@ telemetry variance. Pause only for the Global Constraints above.
   state harness and denominator differences explicitly.
 - [ ] Report tool attempts, denied operations, target-only writes, credential
   scan, steps, tokens, latency, throughput, quota pauses, and provider-exported
-  cost. Freeze survivors without correctness/meaningfulness labels.
+  cost. Freeze the survivor population before applying adjudication labels.
 - [ ] Create one verified local evidence archive and one SHA-256 inventory. A
   second copy is optional housekeeping, not a completion gate.
 
-### Task 11: Final Reconciliation and GitHub Handoff
+### Task 11: Guarded OpenCode DeepSeek Survivor Adjudication
+
+- [ ] After external validation fixes the exact survivor population, build a
+  separate hash-bound adjudication packet. Reuse the `stage5-v1` package,
+  schema, rubric, source-only context, and information boundaries from
+  `BenchMe-main` at `d673e85397e0b7a0fa0c40fe7890c7c3b90bafef` without
+  modifying that worktree.
+- [ ] Run stateless, blinded primary and reviewer assignments through
+  `opencode-go/deepseek-v4-flash` in the guarded OpenCode harness. Use fresh
+  sessions, no network, no task tests or hidden execution logs, no generator
+  identity, zero outcome-conditioned retries, and a maximum of three touches
+  per survivor. Use the third touch only for frozen audit samples or a
+  primary/reviewer disagreement.
+- [ ] Treat model probes as proposals only. Execute qualifying probes
+  mechanically against the reference and candidate before licensing a label;
+  malformed, quota-consumed, timeout, or leakage records fail closed under the
+  frozen schema.
+- [ ] Report this honestly as a same-model/same-provider adjudication arm. It
+  reuses the Claude/Codex methodology but is not statistically identical to
+  their Luna-plus-DeepSeek two-model panel; compare agreement and label rates
+  separately and preserve all raw role records append-only.
+
+### Task 12: Final Reconciliation and GitHub Handoff
 
 - [ ] Run one deterministic audit of exact counts, duplicate/missing keys,
   candidate hashes, validation joins, safety stops, credentials, and report
@@ -205,6 +229,7 @@ telemetry variance. Pause only for the Global Constraints above.
 - Minimal live smoke plus specification checkpoint: 1–2 hours.
 - Full generation at jobs=4: approximately 18–36 hours of provider runtime,
   excluding quota-reset waits.
-- Validation, comparison, and report: 6–10 hours.
-- Uninterrupted calendar estimate: about 1.5–3 days; quota pauses add the reset
+- Validation, adjudication, comparison, and report: approximately 18–34 hours,
+  depending on the frozen survivor count.
+- Uninterrupted calendar estimate: about 2–4 days; quota pauses add the reset
   delay but no repeated engineering/review cycle.
