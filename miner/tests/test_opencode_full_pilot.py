@@ -432,6 +432,38 @@ def test_candidate_manifest_rows_follow_frozen_subset_order(tmp_path: Path):
     assert actual == expected
 
 
+def test_candidate_manifest_reconciles_append_only_stage_order_across_chunks(tmp_path: Path):
+    frozen = pilot.build_full_pilot_plan()
+    callable_shas = frozen.callable_capsule_shas[:2]
+    specs = tuple(key for key in frozen.spec_keys if key.capsule_sha in callable_shas)
+    alternates = tuple(key for key in frozen.alternate_keys if key.capsule_sha in callable_shas)
+    semantics = tuple(key for key in frozen.semantic_keys if key.capsule_sha in callable_shas)
+    plan = replace(
+        frozen,
+        capsules=tuple(row for row in frozen.capsules if row.capsule_sha in callable_shas),
+        callable_identities=frozen.callable_identities[:2],
+        logical_keys=specs + alternates + semantics,
+        counts={
+            "spec": len(specs),
+            "alternate": len(alternates),
+            "semantic": len(semantics),
+            "total": len(specs) + len(alternates) + len(semantics),
+        },
+        tripwire_capsule_shas=(callable_shas[0],),
+        tripwire_callable_capsule_shas=(callable_shas[0],),
+        tripwire_downstream_capsule_shas=(callable_shas[0],),
+    )
+    controller = _controller(tmp_path, runner=FakeRunner(write=True), plan=plan)
+    _complete_specs(controller)
+    controller.run_stage("downstream_tripwire")
+    controller.run_stage("downstream_remaining")
+    manifest_before_resume = controller.candidate_manifest_path.read_bytes()
+
+    resumed = _controller(tmp_path, runner=FakeRunner(write=True), plan=plan)
+
+    assert resumed.candidate_manifest_path.read_bytes() == manifest_before_resume
+
+
 def test_source_edit_final_text_is_not_revalidated_as_a_specification(tmp_path: Path):
     class SourceFinalTextRunner(FakeRunner):
         def run(self, attempt):
@@ -1550,22 +1582,15 @@ def test_candidate_manifest_recovers_a_malformed_trailing_row_from_terminal_back
     assert resumed.candidate_manifest_path.read_bytes() == expected
 
 
-@pytest.mark.parametrize("mutation", ("reordered", "missing_interior"))
-def test_candidate_manifest_existing_rows_must_be_an_exact_canonical_prefix(
-    tmp_path: Path, mutation: str
-):
+def test_candidate_manifest_duplicate_identity_is_rejected(tmp_path: Path):
     controller = _controller(tmp_path, runner=FakeRunner(write=True))
     _complete_specs(controller)
     controller.run_stage("downstream_tripwire")
     lines = controller.candidate_manifest_path.read_bytes().splitlines(keepends=True)
-    assert len(lines) >= 3
-    if mutation == "reordered":
-        mutated = [lines[1], lines[0], *lines[2:]]
-    else:
-        mutated = [lines[0], *lines[2:]]
-    controller.candidate_manifest_path.write_bytes(b"".join(mutated))
+    assert len(lines) >= 2
+    controller.candidate_manifest_path.write_bytes(b"".join([lines[0], lines[0], *lines[1:]]))
 
-    with pytest.raises(pilot.PersistenceError, match="canonical prefix"):
+    with pytest.raises(pilot.PersistenceError, match="duplicate logical identity"):
         _controller(tmp_path, runner=FakeRunner(write=True))
 
 

@@ -2515,22 +2515,23 @@ class PilotController:
             for key in self.plan.logical_keys
             if key in terminal_candidates
         ]
-        if (
-            len(existing_rows) > len(canonical_rows)
-            or existing_rows != canonical_rows[: len(existing_rows)]
-        ):
-            raise PersistenceError(
-                "candidate manifest existing rows are not an exact canonical prefix"
-            )
+        missing_rows = [
+            candidate_row
+            for candidate_row in canonical_rows
+            if LogicalOutcomeKey.from_mapping(candidate_row) not in existing
+        ]
         if malformed_tail:
-            if len(existing_rows) >= len(canonical_rows):
+            if not missing_rows:
                 raise PersistenceError(
                     "candidate manifest trailing corruption has no deterministic terminal backing"
                 )
-            _rewrite_jsonl_atomically(self.candidate_manifest_path, canonical_rows)
+            _rewrite_jsonl_atomically(
+                self.candidate_manifest_path,
+                [*existing_rows, *missing_rows],
+            )
             return
 
-        for candidate_row in canonical_rows[len(existing_rows) :]:
+        for candidate_row in missing_rows:
             self._append_candidate_manifest(candidate_row)
 
     def _execute_cases(
