@@ -203,13 +203,15 @@ missing imported key; exact candidate hashes; complete raw, guard, session,
 workspace, patch, terminal, and provenance evidence; zero repeated model runs;
 zero credential-value matches; and no BenchMe/OpenCode child container.
 
-- [ ] **Step 4: Benchmark actual-scale no-model preparation**
+- [ ] **Step 4: Benchmark one actual-scale no-model preparation**
 
-Run the ordinary CLI's \`prepare\` command against r9 with
-\`--stage downstream_remaining\`. Measure wall time, require exactly the first
-untouched logical key set to be prepared, and confirm that records, attempts,
-launches, and candidates remain unchanged. This command must not invoke the
-provider.
+Instantiate the ordinary \`PilotController\` against r9 and call
+\`prepare_stage("downstream_remaining", max_new=1)\` directly from a bounded
+parent-controller probe. The public \`prepare\` CLI does not expose \`max_new\`, so
+using it here would materialize every remaining case root and distort the
+benchmark. Measure wall time, require exactly the first untouched logical key
+to be prepared, and confirm that records, attempts, launches, and candidates
+remain unchanged. This probe must not construct or invoke the provider runner.
 
 - [ ] **Step 5: Resume one ordinary untouched chunk**
 
