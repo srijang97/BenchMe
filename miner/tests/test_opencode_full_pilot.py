@@ -325,6 +325,57 @@ def test_alternate_and_semantic_cases_reuse_source_only_contracts_and_bind_hashe
     assert "reference_diff" not in semantic.binding
 
 
+def test_downstream_preparation_reads_terminal_ledger_a_bounded_number_of_times(
+    tmp_path: Path,
+    monkeypatch,
+):
+    controller = _controller(tmp_path)
+    _complete_specs(controller)
+    original_record_map = controller._record_map
+    record_map_calls = 0
+
+    def counted_record_map():
+        nonlocal record_map_calls
+        record_map_calls += 1
+        return original_record_map()
+
+    monkeypatch.setattr(controller, "_record_map", counted_record_map)
+    prepared = controller.prepare_stage("downstream_remaining", max_new=2)
+
+    assert len(prepared) == 2
+    assert record_map_calls <= 3
+
+
+def test_downstream_preparation_refreshes_terminal_map_after_materialization(
+    tmp_path: Path,
+    monkeypatch,
+):
+    plan = pilot.build_full_pilot_plan()
+    first_key = f"{plan.experiment_id}:{CALLABLE_ORDER[0]}:spec:1"
+    controller = _controller(tmp_path, runner=FakeRunner(unusable={first_key}))
+    _complete_specs(controller)
+    original_record_map = controller._record_map
+    record_map_calls = 0
+    observed_maps: list[dict[pilot.LogicalOutcomeKey, dict[str, object]]] = []
+
+    def counted_record_map():
+        nonlocal record_map_calls
+        record_map_calls += 1
+        records = original_record_map()
+        observed_maps.append(records)
+        return records
+
+    monkeypatch.setattr(controller, "_record_map", counted_record_map)
+    prepared = controller.prepare_stage("downstream_tripwire", max_new=3)
+
+    materialized = tuple(
+        key for key in controller.plan.alternate_keys if key.capsule_sha == CALLABLE_ORDER[0]
+    )
+    assert len(prepared) == 1
+    assert record_map_calls == 2
+    assert materialized and all(key in observed_maps[-1] for key in materialized)
+
+
 def test_downstream_preparation_is_barred_until_all_specs_and_fresh_handoff(tmp_path: Path):
     controller = _controller(tmp_path)
     with pytest.raises(pilot.StageBarrierError, match="spec"):

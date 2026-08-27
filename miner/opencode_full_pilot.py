@@ -2350,38 +2350,60 @@ class PilotController:
         raise ValueError(f"unknown executable stage: {stage}")
 
     def prepare_stage(self, stage: str, *, max_new: int | None = None) -> tuple[PreparedCase, ...]:
-        if max_new is not None and (isinstance(max_new, bool) or not isinstance(max_new, int) or max_new <= 0):
-            raise ValueError("max_new must be positive")
-        materialized = 0
-        if stage in {"downstream_tripwire", "downstream_remaining"}:
-            if len(self._record_map()) < len(self.plan.spec_keys) or any(
-                key not in self._record_map() for key in self.plan.spec_keys
-            ):
-                raise StageBarrierError(
-                    f"downstream preparation requires all {len(self.plan.spec_keys)} terminal specification rows"
+        original_record_map = self._record_map
+        cached_signature: tuple[int, int] | None = None
+        cached_records: dict[LogicalOutcomeKey, dict[str, Any]] | None = None
+
+        def ledger_signature() -> tuple[int, int]:
+            if not self.ledger_path.exists():
+                return (0, 0)
+            stat = self.ledger_path.stat()
+            return (stat.st_size, stat.st_mtime_ns)
+
+        def cached_record_map() -> dict[LogicalOutcomeKey, dict[str, Any]]:
+            nonlocal cached_signature, cached_records
+            signature = ledger_signature()
+            if cached_records is None or signature != cached_signature:
+                cached_records = original_record_map()
+                cached_signature = ledger_signature()
+            return cached_records
+
+        self._record_map = cached_record_map
+        try:
+            if max_new is not None and (isinstance(max_new, bool) or not isinstance(max_new, int) or max_new <= 0):
+                raise ValueError("max_new must be positive")
+            materialized = 0
+            if stage in {"downstream_tripwire", "downstream_remaining"}:
+                if len(self._record_map()) < len(self.plan.spec_keys) or any(
+                    key not in self._record_map() for key in self.plan.spec_keys
+                ):
+                    raise StageBarrierError(
+                        f"downstream preparation requires all {len(self.plan.spec_keys)} terminal specification rows"
+                    )
+                handoff = self._load_handoff()
+                if handoff is None:
+                    raise StageBarrierError("downstream preparation requires a hash-bound fresh handoff")
+                materialized, unusable_remaining = self._ensure_spec_unusable_rows(
+                    handoff,
+                    max_new=max_new,
                 )
-            handoff = self._load_handoff()
-            if handoff is None:
-                raise StageBarrierError("downstream preparation requires a hash-bound fresh handoff")
-            materialized, unusable_remaining = self._ensure_spec_unusable_rows(
-                handoff,
-                max_new=max_new,
-            )
-            if unusable_remaining:
+                if unusable_remaining:
+                    return ()
+            case_budget = None if max_new is None else max_new - materialized
+            if case_budget == 0:
                 return ()
-        case_budget = None if max_new is None else max_new - materialized
-        if case_budget == 0:
-            return ()
-        cases: list[PreparedCase] = []
-        for key in self._stage_keys(stage):
-            if case_budget is not None and len(cases) >= case_budget:
-                break
-            if key in self._record_map():
-                continue
-            prepared = self.prepare_case(key, stage=stage)
-            if prepared is not None:
-                cases.append(prepared)
-        return tuple(cases)
+            cases: list[PreparedCase] = []
+            for key in self._stage_keys(stage):
+                if case_budget is not None and len(cases) >= case_budget:
+                    break
+                if key in self._record_map():
+                    continue
+                prepared = self.prepare_case(key, stage=stage)
+                if prepared is not None:
+                    cases.append(prepared)
+            return tuple(cases)
+        finally:
+            self._record_map = original_record_map
 
     def _runner(self) -> Any:
         if self.runner is None:
