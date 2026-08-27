@@ -871,6 +871,22 @@ def test_downstream_import_allows_apparatus_controller_hash_change(monkeypatch, 
     assert all(row["model_run_repeated"] is False for row in imported)
 
 
+def test_downstream_outcome_can_be_revalidated_through_a_second_apparatus_amendment(
+    monkeypatch, tmp_path: Path
+):
+    plan, source, keys = _make_candidate_import_source(monkeypatch, tmp_path)
+    first_target = _controller(tmp_path / "t1", runner=FakeRunner(), plan=plan)
+    _complete_specs(first_target)
+    first_import = first_target.import_downstream_outcomes(source.root, keys)
+
+    second_target = _controller(tmp_path / "t2", runner=FakeRunner(), plan=plan)
+    _complete_specs(second_target)
+    second_import = second_target.import_downstream_outcomes(first_target.root, keys)
+
+    assert tuple(pilot.LogicalOutcomeKey.from_mapping(row) for row in second_import) == keys
+    assert all(row["model_run_repeated"] is False for row in first_import + second_import)
+
+
 def test_partial_out_of_order_candidate_import_fails_before_any_target_append(
     monkeypatch, tmp_path: Path
 ):

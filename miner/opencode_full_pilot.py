@@ -1434,14 +1434,20 @@ class PilotController:
             for path in source_case.rglob("*"):
                 if opencode_runner._is_reparse_or_symlink(path):  # type: ignore[attr-defined]
                     raise PersistenceError("import source contains a symlink or reparse point")
+            source_metadata = source_case / "metadata.json"
+            if not source_metadata.is_file():
+                source_metadata = source_case / "source-metadata.json"
+            source_hashes = source_case / "hashes.json"
+            if not source_hashes.is_file():
+                source_hashes = source_case / "source-hashes.json"
             required = (
                 source_case / "raw" / "stdout.jsonl",
                 source_case / "raw" / "export.json",
                 source_case / "evidence" / "guard.jsonl",
                 source_case / "authoritative.patch",
                 source_case / "terminal.json",
-                source_case / "metadata.json",
-                source_case / "hashes.json",
+                source_metadata,
+                source_hashes,
             )
             if any(not path.is_file() for path in required):
                 raise PersistenceError(f"import source evidence is incomplete: {_case_id(key)}")
@@ -1497,12 +1503,12 @@ class PilotController:
                 shutil.copytree(source_case / name, case.attempt.case_root / name)
             shutil.copytree(source_case / "workspace", case.attempt.workspace, dirs_exist_ok=True)
             shutil.copy2(required[3], case.attempt.case_root / "authoritative.patch")
-            for source_name, target_name in (
-                ("terminal.json", "source-terminal.json"),
-                ("metadata.json", "source-metadata.json"),
-                ("hashes.json", "source-hashes.json"),
+            for source_path, target_name in (
+                (source_case / "terminal.json", "source-terminal.json"),
+                (source_metadata, "source-metadata.json"),
+                (source_hashes, "source-hashes.json"),
             ):
-                shutil.copy2(source_case / source_name, case.attempt.case_root / target_name)
+                shutil.copy2(source_path, case.attempt.case_root / target_name)
             for path in case.attempt.case_root.rglob("*"):
                 if path.is_file() and self.secret_scanner.scan(
                     path.relative_to(case.attempt.case_root).as_posix(), path.read_bytes()
