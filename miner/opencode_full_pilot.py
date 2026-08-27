@@ -176,6 +176,54 @@ def _safe_source_path(path: str) -> bool:
     )
 
 
+def _is_resumable_timeout(record: Mapping[str, Any]) -> bool:
+    """Return whether a persisted timeout is safe to skip on a later launch.
+
+    A timeout still stops the batch that observed it.  A later controller may
+    continue only when the terminal row proves one attempt, successful cleanup,
+    and a complete target-only workspace audit.  The timed-out logical key
+    remains consumed and is never regenerated.
+    """
+
+    before_hash = record.get("before_tree_sha256")
+    after_hash = record.get("after_tree_sha256")
+    patch_hash = record.get("authoritative_patch_sha256")
+    patch_length = record.get("authoritative_patch_length")
+    valid_tree_hashes = all(
+        isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) is not None
+        for value in (before_hash, after_hash)
+    )
+    valid_patch = (
+        isinstance(patch_length, int)
+        and not isinstance(patch_length, bool)
+        and patch_length >= 0
+        and (
+            (patch_length == 0 and patch_hash is None and before_hash == after_hash)
+            or (
+                patch_length > 0
+                and isinstance(patch_hash, str)
+                and re.fullmatch(r"[0-9a-f]{64}", patch_hash) is not None
+            )
+        )
+    )
+    return bool(
+        record.get("terminal") is True
+        and record.get("terminal_status") == "apparatus"
+        and record.get("apparatus_status") == "apparatus"
+        and record.get("reason") == "timeout"
+        and record.get("error_type") == "TimeoutExpired"
+        and record.get("run_returncode") is None
+        and record.get("export_returncode") is None
+        and record.get("container_cleanup_status") in {"succeeded", "absence_confirmed"}
+        and record.get("attempt_count") == 1
+        and record.get("retry_count") == 0
+        and record.get("internal_retry_count") in {None, 0}
+        and record.get("structural_status") in {"changed", "no_change"}
+        and valid_tree_hashes
+        and valid_patch
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class FrozenCapsule:
     row_index: int
@@ -1279,9 +1327,10 @@ class PilotController:
     ) -> tuple[dict[str, Any], ...]:
         """Import frozen downstream model outcomes after offline evidence repair.
 
-        The source model session is never invoked again. Clean rows and the
-        exact ``guard_evidence_failure`` shape are reparsed from immutable run,
-        export, guard, workspace, and patch artifacts under the current runner.
+        The source model session is never invoked again. Clean rows, the exact
+        ``guard_evidence_failure`` shape, and narrowly audited terminal timeouts
+        are reparsed from immutable run, guard, workspace, and patch artifacts
+        under the current runner. Completed rows additionally require export.
         """
 
         source = Path(source_root).resolve()
@@ -1353,6 +1402,8 @@ class PilotController:
             and key in source_by_key
             and source_by_key[key].get("plan_sha256") == source_plan_sha
             and source_by_key[key].get("terminal") is True
+            and source_by_key[key].get("terminal_status") == "completed"
+            and source_by_key[key].get("apparatus_status") == "clean"
             and (
                 isinstance(source_by_key[key].get("candidate_manifest"), Mapping)
                 or (
@@ -1391,13 +1442,18 @@ class PilotController:
                 and source_row.get("apparatus_status") == "apparatus"
                 and source_row.get("reason") == "guard_evidence_failure"
             )
-            if not (source_clean or source_recoverable):
-                raise PersistenceError(f"import source outcome is not clean or guard-recoverable: {_case_id(key)}")
-            if (
-                source_row.get("run_returncode") != 0
-                or source_row.get("export_returncode") != 0
-                or source_row.get("container_cleanup_status") not in {"not_required", "succeeded", "absence_confirmed"}
-            ):
+            source_timeout = _is_resumable_timeout(source_row)
+            if not (source_clean or source_recoverable or source_timeout):
+                raise PersistenceError(
+                    f"import source outcome is not clean, guard-recoverable, or an audited timeout: {_case_id(key)}"
+                )
+            clean_transport = (
+                source_row.get("run_returncode") == 0
+                and source_row.get("export_returncode") == 0
+                and source_row.get("container_cleanup_status")
+                in {"not_required", "succeeded", "absence_confirmed"}
+            )
+            if not source_timeout and not clean_transport:
                 raise PersistenceError(f"import source transport is not clean: {_case_id(key)}")
 
             case = self.prepare_case(key)
@@ -1440,16 +1496,21 @@ class PilotController:
             source_hashes = source_case / "hashes.json"
             if not source_hashes.is_file():
                 source_hashes = source_case / "source-hashes.json"
+            source_stdout = source_case / "raw" / "stdout.jsonl"
+            source_export = source_case / "raw" / "export.json"
+            source_guard = source_case / "evidence" / "guard.jsonl"
+            source_patch = source_case / "authoritative.patch"
             required = (
-                source_case / "raw" / "stdout.jsonl",
-                source_case / "raw" / "export.json",
-                source_case / "evidence" / "guard.jsonl",
-                source_case / "authoritative.patch",
+                source_stdout,
+                source_guard,
+                source_patch,
                 source_case / "terminal.json",
                 source_metadata,
                 source_hashes,
             )
-            if any(not path.is_file() for path in required):
+            if any(not path.is_file() for path in required) or (
+                not source_timeout and not source_export.is_file()
+            ):
                 raise PersistenceError(f"import source evidence is incomplete: {_case_id(key)}")
             if (
                 _config_hash(source_case / "config") != _config_hash(case.attempt.config)
@@ -1457,12 +1518,35 @@ class PilotController:
             ):
                 raise PersistenceError("import source static controller inputs are not treatment-equivalent")
 
+            parsed: Any | None = None
+            run_trace: Any | None = None
             try:
-                parsed = opencode_runner.parse_opencode_result(
-                    required[0].read_bytes(),
-                    required[1].read_bytes(),
-                )
-                if (
+                if source_timeout:
+                    run_trace = opencode_runner._parse_run_events(  # type: ignore[attr-defined]
+                        source_stdout.read_bytes()
+                    )
+                    opencode_runner._validate_guard_evidence(  # type: ignore[attr-defined]
+                        source_guard.read_bytes(), run_trace
+                    )
+                    internal_retry_count = sum(
+                        event.kind == "retry" for event in run_trace.internal_events
+                    )
+                    if internal_retry_count != 0:
+                        raise PersistenceError(
+                            f"import source contains an internal retry: {_case_id(key)}"
+                        )
+                else:
+                    parsed = opencode_runner.parse_opencode_result(
+                        source_stdout.read_bytes(),
+                        source_export.read_bytes(),
+                    )
+                    opencode_runner._validate_guard_evidence(  # type: ignore[attr-defined]
+                        source_guard.read_bytes(), parsed
+                    )
+                    internal_retry_count = sum(
+                        event.kind == "retry" for event in parsed.internal_events
+                    )
+                if not source_timeout and (
                     parsed.provider_id != case.attempt.provider_id
                     or parsed.model_id != case.attempt.model_id
                     or parsed.title != case.attempt.title
@@ -1471,10 +1555,8 @@ class PilotController:
                     or parsed.agent != case.attempt.agent
                 ):
                     raise PersistenceError("import source session identity differs from the frozen treatment")
-                opencode_runner._validate_guard_evidence(required[2].read_bytes(), parsed)  # type: ignore[attr-defined]
             except (OSError, opencode_runner.OpenCodeParseError, opencode_runner.EvidenceError) as exc:
                 raise PersistenceError(f"import source session evidence is invalid: {_case_id(key)}") from exc
-            internal_retry_count = sum(event.kind == "retry" for event in parsed.internal_events)
             if internal_retry_count != 0:
                 raise PersistenceError(f"import source contains an internal retry: {_case_id(key)}")
 
@@ -1482,7 +1564,7 @@ class PilotController:
             after = opencode_runner.snapshot_workspace(source_case / "workspace")
             audit = opencode_runner.audit_workspace_change(before, after, case.attempt.write_allowlist)
             try:
-                patch_bytes = required[3].read_bytes()
+                patch_bytes = source_patch.read_bytes()
                 patch = patch_bytes.decode("utf-8")
             except (OSError, UnicodeDecodeError) as exc:
                 raise PersistenceError("import source authoritative patch is unreadable") from exc
@@ -1502,7 +1584,7 @@ class PilotController:
             for name in ("raw", "audit"):
                 shutil.copytree(source_case / name, case.attempt.case_root / name)
             shutil.copytree(source_case / "workspace", case.attempt.workspace, dirs_exist_ok=True)
-            shutil.copy2(required[3], case.attempt.case_root / "authoritative.patch")
+            shutil.copy2(source_patch, case.attempt.case_root / "authoritative.patch")
             for source_path, target_name in (
                 (source_case / "terminal.json", "source-terminal.json"),
                 (source_metadata, "source-metadata.json"),
@@ -1515,54 +1597,79 @@ class PilotController:
                 ) is not None:
                     raise PersistenceError("imported outcome contains credential material")
 
-            runner_record = {
-                "terminal": True,
-                "terminal_status": "completed",
-                "apparatus_status": "clean",
-                "structural_status": audit.status,
-                "substantive_status": "not_run",
-                "hidden_status": "not_run",
-                "logical_key": _case_id(key),
-                "session_id": parsed.session_id,
-                "provider_id": parsed.provider_id,
-                "model_id": parsed.model_id,
-                "agent": parsed.agent,
-                "title": parsed.title,
-                "version": parsed.version,
-                "directory": parsed.directory,
-                "steps": len(parsed.steps),
-                "tool_calls": len(parsed.tools),
-                "finish_reasons": list(parsed.finish_reasons),
-                "tokens": parsed.tokens.as_mapping(),
-                "cost": parsed.cost,
-                "final_text_sha256": sha256(parsed.final_text),
-                "final_text_length": len(parsed.final_text.encode("utf-8")),
-                "attempt_count": 1,
-                "retry_count": 0,
-                "internal_retry_count": internal_retry_count,
-                "request_ids": list(source_row.get("request_ids") or ()),
-                "request_id_source": source_row.get("request_id_source", "not_exposed_by_opencode_1.18.15"),
-                "session_created": parsed.session_created,
-                "session_updated": parsed.session_updated,
-                "session_latency": parsed.session_latency,
-                "assistant_message_times": [timing.as_mapping() for timing in parsed.assistant_timings],
-                "controller_run_wall_seconds": source_row.get("controller_run_wall_seconds"),
-                "controller_export_wall_seconds": source_row.get("controller_export_wall_seconds"),
-                "run_returncode": source_row.get("run_returncode"),
-                "export_returncode": source_row.get("export_returncode"),
-                "container_cleanup_status": source_row.get("container_cleanup_status"),
-                "container_cleanup_error_type": source_row.get("container_cleanup_error_type"),
-                "export_transport": source_row.get("export_transport"),
-            }
-            transformed = self._record_for_result(
-                case,
-                runner_record,
-                parsed,
-                before_hash=audit.before_tree_sha256,
-                after_hash=audit.after_tree_sha256,
-                structural_status=audit.status,
-                patch=patch,
-            )
+            if source_timeout:
+                transformed = self._record_for_result(
+                    case,
+                    source_row,
+                    None,
+                    before_hash=audit.before_tree_sha256,
+                    after_hash=audit.after_tree_sha256,
+                    structural_status=audit.status,
+                    patch=patch,
+                )
+                transformed["session_id"] = run_trace.session_id
+                transformed.pop("candidate_manifest", None)
+            else:
+                runner_record = {
+                    "terminal": True,
+                    "terminal_status": "completed",
+                    "apparatus_status": "clean",
+                    "structural_status": audit.status,
+                    "substantive_status": "not_run",
+                    "hidden_status": "not_run",
+                    "logical_key": _case_id(key),
+                    "session_id": parsed.session_id,
+                    "provider_id": parsed.provider_id,
+                    "model_id": parsed.model_id,
+                    "agent": parsed.agent,
+                    "title": parsed.title,
+                    "version": parsed.version,
+                    "directory": parsed.directory,
+                    "steps": len(parsed.steps),
+                    "tool_calls": len(parsed.tools),
+                    "finish_reasons": list(parsed.finish_reasons),
+                    "tokens": parsed.tokens.as_mapping(),
+                    "cost": parsed.cost,
+                    "final_text_sha256": sha256(parsed.final_text),
+                    "final_text_length": len(parsed.final_text.encode("utf-8")),
+                    "attempt_count": 1,
+                    "retry_count": 0,
+                    "internal_retry_count": internal_retry_count,
+                    "request_ids": list(source_row.get("request_ids") or ()),
+                    "request_id_source": source_row.get(
+                        "request_id_source", "not_exposed_by_opencode_1.18.15"
+                    ),
+                    "session_created": parsed.session_created,
+                    "session_updated": parsed.session_updated,
+                    "session_latency": parsed.session_latency,
+                    "assistant_message_times": [
+                        timing.as_mapping() for timing in parsed.assistant_timings
+                    ],
+                    "controller_run_wall_seconds": source_row.get(
+                        "controller_run_wall_seconds"
+                    ),
+                    "controller_export_wall_seconds": source_row.get(
+                        "controller_export_wall_seconds"
+                    ),
+                    "run_returncode": source_row.get("run_returncode"),
+                    "export_returncode": source_row.get("export_returncode"),
+                    "container_cleanup_status": source_row.get(
+                        "container_cleanup_status"
+                    ),
+                    "container_cleanup_error_type": source_row.get(
+                        "container_cleanup_error_type"
+                    ),
+                    "export_transport": source_row.get("export_transport"),
+                }
+                transformed = self._record_for_result(
+                    case,
+                    runner_record,
+                    parsed,
+                    before_hash=audit.before_tree_sha256,
+                    after_hash=audit.after_tree_sha256,
+                    structural_status=audit.status,
+                    patch=patch,
+                )
             transformed["model_run_repeated"] = False
             transformed["imported_outcome"] = {
                 "source_plan_sha256": source_plan_sha,
@@ -1571,8 +1678,13 @@ class PilotController:
                 "target_physical_identity": case.physical_identity,
                 "amendment": "apparatus-only runner evidence reconciliation and physical-version change",
                 "recovered_guard_evidence": source_recoverable,
+                "preserved_timeout": source_timeout,
             }
-            candidate_row = self._write_candidate(case, transformed, patch) if patch else None
+            candidate_row = (
+                self._write_candidate(case, transformed, patch)
+                if patch and not source_timeout
+                else None
+            )
             if candidate_row is not None:
                 transformed["candidate_manifest"] = candidate_row
             recovery = {
@@ -1580,9 +1692,11 @@ class PilotController:
                 **transformed["imported_outcome"],
                 "model_run_repeated": False,
                 "source_terminal_sha256": _digest_path(source_case / "terminal.json"),
-                "source_stdout_sha256": _digest_path(required[0]),
-                "source_export_sha256": _digest_path(required[1]),
-                "source_guard_sha256": _digest_path(required[2]),
+                "source_stdout_sha256": _digest_path(source_stdout),
+                "source_export_sha256": (
+                    _digest_path(source_export) if source_export.is_file() else None
+                ),
+                "source_guard_sha256": _digest_path(source_guard),
                 "target_record_sha256": sha256(_json_line(transformed)),
             }
             _write_exclusive(case.attempt.case_root / "recovery.json", _json_line(recovery))
@@ -2732,7 +2846,15 @@ class PilotController:
                     raise StageStopped(f"stage contains an attempted key without a terminal row: {_case_id(key)}")
             for key in self._stage_keys(stage):
                 row = persisted.get(key)
-                if row is not None and (row.get("apparatus_status") not in {"clean", None} or row.get("terminal_status") in {"apparatus", "secret_contamination"}):
+                if (
+                    row is not None
+                    and not _is_resumable_timeout(row)
+                    and (
+                        row.get("apparatus_status") not in {"clean", None}
+                        or row.get("terminal_status")
+                        in {"apparatus", "secret_contamination"}
+                    )
+                ):
                     raise StageStopped(f"stage has a terminal apparatus row: {_case_id(key)}")
         before = set(self._record_map())
         cases = self.prepare_stage(stage, max_new=max_new)

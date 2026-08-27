@@ -392,6 +392,42 @@ def test_safety_failure_stops_future_batches_without_retrying_failed_key(tmp_pat
     assert tuple(runner.calls) == calls_after_stop
 
 
+def test_safe_timeout_stops_current_batch_but_allows_untouched_resume(tmp_path: Path):
+    class TimeoutRunner(FakeRunner):
+        def run(self, attempt):
+            result = super().run(attempt)
+            if attempt.logical_key in self.apparatus:
+                result.record.update(
+                    {
+                        "reason": "timeout",
+                        "error_type": "TimeoutExpired",
+                        "run_returncode": None,
+                        "export_returncode": None,
+                        "container_cleanup_status": "succeeded",
+                        "internal_retry_count": None,
+                    }
+                )
+            return result
+
+    controller = _controller(tmp_path)
+    _complete_specs(controller)
+    timed_out = controller.plan.logical_keys[66]
+    timed_out_id = pilot._case_id(timed_out)
+    first_runner = TimeoutRunner(apparatus={timed_out_id})
+    controller.runner = first_runner
+
+    with pytest.raises(pilot.StageStopped, match="apparatus"):
+        controller.run_stage("downstream_tripwire")
+
+    second_runner = FakeRunner()
+    controller.runner = second_runner
+    controller.run_stage("downstream_tripwire")
+
+    assert first_runner.calls.count(timed_out_id) == 1
+    assert timed_out_id not in second_runner.calls
+    assert controller._record_map()[timed_out]["reason"] == "timeout"
+
+
 def test_candidate_manifests_are_only_for_nonempty_changes_and_bind_parent_or_gold(tmp_path: Path):
     runner = FakeRunner(write=True)
     controller = _controller(tmp_path, runner=runner)
@@ -885,6 +921,96 @@ def test_downstream_outcome_can_be_revalidated_through_a_second_apparatus_amendm
 
     assert tuple(pilot.LogicalOutcomeKey.from_mapping(row) for row in second_import) == keys
     assert all(row["model_run_repeated"] is False for row in first_import + second_import)
+
+
+def test_timeout_outcome_import_preserves_terminal_key_without_export_or_model_call(
+    monkeypatch, tmp_path: Path
+):
+    plan, source, keys = _make_candidate_import_source(monkeypatch, tmp_path)
+    key = keys[0]
+    source_rows = source.read_records()
+    source_row = next(
+        row for row in source_rows if pilot.LogicalOutcomeKey.from_mapping(row) == key
+    )
+    source_case = source.root / source_row["bindings"]["physical_root"]
+    session_id = "ses_timeout_import"
+    message_id = "msg_timeout_import"
+    step_start = {
+        "id": "prt_timeout_start",
+        "sessionID": session_id,
+        "messageID": message_id,
+        "type": "step-start",
+    }
+    step_finish = {
+        "id": "prt_timeout_finish",
+        "sessionID": session_id,
+        "messageID": message_id,
+        "type": "step-finish",
+        "reason": "stop",
+        "cost": 0.0,
+        "tokens": {
+            "total": 0,
+            "input": 0,
+            "output": 0,
+            "reasoning": 0,
+            "cache": {"read": 0, "write": 0},
+        },
+    }
+    (source_case / "raw" / "stdout.jsonl").write_bytes(
+        pilot._json_line(
+            {
+                "type": "step_start",
+                "timestamp": 1,
+                "sessionID": session_id,
+                "part": step_start,
+            }
+        )
+        + pilot._json_line(
+            {
+                "type": "step_finish",
+                "timestamp": 2,
+                "sessionID": session_id,
+                "part": step_finish,
+            }
+        )
+    )
+    (source_case / "raw" / "export.json").unlink()
+    (source_case / "evidence" / "guard.jsonl").write_bytes(b"")
+    source_row.update(
+        {
+            "terminal_status": "apparatus",
+            "apparatus_status": "apparatus",
+            "reason": "timeout",
+            "error_type": "TimeoutExpired",
+            "run_returncode": None,
+            "export_returncode": None,
+            "container_cleanup_status": "succeeded",
+            "attempt_count": 1,
+            "retry_count": 0,
+            "internal_retry_count": None,
+            "session_id": session_id,
+        }
+    )
+    source_row.pop("candidate_manifest", None)
+    (source_case / "terminal.json").write_bytes(pilot._json_line(source_row))
+    source.ledger_path.write_bytes(b"".join(pilot._json_line(row) for row in source_rows))
+
+    target_runner = FakeRunner()
+    target = _controller(tmp_path / "target", runner=target_runner, plan=plan)
+    _complete_specs(target)
+    calls_before_import = list(target_runner.calls)
+    imported = target.import_downstream_outcomes(source.root, [key])
+
+    assert len(imported) == 1
+    assert target_runner.calls == calls_before_import
+    row = target._record_map()[key]
+    assert row["terminal_status"] == "apparatus"
+    assert row["apparatus_status"] == "apparatus"
+    assert row["reason"] == "timeout"
+    assert row["model_run_repeated"] is False
+    assert "candidate_manifest" not in row
+    assert not target.candidate_manifest_path.exists()
+    assert not (target.root / "candidates" / "alternate" / key.capsule_sha / "1").exists()
 
 
 def test_partial_out_of_order_candidate_import_fails_before_any_target_append(
