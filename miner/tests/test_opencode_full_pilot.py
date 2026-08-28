@@ -479,6 +479,115 @@ def test_safe_timeout_stops_current_batch_but_allows_untouched_resume(tmp_path: 
     assert controller._record_map()[timed_out]["reason"] == "timeout"
 
 
+def test_safe_parse_failure_stops_current_batch_but_allows_untouched_resume(tmp_path: Path):
+    class ParseFailureRunner(FakeRunner):
+        def run(self, attempt):
+            result = super().run(attempt)
+            if attempt.logical_key in self.apparatus:
+                result.record.update(
+                    {
+                        "reason": "parse_failure",
+                        "error_type": None,
+                        "returncode": 0,
+                        "run_returncode": 0,
+                        "export_returncode": None,
+                        "container_cleanup_status": "not_required",
+                        "internal_retry_count": None,
+                    }
+                )
+            return result
+
+    controller = _controller(tmp_path)
+    _complete_specs(controller)
+    parse_failed = controller.plan.logical_keys[66]
+    parse_failed_id = pilot._case_id(parse_failed)
+    first_runner = ParseFailureRunner(apparatus={parse_failed_id})
+    controller.runner = first_runner
+
+    with pytest.raises(pilot.StageStopped, match="apparatus"):
+        controller.run_stage("downstream_tripwire")
+
+    second_runner = FakeRunner()
+    controller.runner = second_runner
+    controller.run_stage("downstream_tripwire")
+
+    assert first_runner.calls.count(parse_failed_id) == 1
+    assert parse_failed_id not in second_runner.calls
+    assert controller._record_map()[parse_failed]["reason"] == "parse_failure"
+
+
+def test_unsafe_parse_failure_remains_a_terminal_restart_blocker(tmp_path: Path):
+    class ParseFailureRunner(FakeRunner):
+        def run(self, attempt):
+            result = super().run(attempt)
+            if attempt.logical_key in self.apparatus:
+                result.record.update(
+                    {
+                        "reason": "parse_failure",
+                        "error_type": None,
+                        "returncode": 1,
+                        "run_returncode": 1,
+                        "export_returncode": None,
+                        "container_cleanup_status": "not_required",
+                        "internal_retry_count": None,
+                    }
+                )
+            return result
+
+    controller = _controller(tmp_path)
+    _complete_specs(controller)
+    parse_failed = controller.plan.logical_keys[66]
+    parse_failed_id = pilot._case_id(parse_failed)
+    controller.runner = ParseFailureRunner(apparatus={parse_failed_id})
+
+    with pytest.raises(pilot.StageStopped, match="apparatus"):
+        controller.run_stage("downstream_tripwire")
+
+    second_runner = FakeRunner()
+    controller.runner = second_runner
+    with pytest.raises(pilot.StageStopped, match="terminal apparatus"):
+        controller.run_stage("downstream_tripwire")
+    assert parse_failed_id not in second_runner.calls
+
+
+@pytest.mark.parametrize(
+    "unsafe_field,unsafe_value",
+    (
+        ("candidate_manifest", []),
+        ("model_run_repeated", 0),
+        ("returncode", 1),
+    ),
+)
+def test_parse_failure_resume_rejects_malformed_candidate_or_repeat_fields(
+    unsafe_field: str, unsafe_value
+):
+    record = {
+        "terminal": True,
+        "terminal_status": "apparatus",
+        "apparatus_status": "apparatus",
+        "reason": "parse_failure",
+        "error_type": None,
+        "run_returncode": 0,
+        "returncode": 0,
+        "export_returncode": None,
+        "export_transport": None,
+        "container_cleanup_status": "not_required",
+        "attempt_count": 1,
+        "retry_count": 0,
+        "internal_retry_count": None,
+        "structural_status": "no_change",
+        "before_tree_sha256": "a" * 64,
+        "after_tree_sha256": "a" * 64,
+        "authoritative_patch_sha256": None,
+        "authoritative_patch_length": 0,
+    }
+    assert pilot._is_resumable_parse_failure(record)
+
+    record[unsafe_field] = unsafe_value
+
+    assert not pilot._is_resumable_parse_failure(record)
+
+
 def test_candidate_manifests_are_only_for_nonempty_changes_and_bind_parent_or_gold(tmp_path: Path):
     runner = FakeRunner(write=True)
     controller = _controller(tmp_path, runner=runner)
@@ -1059,6 +1168,209 @@ def test_timeout_outcome_import_preserves_terminal_key_without_export_or_model_c
     assert row["apparatus_status"] == "apparatus"
     assert row["reason"] == "timeout"
     assert row["model_run_repeated"] is False
+    assert "candidate_manifest" not in row
+    assert not target.candidate_manifest_path.exists()
+    assert not (target.root / "candidates" / "alternate" / key.capsule_sha / "1").exists()
+
+
+def _parse_failure_session_artifacts(
+    write_path: str,
+    *,
+    terminal_error_path: str | None = None,
+) -> tuple[bytes, bytes, str]:
+    session_id = "ses_parse_failure_import"
+    message_id = "msg_parse_failure_import"
+    call_id = "call_parse_failure_import"
+    step_start = {
+        "id": "prt_parse_start",
+        "sessionID": session_id,
+        "messageID": message_id,
+        "type": "step-start",
+    }
+    tool = {
+        "id": "prt_parse_tool",
+        "sessionID": session_id,
+        "messageID": message_id,
+        "type": "tool",
+        "callID": call_id,
+        "tool": "edit",
+        "state": {
+            "status": "completed",
+            "input": {"filePath": f"/workspace/{write_path}"},
+            "output": "Done",
+        },
+    }
+    terminal_error = {
+        "id": "prt_parse_error",
+        "sessionID": session_id,
+        "messageID": message_id,
+        "type": "tool",
+        "callID": "call_parse_error",
+        "tool": "edit",
+        "state": {
+            "status": "error",
+            "input": (
+                {} if terminal_error_path is None else {"filePath": terminal_error_path}
+            ),
+            "error": "invalid arguments",
+        },
+    }
+    second_start = {
+        "id": "prt_parse_second_start",
+        "sessionID": session_id,
+        "messageID": "msg_parse_second",
+        "type": "step-start",
+    }
+    step_finish = {
+        "id": "prt_parse_finish",
+        "sessionID": session_id,
+        "messageID": "msg_parse_second",
+        "type": "step-finish",
+        "reason": "stop",
+        "cost": 0.0,
+        "tokens": {
+            "total": 0,
+            "input": 0,
+            "output": 0,
+            "reasoning": 0,
+            "cache": {"read": 0, "write": 0},
+        },
+    }
+    stdout = b"".join(
+        pilot._json_line(
+            {
+                "type": event_type,
+                "timestamp": index,
+                "sessionID": session_id,
+                "part": part,
+            }
+        )
+        for index, (event_type, part) in enumerate(
+            (
+                ("step_start", step_start),
+                ("tool_use", tool),
+                ("tool_use", terminal_error),
+                ("step_start", second_start),
+                ("step_finish", step_finish),
+            ),
+            1,
+        )
+    )
+    guard = pilot._json_line(
+        {
+            "schema_version": 1,
+            "event": "guard_decision",
+            "decision": "allow",
+            "tool": "edit",
+            "session_id": session_id,
+            "call_id": call_id,
+            "reason": "within_contract",
+            "path": write_path,
+        }
+    )
+    return stdout, guard, session_id
+
+
+def _mark_import_source_as_parse_failure(
+    source: pilot.PilotController,
+    key: pilot.LogicalOutcomeKey,
+    *,
+    remove_export: bool,
+) -> tuple[Path, str]:
+    source_rows = source.read_records()
+    source_row = next(
+        row for row in source_rows if pilot.LogicalOutcomeKey.from_mapping(row) == key
+    )
+    source_case = source.root / source_row["bindings"]["physical_root"]
+    write_path = source_row["bindings"]["write_allowlist"][0]
+    stdout, guard, session_id = _parse_failure_session_artifacts(write_path)
+    (source_case / "raw" / "stdout.jsonl").write_bytes(stdout)
+    if remove_export:
+        (source_case / "raw" / "export.json").unlink()
+    (source_case / "evidence" / "guard.jsonl").write_bytes(guard)
+    source_row.update(
+        {
+            "terminal_status": "apparatus",
+            "apparatus_status": "apparatus",
+            "reason": "parse_failure",
+            "error_type": None,
+            "returncode": 0,
+            "run_returncode": 0,
+            "export_returncode": None,
+            "export_transport": None,
+            "container_cleanup_status": "not_required",
+            "attempt_count": 1,
+            "retry_count": 0,
+            "internal_retry_count": None,
+            "session_id": None,
+        }
+    )
+    source_row.pop("candidate_manifest", None)
+    (source_case / "terminal.json").write_bytes(pilot._json_line(source_row))
+    source.ledger_path.write_bytes(b"".join(pilot._json_line(row) for row in source_rows))
+    return source_case, session_id
+
+
+def test_parse_failure_audit_rejects_terminal_error_with_outside_path():
+    stdout, guard, _session_id = _parse_failure_session_artifacts(
+        "src/target.py",
+        terminal_error_path="/outside/target.py",
+    )
+
+    with pytest.raises(pilot.PersistenceError, match="duplicate or incomplete tools"):
+        pilot._audit_parse_failure_session_evidence(
+            stdout,
+            guard,
+            ("src/target.py",),
+    )
+
+
+def test_parse_failure_import_rejects_unexpected_export_artifact(monkeypatch, tmp_path: Path):
+    validate_guard_evidence = pilot.opencode_runner._validate_guard_evidence
+    plan, source, keys = _make_candidate_import_source(monkeypatch, tmp_path)
+    monkeypatch.setattr(
+        pilot.opencode_runner, "_validate_guard_evidence", validate_guard_evidence
+    )
+    key = keys[0]
+    _mark_import_source_as_parse_failure(source, key, remove_export=False)
+    target = _controller(tmp_path / "target", runner=FakeRunner(), plan=plan)
+    _complete_specs(target)
+    records_before = target.ledger_path.read_bytes()
+
+    with pytest.raises(pilot.PersistenceError, match="unexpected export"):
+        target.import_downstream_outcomes(source.root, [key])
+
+    assert target.ledger_path.read_bytes() == records_before
+    assert not target.candidate_manifest_path.exists()
+
+
+def test_parse_failure_import_preserves_terminal_key_without_export_or_model_call(
+    monkeypatch, tmp_path: Path
+):
+    validate_guard_evidence = pilot.opencode_runner._validate_guard_evidence
+    plan, source, keys = _make_candidate_import_source(monkeypatch, tmp_path)
+    monkeypatch.setattr(
+        pilot.opencode_runner, "_validate_guard_evidence", validate_guard_evidence
+    )
+    key = keys[0]
+    _source_case, session_id = _mark_import_source_as_parse_failure(
+        source, key, remove_export=True
+    )
+
+    target_runner = FakeRunner()
+    target = _controller(tmp_path / "target", runner=target_runner, plan=plan)
+    _complete_specs(target)
+    calls_before_import = list(target_runner.calls)
+    imported = target.import_downstream_outcomes(source.root, [key])
+
+    assert len(imported) == 1
+    assert target_runner.calls == calls_before_import
+    row = target._record_map()[key]
+    assert row["terminal_status"] == "apparatus"
+    assert row["apparatus_status"] == "apparatus"
+    assert row["reason"] == "parse_failure"
+    assert row["model_run_repeated"] is False
+    assert row["session_id"] == session_id
     assert "candidate_manifest" not in row
     assert not target.candidate_manifest_path.exists()
     assert not (target.root / "candidates" / "alternate" / key.capsule_sha / "1").exists()

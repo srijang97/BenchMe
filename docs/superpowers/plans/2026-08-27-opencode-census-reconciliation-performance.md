@@ -225,3 +225,58 @@ Record the real PID and terminal session. Reactivate the 15-minute supervisor
 with the fresh plan hash, root, exact imported counts, optimization commit,
 benchmark, and operator identity. Preserve all older roots and never merge or
 adjudicate.
+
+---
+
+### Task 4: Preserve one audited parse failure and continue untouched keys
+
+**Files:**
+- Modify: `miner/opencode_full_pilot.py`
+- Test: `miner/tests/test_opencode_full_pilot.py`
+- Update: this plan, its design, and both progress ledgers
+
+**Interfaces:**
+- Consumes: immutable r9 at exactly 1,620 terminal rows, including one newly
+  observed `parse_failure` apparatus row.
+- Produces: a truthful fresh root with exact r9 parity and no repeated model
+  run, followed by ordinary continuation of untouched keys only.
+
+- [x] **Step 1: Freeze and diagnose the failed batch**
+
+Require one attempt, zero retries, successful run return, absent export,
+target-only workspace change, complete raw/guard/audit/patch/terminal evidence,
+zero credential hits, no missing terminal row, and no child container.
+
+- [x] **Step 2: Add RED continuation and import regressions**
+
+Prove that the narrowly safe persisted parse failure currently blocks restart
+and zero-model import while an unsafe process-return shape remains blocking.
+
+- [x] **Step 3: Implement the smallest fail-closed amendment**
+
+Keep the observing batch stopped. Permit later skip/import only after exact
+terminal-shape checks plus offline run-event, guard-session, completed-tool,
+write-allowlist, workspace, patch, credential, and provenance validation. Never
+create a candidate for the apparatus row.
+
+- [ ] **Step 4: Verify and commit**
+
+Run the parse-failure regressions, neighboring timeout/import/restart tests,
+`py_compile`, and `git diff --check`. Obtain one fresh read-only review, resolve
+all Critical/Important findings, record exact evidence, and commit the bounded
+amendment.
+
+- [ ] **Step 5: Truthfully transition r9 into a fresh root**
+
+Generate the actual-byte plan and require only controller and derived plan
+hashes to differ. Import all 1,620 r9 terminal keys in canonical order without
+a provider call, preserving the historical timeout and new parse failure as
+apparatus with `model_run_repeated=false`. Require exact keys, attempts,
+candidates, hashes, evidence, credentials, and child-container reconciliation.
+
+- [ ] **Step 6: Resume and supervise untouched keys**
+
+Launch ordinary `downstream_remaining --max-new 64` at frozen jobs=4 only after
+fresh-root parity and freeze-packet gates pass. Restore the 15-minute heartbeat
+and continue the original sequence to 1,852 rows and founder review. No
+adjudication occurs before explicit founder approval.

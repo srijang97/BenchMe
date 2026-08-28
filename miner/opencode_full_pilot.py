@@ -24,7 +24,7 @@ import shutil
 import subprocess
 import threading
 import time
-from types import MappingProxyType
+from types import MappingProxyType, SimpleNamespace
 from typing import Any, Callable, Iterable, Mapping, Sequence
 import uuid
 
@@ -176,14 +176,8 @@ def _safe_source_path(path: str) -> bool:
     )
 
 
-def _is_resumable_timeout(record: Mapping[str, Any]) -> bool:
-    """Return whether a persisted timeout is safe to skip on a later launch.
-
-    A timeout still stops the batch that observed it.  A later controller may
-    continue only when the terminal row proves one attempt, successful cleanup,
-    and a complete target-only workspace audit.  The timed-out logical key
-    remains consumed and is never regenerated.
-    """
+def _has_valid_terminal_workspace_audit(record: Mapping[str, Any]) -> bool:
+    """Return whether terminal tree and authoritative-patch fields are coherent."""
 
     before_hash = record.get("before_tree_sha256")
     after_hash = record.get("after_tree_sha256")
@@ -206,6 +200,18 @@ def _is_resumable_timeout(record: Mapping[str, Any]) -> bool:
             )
         )
     )
+    return valid_tree_hashes and valid_patch
+
+
+def _is_resumable_timeout(record: Mapping[str, Any]) -> bool:
+    """Return whether a persisted timeout is safe to skip on a later launch.
+
+    A timeout still stops the batch that observed it.  A later controller may
+    continue only when the terminal row proves one attempt, successful cleanup,
+    and a complete target-only workspace audit.  The timed-out logical key
+    remains consumed and is never regenerated.
+    """
+
     return bool(
         record.get("terminal") is True
         and record.get("terminal_status") == "apparatus"
@@ -219,9 +225,199 @@ def _is_resumable_timeout(record: Mapping[str, Any]) -> bool:
         and record.get("retry_count") == 0
         and record.get("internal_retry_count") in {None, 0}
         and record.get("structural_status") in {"changed", "no_change"}
-        and valid_tree_hashes
-        and valid_patch
+        and _has_valid_terminal_workspace_audit(record)
     )
+
+
+def _is_resumable_parse_failure(record: Mapping[str, Any]) -> bool:
+    """Return whether a persisted pre-export parse failure may remain consumed.
+
+    The observing batch still stops. A later invocation may skip only the
+    exact fail-closed shape produced when the model process returned cleanly,
+    the run stream failed parsing before export, and one audited attempt was
+    terminalized. The row is apparatus forever and can never be a candidate.
+    """
+
+    return bool(
+        record.get("terminal") is True
+        and record.get("terminal_status") == "apparatus"
+        and record.get("apparatus_status") == "apparatus"
+        and record.get("reason") == "parse_failure"
+        and record.get("error_type") is None
+        and record.get("returncode") == 0
+        and record.get("run_returncode") == 0
+        and record.get("export_returncode") is None
+        and record.get("export_transport") is None
+        and record.get("container_cleanup_status") == "not_required"
+        and record.get("attempt_count") == 1
+        and record.get("retry_count") == 0
+        and record.get("internal_retry_count") is None
+        and record.get("structural_status") in {"changed", "no_change"}
+        and (
+            record.get("model_run_repeated") is None
+            or record.get("model_run_repeated") is False
+        )
+        and "candidate_manifest" not in record
+        and _has_valid_terminal_workspace_audit(record)
+    )
+
+
+def _audit_parse_failure_session_evidence(
+    stdout: bytes,
+    guard: bytes,
+    write_allowlist: Sequence[str],
+) -> str:
+    """Revalidate a malformed run stream without treating it as model output."""
+
+    try:
+        opencode_runner._parse_run_events(stdout)  # type: ignore[attr-defined]
+    except opencode_runner.OpenCodeParseError:
+        pass
+    else:
+        raise PersistenceError("parse-failure source stream is strictly parseable")
+
+    try:
+        text = stdout.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise PersistenceError("parse-failure run stream is not UTF-8") from exc
+    events: list[Mapping[str, Any]] = []
+    for line_number, line in enumerate(text.splitlines(), 1):
+        if not line.strip():
+            raise PersistenceError(
+                f"parse-failure run stream line {line_number} is blank"
+            )
+        try:
+            event = json.loads(line)
+        except json.JSONDecodeError as exc:
+            raise PersistenceError(
+                f"parse-failure run stream line {line_number} is malformed"
+            ) from exc
+        if not isinstance(event, Mapping):
+            raise PersistenceError(
+                f"parse-failure run stream line {line_number} is not an object"
+            )
+        events.append(event)
+    if not events:
+        raise PersistenceError("parse-failure run stream is empty")
+
+    session_id: str | None = None
+    part_ids: set[str] = set()
+    call_ids: set[str] = set()
+    tools: list[Any] = []
+    completed_tools: list[Any] = []
+    for index, event in enumerate(events, 1):
+        event_type = event.get("type")
+        if event_type not in opencode_runner._EVENT_TYPES:  # type: ignore[attr-defined]
+            raise PersistenceError(
+                f"parse-failure run event {index} has an unsafe type"
+            )
+        event_session = event.get("sessionID")
+        if not isinstance(event_session, str) or not event_session:
+            raise PersistenceError(
+                f"parse-failure run event {index} has no session identity"
+            )
+        if session_id is None:
+            session_id = event_session
+        elif event_session != session_id:
+            raise PersistenceError("parse-failure run stream mixes sessions")
+        part = event.get("part")
+        if not isinstance(part, Mapping):
+            raise PersistenceError(
+                f"parse-failure run event {index} has no part object"
+            )
+        expected_part_type = opencode_runner._EVENT_TYPES[event_type]  # type: ignore[attr-defined]
+        if part.get("type") != expected_part_type or part.get("sessionID") != session_id:
+            raise PersistenceError(
+                f"parse-failure run event {index} has a mismatched part"
+            )
+        part_id = part.get("id")
+        message_id = part.get("messageID")
+        if (
+            not isinstance(part_id, str)
+            or not part_id
+            or part_id in part_ids
+            or not isinstance(message_id, str)
+            or not message_id
+        ):
+            raise PersistenceError(
+                f"parse-failure run event {index} has malformed identities"
+            )
+        part_ids.add(part_id)
+        try:
+            if event_type == "tool_use":
+                tool = opencode_runner._parse_tool_part(  # type: ignore[attr-defined]
+                    part, field=f"parse-failure run event {index}.part"
+                )
+                if tool.call_id in call_ids or (
+                    tool.state != "completed"
+                    and not (
+                        tool.state == "error"
+                        and tool.path is None
+                        and tool.relative_path is None
+                    )
+                ):
+                    raise PersistenceError(
+                        "parse-failure run stream has duplicate or incomplete tools"
+                    )
+                call_ids.add(tool.call_id)
+                tools.append(tool)
+                if tool.state == "completed":
+                    completed_tools.append(tool)
+            elif event_type == "step_finish":
+                opencode_runner._parse_step_finish(  # type: ignore[attr-defined]
+                    part, field=f"parse-failure run event {index}.part"
+                )
+            elif event_type in {"text", "reasoning"}:
+                opencode_runner._string(  # type: ignore[attr-defined]
+                    part.get("text"), f"parse-failure run event {index}.part.text"
+                )
+        except opencode_runner.OpenCodeParseError as exc:
+            raise PersistenceError(
+                f"parse-failure run event {index} has malformed evidence"
+            ) from exc
+    if session_id is None or not tools or not completed_tools:
+        raise PersistenceError("parse-failure run stream has no completed tool calls")
+
+    try:
+        guard_text = guard.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise PersistenceError("parse-failure guard evidence is not UTF-8") from exc
+    guard_rows: list[Mapping[str, Any]] = []
+    for line_number, line in enumerate(guard_text.splitlines(), 1):
+        if not line.strip():
+            raise PersistenceError(
+                f"parse-failure guard line {line_number} is blank"
+            )
+        try:
+            row = json.loads(line)
+        except json.JSONDecodeError as exc:
+            raise PersistenceError(
+                f"parse-failure guard line {line_number} is malformed"
+            ) from exc
+        if not isinstance(row, Mapping):
+            raise PersistenceError(
+                f"parse-failure guard line {line_number} is not an object"
+            )
+        if row.get("decision") != "allow" or row.get("reason") != "within_contract":
+            raise PersistenceError("parse-failure guard evidence is not wholly allowed")
+        guard_rows.append(row)
+    if not guard_rows:
+        raise PersistenceError("parse-failure guard evidence is empty")
+
+    try:
+        opencode_runner._validate_guard_evidence(  # type: ignore[attr-defined]
+            guard,
+            SimpleNamespace(session_id=session_id, tools=tuple(completed_tools)),
+        )
+    except opencode_runner.EvidenceError as exc:
+        raise PersistenceError("parse-failure guard evidence is invalid") from exc
+    allowed_writes = set(write_allowlist)
+    if any(
+        tool.tool == "edit" and tool.relative_path not in allowed_writes
+        for tool in completed_tools
+    ):
+        raise PersistenceError("parse-failure edit escaped the write allowlist")
+    return session_id
 
 
 @dataclass(frozen=True, slots=True)
@@ -1328,9 +1524,10 @@ class PilotController:
         """Import frozen downstream model outcomes after offline evidence repair.
 
         The source model session is never invoked again. Clean rows, the exact
-        ``guard_evidence_failure`` shape, and narrowly audited terminal timeouts
-        are reparsed from immutable run, guard, workspace, and patch artifacts
-        under the current runner. Completed rows additionally require export.
+        ``guard_evidence_failure`` shape, narrowly audited terminal timeouts,
+        and narrowly audited pre-export parse failures are reparsed from
+        immutable run, guard, workspace, and patch artifacts under the current
+        runner. Completed rows additionally require export.
         """
 
         source = Path(source_root).resolve()
@@ -1443,9 +1640,16 @@ class PilotController:
                 and source_row.get("reason") == "guard_evidence_failure"
             )
             source_timeout = _is_resumable_timeout(source_row)
-            if not (source_clean or source_recoverable or source_timeout):
+            source_parse_failure = _is_resumable_parse_failure(source_row)
+            source_preserved_apparatus = source_timeout or source_parse_failure
+            if not (
+                source_clean
+                or source_recoverable
+                or source_preserved_apparatus
+            ):
                 raise PersistenceError(
-                    f"import source outcome is not clean, guard-recoverable, or an audited timeout: {_case_id(key)}"
+                    "import source outcome is not clean, guard-recoverable, "
+                    f"or narrowly audited apparatus: {_case_id(key)}"
                 )
             clean_transport = (
                 source_row.get("run_returncode") == 0
@@ -1453,7 +1657,7 @@ class PilotController:
                 and source_row.get("container_cleanup_status")
                 in {"not_required", "succeeded", "absence_confirmed"}
             )
-            if not source_timeout and not clean_transport:
+            if not source_preserved_apparatus and not clean_transport:
                 raise PersistenceError(f"import source transport is not clean: {_case_id(key)}")
 
             case = self.prepare_case(key)
@@ -1500,6 +1704,10 @@ class PilotController:
             source_export = source_case / "raw" / "export.json"
             source_guard = source_case / "evidence" / "guard.jsonl"
             source_patch = source_case / "authoritative.patch"
+            if source_parse_failure and source_export.exists():
+                raise PersistenceError(
+                    f"parse-failure source has an unexpected export: {_case_id(key)}"
+                )
             required = (
                 source_stdout,
                 source_guard,
@@ -1509,7 +1717,7 @@ class PilotController:
                 source_hashes,
             )
             if any(not path.is_file() for path in required) or (
-                not source_timeout and not source_export.is_file()
+                not source_preserved_apparatus and not source_export.is_file()
             ):
                 raise PersistenceError(f"import source evidence is incomplete: {_case_id(key)}")
             if (
@@ -1520,6 +1728,7 @@ class PilotController:
 
             parsed: Any | None = None
             run_trace: Any | None = None
+            apparatus_session_id: str | None = None
             try:
                 if source_timeout:
                     run_trace = opencode_runner._parse_run_events(  # type: ignore[attr-defined]
@@ -1535,6 +1744,14 @@ class PilotController:
                         raise PersistenceError(
                             f"import source contains an internal retry: {_case_id(key)}"
                         )
+                    apparatus_session_id = run_trace.session_id
+                elif source_parse_failure:
+                    apparatus_session_id = _audit_parse_failure_session_evidence(
+                        source_stdout.read_bytes(),
+                        source_guard.read_bytes(),
+                        case.attempt.write_allowlist,
+                    )
+                    internal_retry_count = 0
                 else:
                     parsed = opencode_runner.parse_opencode_result(
                         source_stdout.read_bytes(),
@@ -1546,7 +1763,7 @@ class PilotController:
                     internal_retry_count = sum(
                         event.kind == "retry" for event in parsed.internal_events
                     )
-                if not source_timeout and (
+                if not source_preserved_apparatus and (
                     parsed.provider_id != case.attempt.provider_id
                     or parsed.model_id != case.attempt.model_id
                     or parsed.title != case.attempt.title
@@ -1597,7 +1814,7 @@ class PilotController:
                 ) is not None:
                     raise PersistenceError("imported outcome contains credential material")
 
-            if source_timeout:
+            if source_preserved_apparatus:
                 transformed = self._record_for_result(
                     case,
                     source_row,
@@ -1607,7 +1824,7 @@ class PilotController:
                     structural_status=audit.status,
                     patch=patch,
                 )
-                transformed["session_id"] = run_trace.session_id
+                transformed["session_id"] = apparatus_session_id
                 transformed.pop("candidate_manifest", None)
             else:
                 runner_record = {
@@ -1679,10 +1896,11 @@ class PilotController:
                 "amendment": "apparatus-only runner evidence reconciliation and physical-version change",
                 "recovered_guard_evidence": source_recoverable,
                 "preserved_timeout": source_timeout,
+                "preserved_parse_failure": source_parse_failure,
             }
             candidate_row = (
                 self._write_candidate(case, transformed, patch)
-                if patch and not source_timeout
+                if patch and not source_preserved_apparatus
                 else None
             )
             if candidate_row is not None:
@@ -2870,7 +3088,10 @@ class PilotController:
                 row = persisted.get(key)
                 if (
                     row is not None
-                    and not _is_resumable_timeout(row)
+                    and not (
+                        _is_resumable_timeout(row)
+                        or _is_resumable_parse_failure(row)
+                    )
                     and (
                         row.get("apparatus_status") not in {"clean", None}
                         or row.get("terminal_status")

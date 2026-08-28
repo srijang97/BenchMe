@@ -75,3 +75,36 @@ and source inputs.
 - A runtime monkeypatch or historical-hash override would make the executed
   apparatus differ from recorded provenance.
 - Removing or sampling validation would weaken the scientific integrity gate.
+
+## Founder-approved persisted parse-failure amendment (2026-08-28)
+
+After seven clean r9 chunks, the eighth stopped fail-closed on one consumed
+`parse_failure`. The process returned zero, export was never attempted because
+the run-event stream had an ordering defect, five completed tool calls matched
+allowed guard decisions in one session, two additional tool calls terminated
+with errors and no executable path, and the only workspace change was the
+allowlisted target file. The row has one attempt, zero retries, complete raw,
+guard, workspace, patch, terminal, and provenance evidence, and is not a
+candidate.
+
+Extend the existing persisted-timeout policy by one exact apparatus shape:
+
+- A newly observed parse failure still stops its current batch.
+- A later invocation may skip it only when the terminal row proves successful
+  process return, no export, no cleanup requirement, one attempt, zero retries,
+  no candidate, and coherent before/after tree and authoritative-patch hashes.
+- A fresh-root import must additionally prove that the strict run parser still
+  rejects the stream; every event and tool record is individually well formed;
+  all completed tool calls match allowed guard decisions in one session; any
+  unguarded tool is a terminal error with no executable path; completed edits
+  stay inside the write allowlist; and the reconstructed workspace diff exactly
+  matches the authoritative target-only patch.
+- The consumed row remains terminal apparatus with
+  `model_run_repeated=false`. It is never exported, retried, regenerated, or
+  promoted to a candidate.
+- Every other parse-failure shape and every other non-timeout apparatus reason
+  remains blocking.
+
+Because controller bytes change, preserve r9 unchanged and transition to a
+fresh actual-byte-bound root by zero-model import before continuing untouched
+keys.
