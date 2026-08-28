@@ -259,7 +259,7 @@ terminal-shape checks plus offline run-event, guard-session, completed-tool,
 write-allowlist, workspace, patch, credential, and provenance validation. Never
 create a candidate for the apparatus row.
 
-- [ ] **Step 4: Verify and commit**
+- [x] **Step 4: Verify and commit**
 
 Run the parse-failure regressions, neighboring timeout/import/restart tests,
 `py_compile`, and `git diff --check`. Obtain one fresh read-only review, resolve
