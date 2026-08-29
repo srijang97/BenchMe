@@ -836,7 +836,7 @@ def run_pilot(capsules, dry_run=False, limit=None, patchruns_path=None,
 
 def run_candidates(capsules, candidate_records, dry_run=False, limit=None,
                    resume=False, quarter=None, patchruns_path=None,
-                   capsules_path=None, jobs=1):
+                   capsules_path=None, jobs=1, resume_from_paths=None):
     """Run candidate patches against validated capsules, batched by quarter."""
     if patchruns_path is not None:
         patchruns = patchruns_path
@@ -870,48 +870,70 @@ def run_candidates(capsules, candidate_records, dry_run=False, limit=None,
         print('dry run: no container work done')
         return 0
 
-    existing_records = []
-    if patchruns.exists():
-        with open(patchruns, encoding='utf-8') as fh:
-            for line in fh:
-                if line.strip():
-                    existing_records.append(json.loads(line))
-
-    done_controls = set((r['sha'], r['provenance']) for r in existing_records if r.get('provenance') in (CONTROL_NULL, CONTROL_GOLD))
-    done_candidate_paths = set(r['patch_path'] for r in existing_records if r.get('patch_path'))
+    existing_paths = []
+    seen_existing_paths = set()
+    for source in list(resume_from_paths or []) + [patchruns]:
+        source = Path(source)
+        if not source.exists():
+            continue
+        resolved = source.resolve()
+        if resolved in seen_existing_paths:
+            continue
+        seen_existing_paths.add(resolved)
+        existing_paths.append(source)
+    # Resume ledgers can be several gigabytes.  Accumulate only the small
+    # amount of state needed to skip durable work and restore GOLD gates;
+    # retaining every decoded record here can exhaust memory before any
+    # continuation work starts.
+    done_controls = set()
+    done_candidate_paths = set()
     gold_baselines = {}
     gold_reached = {}
     gold_stable_records = {}
     gold_unstable = {}
-    for r in existing_records:
-        if r.get('provenance') == CONTROL_GOLD:
-            sha = r['sha']
-            phase2 = (r.get('phase_reached') == 'phase2')
-            gold_reached[sha] = phase2
-            if phase2 and r.get('phase2_after_map'):
-                gold_baselines[sha] = r['phase2_after_map']
-            evidence = r.get('gold_stability_evidence')
-            if not (phase2 and isinstance(evidence, dict)
-                    and evidence.get('observations') == 2):
-                gold_reached[sha] = False
-                gold_stable_records.pop(sha, None)
-                gold_unstable.pop(sha, None)
-                continue
-            if evidence.get('status') != 'stable':
-                gold_reached[sha] = False
-                gold_stable_records.pop(sha, None)
-                gold_unstable[sha] = 'apparatus:unstable_test_identity'
-                continue
-            stable_result = compare_gold_stability(
-                evidence.get('first'), evidence.get('second'))
-            if isinstance(stable_result, str):
-                gold_reached[sha] = False
-                gold_stable_records.pop(sha, None)
-                gold_unstable[sha] = stable_result
-            else:
-                gold_reached[sha] = True
-                gold_unstable.pop(sha, None)
-                gold_stable_records[sha] = evidence.get('first')
+    pending_gold_first = {}
+    for source in existing_paths:
+        with open(source, encoding='utf-8') as fh:
+            records = (json.loads(line) for line in fh if line.strip())
+            for r in records:
+                provenance = r.get('provenance')
+                if provenance in (CONTROL_NULL, CONTROL_GOLD):
+                    done_controls.add((r['sha'], provenance))
+                patch_path = r.get('patch_path')
+                if patch_path:
+                    done_candidate_paths.add(patch_path)
+                if provenance != CONTROL_GOLD:
+                    continue
+                sha = r['sha']
+                if r.get('gold_observation') == 1:
+                    pending_gold_first[sha] = r
+                phase2 = (r.get('phase_reached') == 'phase2')
+                gold_reached[sha] = phase2
+                if phase2 and r.get('phase2_after_map'):
+                    gold_baselines[sha] = r['phase2_after_map']
+                evidence = r.get('gold_stability_evidence')
+                if not (phase2 and isinstance(evidence, dict)
+                        and evidence.get('observations') == 2):
+                    gold_reached[sha] = False
+                    gold_stable_records.pop(sha, None)
+                    gold_unstable.pop(sha, None)
+                    continue
+                pending_gold_first.pop(sha, None)
+                if evidence.get('status') != 'stable':
+                    gold_reached[sha] = False
+                    gold_stable_records.pop(sha, None)
+                    gold_unstable[sha] = 'apparatus:unstable_test_identity'
+                    continue
+                stable_result = compare_gold_stability(
+                    evidence.get('first'), evidence.get('second'))
+                if isinstance(stable_result, str):
+                    gold_reached[sha] = False
+                    gold_stable_records.pop(sha, None)
+                    gold_unstable[sha] = stable_result
+                else:
+                    gold_reached[sha] = True
+                    gold_unstable.pop(sha, None)
+                    gold_stable_records[sha] = evidence.get('first')
 
     written = 0
     written_lock = threading.Lock()
@@ -976,24 +998,32 @@ def run_candidates(capsules, candidate_records, dry_run=False, limit=None,
                     has_gold = (sha in gold_baselines and sha in gold_reached
                                 and sha in gold_stable_records)
                     gold_gate_failed = sha in gold_unstable
+                    persisted_gold_first = (
+                        pending_gold_first.get(sha) if resume else None)
                 if not has_gold and not gold_gate_failed:
                     _tests, code_paths = validate.split_paths(cap['files'])
                     gold_text = validate.make_patch(record.REPO, cap['parent'], cap['sha'], code_paths)
-                    rec_gold = run_one(cid, cap, CONTROL_GOLD, gold_text,
-                                       logs, gold_baseline={})
-                    rec_gold['gold_observation'] = 1
-                    rec_gold['required_verdict'] = 'survived'
-                    rec_gold['deviation'] = (rec_gold.get('verdict') != 'survived')
+                    if persisted_gold_first is None:
+                        rec_gold = run_one(cid, cap, CONTROL_GOLD, gold_text,
+                                           logs, gold_baseline={})
+                        rec_gold['gold_observation'] = 1
+                        rec_gold['required_verdict'] = 'survived'
+                        rec_gold['deviation'] = (
+                            rec_gold.get('verdict') != 'survived')
+                        record_append(patchruns, rec_gold)
+                        with record_lock:
+                            done_controls.add((sha, CONTROL_GOLD))
+                        with written_lock:
+                            written += 1
+                        flag = ('  <-- DEVIATION'
+                                if rec_gold['deviation'] else '')
+                        print('    [%s] %s %-14s %-18s %sms%s' % (
+                            q, sha[:12], CONTROL_GOLD,
+                            rec_gold.get('verdict'),
+                            rec_gold.get('total_ms'), flag), flush=True)
+                    else:
+                        rec_gold = persisted_gold_first
                     phase2 = (rec_gold.get('phase_reached') == 'phase2')
-                    record_append(patchruns, rec_gold)
-                    with record_lock:
-                        done_controls.add((sha, CONTROL_GOLD))
-                    with written_lock:
-                        written += 1
-                    flag = '  <-- DEVIATION' if rec_gold['deviation'] else ''
-                    print('    [%s] %s %-14s %-18s %sms%s' % (
-                        q, sha[:12], CONTROL_GOLD, rec_gold.get('verdict'),
-                        rec_gold.get('total_ms'), flag), flush=True)
 
                     rec_gold_probe = run_one(
                         cid, cap, CONTROL_GOLD, gold_text, logs,
@@ -1023,6 +1053,7 @@ def run_candidates(capsules, candidate_records, dry_run=False, limit=None,
                     with written_lock:
                         written += 1
                     with gold_lock:
+                        pending_gold_first.pop(sha, None)
                         if isinstance(stable_result, str):
                             gold_unstable[sha] = stable_result
                             gold_reached[sha] = False
@@ -1223,7 +1254,9 @@ def main(argv=None):
     parser.add_argument('--results', default=None,
                         help='append-only patchruns output path override')
     parser.add_argument('--resume', action='store_true',
-                        help='skip (sha, provenance) pairs already present in patchruns.jsonl')
+                        help='skip candidate patch paths already present in the results or resume ledgers')
+    parser.add_argument('--resume-from', action='append', default=[],
+                        help='read-only patchruns ledger used for resume state; may be repeated')
     parser.add_argument('--dry-run', action='store_true',
                         help='plan only; touch no container')
     parser.add_argument('--limit', type=int, default=None,
@@ -1237,9 +1270,14 @@ def main(argv=None):
         parser.error('nothing to do: pass --pilot or --candidates')
     if args.manifest is not None and not args.candidates:
         parser.error('--manifest is only valid with --candidates')
+    if args.resume_from and not args.resume:
+        parser.error('--resume-from requires --resume')
+    if args.resume_from and not args.candidates:
+        parser.error('--resume-from is only valid with --candidates')
 
     manifest_override = None
     results_override = None
+    resume_from_paths = []
     try:
         if args.manifest is not None:
             manifest_override = _safe_repo_file(
@@ -1247,6 +1285,9 @@ def main(argv=None):
         if args.results is not None:
             results_override = _safe_repo_file(
                 args.results, 'results', must_exist=False)
+        for value in args.resume_from:
+            resume_from_paths.append(_safe_repo_file(
+                value, 'resume-from', must_exist=True))
         if (manifest_override is not None and results_override is not None
                 and manifest_override.resolve() == results_override.resolve()):
             parser.error(
@@ -1272,6 +1313,11 @@ def main(argv=None):
                 parser.error(
                     'ambiguous output: --results may not overwrite a '
                     f'protected input file ({protected})')
+        for resume_source in resume_from_paths:
+            if result_target == resume_source.resolve():
+                parser.error(
+                    'ambiguous output: --results and --resume-from must be '
+                    'different files')
     _header, capsules = load_pilot(PILOT if capsules_path is None
                                    else capsules_path)
     patchruns_path = (results_override if results_override is not None
@@ -1294,7 +1340,8 @@ def main(argv=None):
                               quarter=args.quarter,
                               patchruns_path=patchruns_path,
                               capsules_path=capsules_path,
-                              jobs=args.jobs)
+                              jobs=args.jobs,
+                              resume_from_paths=resume_from_paths)
 
     return run_pilot(capsules, dry_run=args.dry_run, limit=args.limit,
                      patchruns_path=patchruns_path,

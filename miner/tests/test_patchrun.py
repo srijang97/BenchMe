@@ -649,6 +649,153 @@ def test_candidates_resume_skips_existing_records(tmp_path):
     assert 'miner/out/patches/sha123/p.patch' in done_candidate_paths
 
 
+def test_resume_from_preserved_ledger_writes_only_missing_candidates(
+        tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    preserved = tmp_path / "preserved.jsonl"
+    continuation = tmp_path / "continuation.jsonl"
+    sha = "a" * 40
+    done_path = "miner/out/patches/a/done.patch"
+    missing_path = "miner/out/patches/a/missing.patch"
+    preserved.write_text(json.dumps({
+        "sha": sha,
+        "quarter": "2026Q3",
+        "family": "semantic",
+        "provenance": "semantic:1",
+        "patch_path": done_path,
+        "patch_sha256": "1" * 64,
+        "verdict": "killed",
+    }) + "\n", encoding="utf-8")
+    preserved_before = preserved.read_bytes()
+    capsule = {
+        "sha": sha,
+        "quarter": "2026Q3",
+        "files": ["a.py", "tests/test_a.py"],
+        "f2p": ["tests/test_a.py::test_oracle"],
+    }
+    candidates = [
+        {
+            "sha": sha,
+            "family": "semantic",
+            "provenance": "semantic:1",
+            "patch_path": done_path,
+            "patch_sha256": "1" * 64,
+        },
+        {
+            "sha": sha,
+            "family": "semantic",
+            "provenance": "semantic:2",
+            "patch_path": missing_path,
+            "patch_sha256": "2" * 64,
+        },
+    ]
+    monkeypatch.setattr(
+        patchrun.quarters, "build_quarter_image",
+        lambda *args, **kwargs: SimpleNamespace(tag=None, reason="no docker"),
+    )
+
+    patchrun.run_candidates(
+        [capsule], candidates, resume=True,
+        patchruns_path=continuation,
+        resume_from_paths=[preserved],
+    )
+
+    rows = [json.loads(line) for line in continuation.read_text(
+        encoding="utf-8").splitlines()]
+    assert [row["patch_path"] for row in rows] == [missing_path]
+    assert preserved.read_bytes() == preserved_before
+
+
+def test_resume_from_preserved_ledger_finishes_second_gold_observation(
+        tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    root = _task7_repo(tmp_path, monkeypatch)
+    manifest, candidate, capsule, _patch_text = _task7_fixture(root)
+    preserved = root / "miner" / "out" / "preserved.jsonl"
+    continuation = root / "miner" / "out" / "continuation.jsonl"
+    historical_stable = [{
+        "nodeid": "historical-raw",
+        "stable_id": "stable::oracle",
+        "status": outcomes.PASSED,
+    }]
+    persisted_gold = {
+        "sha": capsule["sha"],
+        "quarter": capsule["quarter"],
+        "provenance": patchrun.CONTROL_GOLD,
+        "verdict": "survived",
+        "phase_reached": "phase2",
+        "phase2_after_map": {capsule["f2p"][0]: outcomes.PASSED},
+        "phase2_stable_records": historical_stable,
+        "gold_observation": 1,
+        "required_verdict": "survived",
+        "deviation": False,
+    }
+    preserved.write_text(
+        json.dumps(persisted_gold) + "\n" +
+        json.dumps({
+            "sha": "b" * 40,
+            "provenance": "semantic:already-finished",
+            "patch_path": "miner/out/patches/b/already-finished.patch",
+            "verdict": "killed",
+        }) + "\n",
+        encoding="utf-8",
+    )
+    preserved_before = preserved.read_bytes()
+    monkeypatch.setattr(patchrun.record, "REPO", root / "source-repo")
+    monkeypatch.setattr(
+        patchrun.quarters, "build_quarter_image",
+        lambda *args, **kwargs: SimpleNamespace(tag="image", reason=None),
+    )
+    monkeypatch.setattr(patchrun.quarters, "start_container", lambda *args: "container")
+    monkeypatch.setattr(patchrun.quarters, "install_reporter", lambda *args: None)
+    monkeypatch.setattr(patchrun.quarters, "stop_container", lambda *args: None)
+    monkeypatch.setattr(
+        patchrun.validate, "split_paths", lambda files: ([files[-1]], [files[0]])
+    )
+    monkeypatch.setattr(patchrun.validate, "make_patch", lambda *args: "gold")
+    calls = []
+
+    def fake_run_one(container, cap, provenance, patch_text, logs,
+                     gold_baseline, patch_path=None):
+        calls.append(provenance)
+        return {
+            "sha": cap["sha"],
+            "quarter": cap["quarter"],
+            "provenance": provenance,
+            "oracle_ids": list(cap["f2p"]),
+            "verdict": "survived",
+            "reason": None,
+            "phase_reached": "phase2",
+            "phase2_after_map": {cap["f2p"][0]: outcomes.PASSED},
+            "phase2_stable_records": [{
+                "nodeid": "fresh-raw",
+                "stable_id": "stable::oracle",
+                "status": outcomes.PASSED,
+            }],
+            "total_ms": 0,
+        }
+
+    monkeypatch.setattr(patchrun, "run_one", fake_run_one)
+    patchrun.run_candidates(
+        [capsule], patchrun.load_manifest_candidates(manifest),
+        resume=True, patchruns_path=continuation,
+        resume_from_paths=[preserved],
+    )
+
+    rows = [json.loads(line) for line in continuation.read_text(
+        encoding="utf-8").splitlines()]
+    gold_rows = [row for row in rows
+                 if row.get("provenance") == patchrun.CONTROL_GOLD]
+    assert calls == [patchrun.CONTROL_GOLD, candidate["provenance"]]
+    assert len(gold_rows) == 1
+    assert gold_rows[0]["gold_observation"] == 2
+    assert gold_rows[0]["gold_stability_evidence"]["first"] == historical_stable
+    assert any(row.get("patch_path") == candidate["patch_path"] for row in rows)
+    assert preserved.read_bytes() == preserved_before
+
+
 # --------------------------------------------------------------------------
 # Workdir slug (the container-path defect that took the 2025Q4 candidates
 # down: provenance with spaces reached `sh -c "cat > {path}"` and the shell
