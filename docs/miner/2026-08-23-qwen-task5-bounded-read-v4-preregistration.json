@@ -1,0 +1,297 @@
+{
+  "schema_version": 1,
+  "artifact": "benchme-qwen-task5-bounded-read-v5",
+  "status": "apparatus-stop-pre-provider-v5",
+  "base_head": "02d30c1",
+  "experiment_ids": {
+    "spec_input": "qwen38-task5-alternate-bounded-read-spec-input-v5",
+    "alternate_panel": "qwen38-task5-alternate-bounded-read-3case-v5"
+  },
+  "immutability": {
+    "v1_and_v3_records": "preserve-byte-for-byte-and-exclude",
+    "offline_relabel": false,
+    "old_spec_canary_rerun": false,
+    "live_calls_in_this_revision": 0,
+    "task6_importable": false
+  },
+  "historical_v4_apparatus_failure": {
+    "experiment_ids": {
+      "spec_input": "qwen38-task5-alternate-bounded-read-spec-input-v4",
+      "alternate_panel": "qwen38-task5-alternate-bounded-read-3case-v4"
+    },
+    "run_id": "1a0e730a-be71-4263-a878-e781b55cfcf0",
+    "attempts": 3,
+    "valid_model_outcomes": 0,
+    "failure": "HTTP 404 from endpoint missing /v1; no model output or tokens",
+    "retry_count": 0,
+    "raw_packet": "miner/out/qwen-pipeline-rd/qwen38-task5-v4-tokenizer-sidecar-preflight-v2/live-spec-apparatus-stop.json",
+    "raw_packet_sha256": "0bc596e55dbbb240cd6f96015276f702d90db1d6c1094a1a36e4e7a5ce348dee",
+    "task6_importable": false,
+    "reuse_allowed_for_v5": true,
+    "quality_denominator": false
+  },
+  "fresh_selection": {
+    "source": "docs/miner/2026-08-15-pilot-capsules.json",
+    "required_order": ["small_single_file", "large_single_file", "multi_file"],
+    "policy": {
+      "small_single_file": "minimum source_bytes, then capsule SHA, among unexcluded file_count=1 rows",
+      "large_single_file": "maximum source_bytes, then capsule SHA, among unexcluded file_count=1 rows",
+      "multi_file": "maximum (file_count, source_bytes, capsule SHA) among unexcluded file_count>=2 rows"
+    },
+    "preflight_before_selection": true,
+    "selection_is_mechanical": true,
+    "prior_experiment_ids_excluded": [
+      "qwen38-task5-alternate-bounded-read-spec-input-v1",
+      "qwen38-task5-alternate-bounded-read-3case-v1",
+      "qwen38-task5-alternate-bounded-read-spec-input-v2",
+      "qwen38-task5-alternate-bounded-read-3case-v2",
+      "qwen38-task5-alternate-bounded-read-spec-input-v3",
+      "qwen38-task5-alternate-bounded-read-3case-v3",
+      "qwen38-task5-alternate-bounded-read-spec-input-v4",
+      "qwen38-task5-alternate-bounded-read-3case-v4"
+    ],
+    "prior_valid_capsules_excluded": [
+      "09d2036f872e5ab2a8df229c6315311d2ec454b9",
+      "1dcddac2c5e1ac2361fc897f804f44338a1d8067",
+      "47ba4a5d196973e88d60bdb5f9e4cd117ee39e87",
+      "05bc5da8b40540eee8491ec5e81622b36f7db12f",
+      "332eac4beb9f620fe8b13dc1aa59ef59ac5c67ae",
+      "061e62ca0900a6d7c09d280792f6532192c06921",
+      "0061aabcfd6a521d9801282af88e5b2f146b2780",
+      "2f4723f64b8e034fcc9c35eb756c8b4c724e3408",
+      "0d33ece12cd7c03af997c2ecde6dd7718d1bd044",
+      "1c698d7a6e3159070884bb8ba1a14ef7476e8194",
+      "52599452379995ce14f369ed7debe6410cc78c67",
+      "0ca1cf2649fc2f0d7fa795a65d9c84aef62ef462"
+    ],
+    "frozen_cases": [
+      {
+        "slot": "small_single",
+        "capsule_sha": "2e454031dd0d777d2565188555cc9140989f3343",
+        "parent_sha": "372d4e2f51f348bcb6b4f00966872e8efe9e4d13",
+        "source_paths": ["pydantic/type_adapter.py"],
+        "source_diff_sha256": "c4a19e26ebb0b93d261756ba7793467fe04a4639308a69d7f5452d52f5f7d43c",
+        "context_sha256": "de8fd12db4dea30c3211084cd5a34ee3be524e15ce840eb74c1355d34af3edb4",
+        "spec_prompt_sha256": "ec7c23054150d3c6ee5f4ba93da19d380b641389bc464432ad55d2cb5e5b5a4e",
+        "prompt_tokens": 1478
+      },
+      {
+        "slot": "large_single",
+        "capsule_sha": "00b4b4fe9548cdf9195f5909d922b1de8f59850f",
+        "parent_sha": "fc0cb917c9462466661ed5402179ce4687abbb8d",
+        "source_paths": ["pydantic/json_schema.py"],
+        "source_diff_sha256": "b01ee48890d8bc123ee80d5a3f6b8f3d049c53704fadc63ebbd583819921190d",
+        "context_sha256": "b7bf72de80f2b817e8dc58b9e61ee6b6d1e5c12aa951f94d48dcc8f3f761293b",
+        "spec_prompt_sha256": "d2424f1c336542c70b73bc3e0c44bc5b95c2d15915aba3d22d854f88a137fd61",
+        "prompt_tokens": 749
+      },
+      {
+        "slot": "multi",
+        "capsule_sha": "050972eb42e0d42fa5a7cf0da8cd480506e2af3e",
+        "parent_sha": "eb4110e4b1eff77cb3ea7ed487baa045d4b05890",
+        "source_paths": ["pydantic/_internal/_generate_schema.py", "pydantic/_internal/_validators.py"],
+        "source_diff_sha256": "21a25d383418773aa50edd0c0ea52a2e571594e9265cdb2e6599ada7772792f8",
+        "context_sha256": "0b5f4612251ac0155d7441b75eb82361ae3288d8263cc559c6c0c3a3dbabea1a",
+        "spec_prompt_sha256": "9b3ca7e249336ed533d9537e07cc7d9e2ca12ed0be8eeb9c40d1fc41b9d81bf9",
+        "prompt_tokens": 2234
+      }
+    ],
+    "live_roots_created": true,
+    "freeze_record": "miner/out/qwen-pipeline-rd/qwen38-task5-v5-tokenizer-sidecar-preflight-v2/freeze-record.json",
+    "freeze_sha256": "1e18143664aeb133801b30b335ba01186df98567735228683d7ae494ab7694e0"
+  },
+  "leakage_lint": {
+    "historical_v1_function_preserved": true,
+    "v4_version": "spec-leak-lint-v2",
+    "assignment_rule": "exact code-styled token or distinctive identifier containing underscore, dunder, or capitals",
+    "definition_rule": "exact Python identifier token",
+    "ordinary_prose": "default/name/alias/init/param/sig and plurals/longer words do not flag",
+    "algorithm_sha256": "876358ae3b51cf75c06b283c8e86bbdc5de2c1e8f8aa713064c40321d40a7a3a",
+    "hash_recorded_by_controller": true
+  },
+  "spec_context": {
+    "version": "bounded-spec-context-v4",
+    "allowed": ["commit_subject", "source_only_reference_diff_hunks", "buggy_parent_source_around_hunks"],
+    "forbidden": ["tests", "oracle", "test_patch", "hidden_ids", "history", "model_outputs"],
+    "diff": "canonical unified=3 hunks; require three context lines when available; copy parent gaps between distant hunks; reject overlap/order/count/context/child mismatch",
+    "module_window_lines_each_side": 10,
+    "oversized_definition_window_lines_each_side": 40,
+    "function_class_region_max_lines": 200,
+    "regions_per_path_max": 4,
+    "regions_total_max": 8,
+    "source_lines_max": 600,
+    "source_utf8_bytes_max": 24000,
+    "prompt_tokens_max": 8192,
+    "truncation": "explicit deterministic markers; every changed path is required before secondary context",
+    "overflow": "context_overflow pre-provider; capsule ineligible; zero call",
+    "split_and_concatenate": false
+  },
+  "v4_dispatch": {
+    "active_experiment_ids": {
+      "spec_input": "qwen38-task5-alternate-bounded-read-spec-input-v5",
+      "alternate_panel": "qwen38-task5-alternate-bounded-read-3case-v5"
+    },
+    "required_persisted_record": "schema-2 BoundedSpecContext freeze with exact rendered prompt/context and freeze_sha256",
+    "provider_start_order": "verify freeze, exact git parent/child source bytes, replay canonical source diff, then construct provider",
+    "source_binding": ["capsule_sha256", "parent_sha256", "child_sha256", "parent_file_sha256", "child_file_sha256", "source_diff_sha256"],
+    "prompt_identity": {"direct_qwen": "spec_prompt_sha256", "bounded_dsh": "dsh_task_prompt_sha256", "same_field_reuse": false},
+    "contract_schema": {"historical": 2, "active_v4": 3, "v4_context_exact": true},
+    "terminal_snapshot": ["spec_prompt_sha256", "dsh_task_prompt_sha256", "contract_sha256", "snapshot_sha256"],
+    "tokenizer_call": "pinned Qwen messages through apply_chat_template(tokenize=true, add_generation_prompt=true, enable_thinking=false), sequence[int] only",
+    "lint_post_output_only": true,
+    "v1_v3_handoffs_accepted": false
+  },
+  "endpoint_contract": {
+    "environment": "BENCHME_QWEN_BASE_URL",
+    "required_normalized_api_base": "http://127.0.0.1:18000/v1",
+    "derived_chat_completions_endpoint": "http://127.0.0.1:18000/v1/chat/completions",
+    "derived_models_endpoint": "http://127.0.0.1:18000/v1/models",
+    "preflight": "GET /v1/models before QwenClient construction and before any chat request",
+    "identity": {
+      "model_repository": "Qwen/Qwen3.8-27B",
+      "model_revision": "1d4bf0f2ff6012fd82039f2fa52739d0dd7c60c0",
+      "served_model_alias": "benchme-qwen3.8-27b-bf16"
+    },
+    "failure_action": "stop before chat; no additional version loop"
+  },
+  "v5_live_preflight_stop": {
+    "server_started": true,
+    "server_container_id": "d8bfc551ab76d07edb5352ea58310111d46f9a10321a2f76ef2206e953bc0db1",
+    "server_evidence": "/opt/benchme/qwen-evidence/server-20260823T130812Z.txt",
+    "server_evidence_sha256": "783e6a75ad6d66fff1ea62c659082a2fa071dd77cf132434847f8fe9ef673986",
+    "qwen_image_digest": "sha256:a938eb2a050f0965018b4e6647e347572bb8566fa41c36144c0db1f080f624b9",
+    "models_request": "GET http://127.0.0.1:18000/v1/models",
+    "models_response_sha256": "3fe000c7d27efd1a1f9582ab31190989589cae977eed31a2e15a2c9f2f0afbc0",
+    "observed_alias": "benchme-qwen3.8-27b-bf16",
+    "observed_root": "Qwen/Qwen3.8-27B",
+    "revision_field_present": false,
+    "provider_constructed": false,
+    "chat_requests": 0,
+    "status": "apparatus_stop_revision_unattested_by_models_card",
+    "raw_packet": "miner/out/qwen-pipeline-rd/qwen38-task5-v5-tokenizer-sidecar-preflight-v2/live-model-preflight-stop.json",
+    "shutdown": {
+      "container_stopped": true,
+      "container_removed": true,
+      "tunnel_closed": true,
+      "vm_terminated": false
+    }
+  },
+  "tokenizer": {
+    "repository": "Qwen/Qwen3.8-27B",
+    "revision": "1d4bf0f2ff6012fd82039f2fa52739d0dd7c60c0",
+    "engine": "vLLM 0.27.1",
+    "engine_commit": "6e448d0ea9bf3d88d898b65449ca6dc2aec170ac",
+    "artifact": "offline Lambda HF snapshot manifest via qwen-offline-tokenizer-sidecar-v1",
+    "artifact_sha256": "3ae59b9fed1447ef8a98a82f49c18d32485c92057f0aea38611a94d4d1745905",
+    "identity_sha256": "759bd3366ecac4a2e0dcd307ac758476a709f045af4f80201fe9e020823bfc24",
+    "source": "pinned_offline_lambda_sidecar_only",
+    "mismatch_action": "fail_closed_without_network",
+    "historical_count_artifact": {
+      "path": "docs/miner/2026-08-20-qwen-tokenizer-counts.json",
+      "sha256": "e3bb41f48809b87db1e237d969aae24299ba937550f0f9a6544181434da2e844"
+    },
+    "chat_template_sha256": "c3cf9e34abf4f9e36c2d72165aa9c132d3e2a725b6c2586aaa3a8af9d7a81041",
+    "snapshot_artifacts_sha256": "3ae59b9fed1447ef8a98a82f49c18d32485c92057f0aea38611a94d4d1745905",
+    "snapshot_artifacts": {
+      "chat_template.jinja": "c3cf9e34abf4f9e36c2d72165aa9c132d3e2a725b6c2586aaa3a8af9d7a81041",
+      "config.json": "191e0af232104ed8b65258cf3fb2b842e288008baca7633c11b82a1ac7203aab",
+      "generation_config.json": "e70c136c1b78ddc1fb0905bac8e733a4dc448d4f852a5dd75143fffc70be550e",
+      "merges.txt": "a9d356d7bdf1ef4949e3e748e95b8e10ad9d4e2e838eddc38a0a7b6b94d1db8d",
+      "tokenizer.json": "0997f410c57a1f4e53b09e4be8f4a172d90edd9564368fb0847030937229b9f3",
+      "tokenizer_config.json": "b11349aafa7cdc6a320767cf7ceb29ed82f7eda5d65e8e0819e76f0ce947bf27",
+      "vocab.json": "ce99b4cb2983d118806ce0a8b777a35b093e2000a503ebde25853284c9dfa003"
+    }
+  },
+  "offline_tokenizer_sidecar": {
+    "schema_version": "qwen-offline-tokenizer-sidecar-v1",
+    "controller_path": "miner/qwen_tokenizer_sidecar.py",
+    "controller_sha256": "8bfc76daf237f314a7860ccadd65e27e08389d31917dd7b5a07b63409ee851ce",
+    "runner_path": "ops/qwen/qwen_tokenizer_sidecar_runner.py",
+    "runner_sha256": "1216fab57d0a78747f2e846bd1d84e8fc863c01ee83065d7aa872cd0c972cd23",
+    "container_image": "benchme/vllm-gh200@sha256:a938eb2a050f0965018b4e6647e347572bb8566fa41c36144c0db1f080f624b9",
+    "container_digest": "sha256:a938eb2a050f0965018b4e6647e347572bb8566fa41c36144c0db1f080f624b9",
+    "remote_snapshot_path": "/opt/benchme/hf-cache/hub/models--Qwen--Qwen3.8-27B/snapshots/1d4bf0f2ff6012fd82039f2fa52739d0dd7c60c0",
+    "runtime_versions": {
+      "python": "3.12.13",
+      "transformers": "5.15.1",
+      "tokenizers": "0.22.2",
+      "vllm": "0.27.1"
+    },
+    "options": {
+      "tokenize": true,
+      "add_generation_prompt": true,
+      "enable_thinking": false,
+      "return_dict": false
+    },
+    "mount_policy": "exact snapshot and its read-only HF blob targets; --network none; --read-only; no GPU; no server",
+    "model_load_attempted": false,
+    "provider_requests": 0
+  },
+  "local_apparatus_hashes": {
+    "prompt_builder": {"path": "miner/prompts.py", "sha256": "8227291a983768f115a8dbe4fd3c71a6eedab3726106b5d74b5968b7fa27ec5c"},
+    "qwen_client": {"path": "miner/qwen.py", "sha256": "5f097a61566cf3b9a20ce17f1e712cc83fac92250ca05b449ab52fc3cd9b4ac6"},
+    "bounded_spec_context": {"path": "miner/qwen_spec_context.py", "sha256": "9631622ff0bc7c063592738c5c68c6b9c14733ec865b4a98d69d7d2928855bd7"},
+    "generation_controller": {"path": "miner/generate.py", "sha256": "779465a54d6a7f373650b21d5b28c232e11298d2adff01b60a5630e5975e4183"},
+    "bounded_read_controller": {"path": "miner/deepseek_harness.py", "sha256": "5ee992110b0847987c79e4a941ab22e035761f80bf26978fdac2ce285bb805e8"},
+    "bounded_read_core": {"path": "ops/dsh/benchme-bounded-read-core.mjs", "sha256": "499eea862db000fc77940dfec5b351c28edac95fe365604f935bf46699dd2a5d"},
+    "budget_plugin": {"path": "ops/dsh/benchme-budget-plugin.mjs", "sha256": "3c79151f89c53c1dc0e7949bc48e3746116bb42092b7b7a0fd203f8763c2c65b"},
+    "profile": {"path": "ops/dsh/benchme.cordis.bounded-read.patch.yml", "sha256": "5db7cbea3e054ffa45b2257a99e5bdd1a7ec8584531de58ba3c56bd8c95b53a4"},
+    "recipe": {"path": "miner/recipes/qwen3.8-27b-bf16-nonthinking-single-attempt-v3.json", "sha256": "5362a3ec31a6e0a1aec1dc5b85a5f52927b1f2403bf17ba64b52538401a1b57e"},
+    "tokenizer_sidecar": {"path": "miner/qwen_tokenizer_sidecar.py", "sha256": "8bfc76daf237f314a7860ccadd65e27e08389d31917dd7b5a07b63409ee851ce"},
+    "tokenizer_sidecar_runner": {"path": "ops/qwen/qwen_tokenizer_sidecar_runner.py", "sha256": "1216fab57d0a78747f2e846bd1d84e8fc863c01ee83065d7aa872cd0c972cd23"},
+    "historical_tokenizer_count_artifact": {"path": "docs/miner/2026-08-20-qwen-tokenizer-counts.json", "sha256": "e3bb41f48809b87db1e237d969aae24299ba937550f0f9a6544181434da2e844"}
+  },
+  "runtime": {
+    "model_revision": "1d4bf0f2ff6012fd82039f2fa52739d0dd7c60c0",
+    "precision": "BF16",
+    "thinking": false,
+    "recipe": "miner/recipes/qwen3.8-27b-bf16-nonthinking-single-attempt-v3.json",
+    "dsh_max_steps": 16,
+    "response_tokens": 8192,
+    "jobs_spec": 2,
+    "jobs_alternate": 4,
+    "timeout_seconds": 900,
+    "retries": 0,
+    "image_digest": "sha256:f4a91f67e02ddac14fe7f9e0fd11d9e655470ebafcf1f404476e4cbe294134e3"
+  },
+  "live_spec_attempt": {
+    "experiment_id": "qwen38-task5-alternate-bounded-read-spec-input-v4",
+    "run_id": "1a0e730a-be71-4263-a878-e781b55cfcf0",
+    "attempts": 3,
+    "valid_model_outcomes": 0,
+    "status": "apparatus_stop_prevalid_outcome",
+    "failure": "HTTP 404 from endpoint missing /v1; no spec result was received",
+    "retry_count": 0,
+    "raw_packet": "miner/out/qwen-pipeline-rd/qwen38-task5-v4-tokenizer-sidecar-preflight-v2/live-spec-apparatus-stop.json",
+    "no_dsh_started": true,
+    "no_quality_gate_denominator": true
+  },
+  "gates": {
+    "preflight": "3/3 prompt caps and hashes",
+    "spec": "3/3 durable/schema/provenance-valid, zero retry",
+    "original_substantive": ">=2/3 reported separately from v4",
+    "panel_handoff": "3/3 nonempty, unclear=false, lint-v2-clean, blinded behaviorally acceptable before DSH",
+    "alternate": "unchanged bounded-read gate: 3/3 structural; >=2/3 blinded source-correct; zero length/blocked/forbidden/retry; p95<=89.32s; total output<=16000 tokens; read-budget 3/3",
+    "failure_action": "stop DSH alternate development; preserve evidence; no tuning or relabel"
+  },
+  "phase1_no_model": {
+    "ssh": false,
+    "lambda": false,
+    "model_calls": 0,
+    "capsules_selected": 0,
+    "live_roots": 0,
+    "task6": false
+  },
+  "offline_sidecar_preflight": {
+    "ssh": true,
+    "lambda": true,
+    "model_calls": 0,
+    "server_started": false,
+    "weights_loaded": false,
+    "provider_requests": 0,
+    "network": "none",
+    "exact_image_digest": "sha256:a938eb2a050f0965018b4e6647e347572bb8566fa41c36144c0db1f080f624b9",
+    "snapshot_revision": "1d4bf0f2ff6012fd82039f2fa52739d0dd7c60c0",
+    "attested_calls": 1
+  }
+}

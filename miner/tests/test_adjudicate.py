@@ -466,6 +466,160 @@ def test_import_block_kind_recognises_a_warning_promoted_to_error():
     assert adjudicate.import_block_kind(recs, ["tests/test_p.py"]) == "warning_as_error"
 
 
-def test_import_block_kind_falls_back_to_other():
-    recs = [outcomes.Record("tests/test_f.py", "collect", "failed", "something odd")]
-    assert adjudicate.import_block_kind(recs, ["tests/test_f.py"]) == "other"
+# --------------------------------------------------------------------------
+# import_block_kind measured-shape fixtures (design spec 2026-08-14 section 3.2).
+# The ten messages below are VERBATIM captures from real pytest output. The
+# old parser computed msg.split(":",1)[0].rsplit(".",1)[-1], so on the
+# wrapper shape the first colon belonged to "Hint:" and 29 of 30 real cases
+# were mislabelled "other"; these tests pin the replacement root-cause line
+# rule (last ^E line, else first line).
+# --------------------------------------------------------------------------
+
+_COLLECT = "tests/test_imp.py"
+
+_FIXTURE_IMPORTERROR_WRAPPER = (
+    "ImportError while importing test module '/work/abc/tests/test_imp.py'.\n"
+    "Hint: make sure your test modules/packages have valid Python names.\n"
+    "Traceback:\n"
+    "tests/test_imp.py:1: in <module>\n"
+    "    from existing_pkg import MissingName\n"
+    "E   ImportError: cannot import name 'MissingName' from 'existing_pkg' "
+    "(/work/abc/existing_pkg/__init__.py)")
+
+_FIXTURE_MODULENOTFOUND_WRAPPER = (
+    "ImportError while importing test module '/work/abc/tests/test_b.py'.\n"
+    "Hint: make sure your test modules/packages have valid Python names.\n"
+    "Traceback:\n"
+    "tests/test_b.py:1: in <module>\n"
+    "    import totally_absent_module\n"
+    "E   ModuleNotFoundError: No module named 'totally_absent_module'")
+
+_FIXTURE_SYNTAX_ERROR = (
+    "/usr/lib/python3.12/site-packages/_pytest/python.py:493: in importtestmodule\n"
+    "    mod = import_path(\n"
+    "E     File \"/work/abc/tests/test_e.py\", line 1\n"
+    "E       def bad_syntax(\n"
+    "E                     ^\n"
+    "E   SyntaxError: '(' was never closed")
+
+_STORED_TRUNCATED = (
+    "tests/test_types.py: ImportError while importing test module "
+    "'/work/5d5b8af26ba9/tests/test_types.py'.")
+
+
+def _collect(nodeid, message):
+    return [outcomes.Record(nodeid, "collect", "failed", message)]
+
+def test_import_block_kind_wrapper_shape_is_missing_symbol():
+    """Fixture 1. Root cause is the LAST ^E line, whose token is ImportError
+    -- NOT the wrapper's first line, and NOT "Hint" (the old parser's answer).
+    The real defect: 29 of 30 real cases read "other" because the first colon
+    belonged to "Hint:". This fixture must not yield "Hint" or "other"."""
+    kind = adjudicate.import_block_kind(_collect(_COLLECT, _FIXTURE_IMPORTERROR_WRAPPER), [_COLLECT])
+    assert kind == "missing_symbol"
+    assert kind != "Hint"
+    assert kind != "other"
+
+
+def test_import_block_kind_module_not_found_is_not_missing_symbol():
+    """Fixture 2, the trap: line 1 of the wrapper ALWAYS says ImportError,
+    whatever the subclass. A missing MODULE is more often an environment fact
+    than a verdict about the commit, so it must not be collapsed into
+    missing_symbol (which would inflate the near-miss probe's denominator)."""
+    kind = adjudicate.import_block_kind(_collect("tests/test_b.py", _FIXTURE_MODULENOTFOUND_WRAPPER), ["tests/test_b.py"])
+    assert kind == "missing_module"
+    assert kind != "missing_symbol"
+
+
+def test_import_block_kind_attribute_error_single_line():
+    """Fixture 3: no ^E line, so the FIRST line is the root cause."""
+    assert adjudicate.import_block_kind(_collect(_COLLECT, "AttributeError: 'NoneType' object has no attribute 'foo'"), [_COLLECT]) == "missing_symbol"
+
+
+def test_import_block_kind_name_error_single_line():
+    """Fixture 4. 8e98bc0a6637's known-answer control: the stored message
+    names a NameError, which must come back missing_symbol."""
+    assert adjudicate.import_block_kind(_collect(_COLLECT, "NameError: name 'DeferBuildClass' is not defined"), [_COLLECT]) == "missing_symbol"
+
+
+def test_import_block_kind_type_error_single_line():
+    """Fixture 5: a plausible exception name -> exception:<Name>."""
+    assert adjudicate.import_block_kind(_collect(_COLLECT, "TypeError: can only concatenate str (not \"int\") to str"), [_COLLECT]) == "exception:TypeError"
+
+
+def test_import_block_kind_value_error_single_line():
+    """Fixture 6."""
+    assert adjudicate.import_block_kind(_collect(_COLLECT, "ValueError: invalid literal for int() with base 10: 'x'"), [_COLLECT]) == "exception:ValueError"
+
+
+def test_import_block_kind_key_error_single_line():
+    """Fixture 7."""
+    assert adjudicate.import_block_kind(_collect(_COLLECT, "KeyError: 'missing_key_in_class_body'"), [_COLLECT]) == "exception:KeyError"
+
+
+def test_import_block_kind_module_qualified_warning():
+    """Fixture 8: Warning classes arrive MODULE-QUALIFIED on the root line.
+    The last-dot rsplit strips the qualification deliberately (the old parser
+    only handled it by accident); the suffix match must still fire."""
+    assert adjudicate.import_block_kind(_collect(_COLLECT, "test_g_warningerror.MyExperimentalWarning: This is a custom warning message"), [_COLLECT]) == "warning_as_error"
+
+
+def test_import_block_kind_syntax_error_raw_traceback():
+    """Fixture 9: raw multi-line traceback, no wrapper, no Hint. The LAST
+    ^E line is the SyntaxError -- the earlier E-prefixed source lines are not
+    the root cause."""
+    assert adjudicate.import_block_kind(_collect(_COLLECT, _FIXTURE_SYNTAX_ERROR), [_COLLECT]) == "syntax_error"
+
+
+def test_import_block_kind_other_recognised_exception():
+    """Fixture 10, the c94049b44368 case: a real cause with no honest home
+    in the old three labels."""
+    assert adjudicate.import_block_kind(_collect(_COLLECT, "pydantic.errors.PydanticSchemaGenerationError: Unable to generate pydantic-core schema for <class 'zoneinfo.ZoneInfo'>."), [_COLLECT]) == "exception:PydanticSchemaGenerationError"
+
+
+def test_import_block_kind_stored_truncated_form_is_unparsed():
+    """Regression: the OLD TRUNCATED STORED FORM. 27 records persisted only
+    extract_first_collect_error's output -- nodeid, colon, FIRST line -- with
+    no ^E line, so the first line is used. Its head token is the FILENAME
+    ("test_types"), not an exception name: the old parser returned "py" 27
+    times out of 27. Naming the filename would manufacture a sub-label out of
+    a nodeid, which the design forbids, so this must be unparsed -- OUR
+    failure to parse, named as ours."""
+    kind = adjudicate.import_block_kind(_collect("tests/test_types.py", _STORED_TRUNCATED), ["tests/test_types.py"])
+    assert kind == "unparsed"
+    assert kind != "py"
+
+
+def test_import_block_kind_empty_message_is_unparsed():
+    """A missing value never defaults toward a qualifying outcome."""
+    assert adjudicate.import_block_kind(_collect(_COLLECT, ""), [_COLLECT]) == "unparsed"
+
+
+def test_import_block_kind_none_message_is_unparsed():
+    """Record.message is None for records without a plugin message; the None
+    guard must read as unparsed, never as a qualifying outcome."""
+    assert adjudicate.import_block_kind(_collect(_COLLECT, None), [_COLLECT]) == "unparsed"
+
+
+def test_import_block_kind_unparseable_text_is_unparsed():
+    """Replaces the retired "other" fallback test: text with no exception
+    name is OUR failure to parse, so it reads unparsed -- "other" is gone
+    and must never come back."""
+    assert adjudicate.import_block_kind(_collect(_COLLECT, "something odd"), [_COLLECT]) == "unparsed"
+    assert adjudicate.import_block_kind(_collect(_COLLECT, "E   no exception name here"), [_COLLECT]) == "unparsed"
+
+
+def test_import_block_kind_ignores_non_collect_and_uncleared_records():
+    """Iterate only when == "collect" AND nodeid in cleared, same as before."""
+    # No matching record: the call-phase failure and the collect failure for
+    # a nodeid NOT in cleared are both skipped, so there is nothing to parse
+    # and the honest answer is unparsed -- never a default toward a
+    # qualifying outcome.
+    assert adjudicate.import_block_kind(
+        [outcomes.Record("tests/test_f.py", "call", "failed", "ImportError: cannot import name 'X'"),
+         outcomes.Record("tests/other.py", "collect", "failed", "ImportError: cannot import name 'X'")],
+        ["tests/test_f.py"]) == "unparsed"
+    assert adjudicate.import_block_kind(_collect(_COLLECT, ""), []) == "unparsed"
+
+
+

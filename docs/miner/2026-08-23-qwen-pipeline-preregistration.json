@@ -1,0 +1,168 @@
+{
+  "artifact": "benchme-qwen-three-generator-pipeline",
+  "capsule_source": {
+    "order": [
+      "02f963cc91e4363c3ebaaa2754c2af3c46999368",
+      "0ca1cf2649fc2f0d7fa795a65d9c84aef62ef462",
+      "09d2036f872e5ab2a8df229c6315311d2ec454b9",
+      "2241983a84a508e1e88411399ef7a6113b5c65bc",
+      "0061aabcfd6a521d9801282af88e5b2f146b2780",
+      "050972eb42e0d42fa5a7cf0da8cd480506e2af3e",
+      "1c698d7a6e3159070884bb8ba1a14ef7476e8194",
+      "0d33ece12cd7c03af997c2ecde6dd7718d1bd044",
+      "9c5eb6e59e3fe3b4f553929c62cd9f578cefc4de",
+      "05b973b30671795c19ee30ad90617186340b1ab8",
+      "0b7b855b5ef468c2d0f7928df7fe37f732ff18e7",
+      "b1bf19445d8ac144a7a0e82674d2d87eebab6c18",
+      "05bc5da8b40540eee8491ec5e81622b36f7db12f",
+      "38bc2da1a68a71c9f36c61c000bb95ebc77764ef",
+      "8ff235ae86344b4963444466785d97a3e6cb8108",
+      "57922bac42e3b485d858fc6cb80361057b3ec6d9",
+      "131cfa73aa6ea1c9a6b973fd01f94d29b832475b",
+      "2f4723f64b8e034fcc9c35eb756c8b4c724e3408",
+      "47ba4a5d196973e88d60bdb5f9e4cd117ee39e87",
+      "095ff12cb95ab7bcb8b0221d58ac65918d789c1d",
+      "24272b4f856829dc10660d3f9e1f4607246afa84",
+      "332eac4beb9f620fe8b13dc1aa59ef59ac5c67ae",
+      "00b4b4fe9548cdf9195f5909d922b1de8f59850f",
+      "061e62ca0900a6d7c09d280792f6532192c06921",
+      "2e454031dd0d777d2565188555cc9140989f3343",
+      "1dcddac2c5e1ac2361fc897f804f44338a1d8067",
+      "625dd4284b266c17f0b70d282f237dd3ee7ec9f2",
+      "12fde9c8b270cc5e73b0cf8bce1fb2aff718fd70",
+      "18d39febf00cb07954e19ebbdbd8168ef20e3df1",
+      "52599452379995ce14f369ed7debe6410cc78c67"
+    ],
+    "path": "docs/miner/2026-08-15-pilot-capsules.json",
+    "row_order": "source pilot array order",
+    "sha256": "2cae61af922b0c56aa17aac65d520e06c78f2c9f125b8e59d6389cf23989549e"
+  },
+  "controllers": {
+    "dsh_pipeline": {
+      "path": "miner/dsh_pipeline.py",
+      "sha256": "80a09959c2af51ff5e8ccd14ac255d6ce4c50cf16f1cc871a403356c0a1cef41"
+    },
+    "generate": {
+      "path": "miner/generate.py",
+      "sha256": "f22986da610e8cad2c92a5510c3ead5040e633aa5f40b67749fd05f86d2fda05"
+    },
+    "qwen_pipeline": {
+      "path": "miner/qwen_pipeline.py",
+      "sha256": "024c41f21a061d76ee6278901998cba504097e476cec5cb18373ff3fd6d03a36"
+    }
+  },
+  "dsh_runtime": {
+    "image_dockerfile_path": "ops/dsh/Dockerfile",
+    "image_dockerfile_sha256": "54bc3d10a0574d51ec06950f9ad1b17582b0ec05816474cd54726d4f9235f96a",
+    "max_model_steps": 16,
+    "max_response_tokens": 8192,
+    "package": "@deepseek-ai/dsh",
+    "plugin_path": "ops/dsh/benchme-budget-plugin.mjs",
+    "plugin_sha256": "3c79151f89c53c1dc0e7949bc48e3746116bb42092b7b7a0fd203f8763c2c65b",
+    "profile_path": "ops/dsh/benchme.cordis.patch.yml",
+    "profile_sha256": "88c08b05b4c765c000797fd8a6971b31f4dcff9dc738e5f08eb167da815d4b69",
+    "retries": 0,
+    "version": "0.1.1-rc.2",
+    "wall_timeout_seconds": 900
+  },
+  "expected_counts": {
+    "alternates_per_callable_specification": 2,
+    "production_alternate_calls": "2 * callable_specifications_after_production_freeze",
+    "production_specifications": 30,
+    "production_semantics": 120,
+    "specifications": 30,
+    "semantic_angles_per_capsule": 4,
+    "semantics": 120,
+    "historical_comparison_projection": {
+      "alternate_calls": 36,
+      "callable_specifications": 18,
+      "loader_eligible_specifications": 20,
+      "source_mode": "comparison"
+    }
+  },
+  "gates": {
+    "alternate": "production alternates are scheduled only after the Qwen handoff is durably frozen; count is exactly two independent samples per callable fresh Qwen specification",
+    "pipeline": "specification -> production freeze -> alternates -> semantics; every logical outcome is terminal, durable, matched, and write-once",
+    "semantic": "four independent fixed-angle sessions per capsule; zero drift, unchanged-parent, or reference-equivalent outputs",
+    "specification": "30 fresh Qwen terminal structural records; eligible, unclear, leaked, and apparatus denominators remain separate"
+  },
+  "historical_spec_source": {
+    "path": "docs/miner/2026-08-19-qwen-paired-alternate-specs.json",
+    "row_count": 30,
+    "sha256": "d9245fc585449b8dd47433efad8da3906b445feeb7c1906f95b5a0b53a1b7ac7",
+    "source_sha256": "2cae61af922b0c56aa17aac65d520e06c78f2c9f125b8e59d6389cf23989549e"
+  },
+  "immutable_rules": [
+    "historical import is read-only",
+    "Claude historical rows are comparison-only and cannot enter production scheduling",
+    "no retry, regeneration, selective repair, or silent overwrite of consumed outcomes",
+    "ineligible specifications remain visible in denominators and schedule zero alternates",
+    "plan and dry-run perform zero provider, store, SSH, or output writes",
+    "live IDs remain absent until their roots are proven new and empty"
+  ],
+  "jobs": {
+    "alternates": 4,
+    "semantics": 4,
+    "specifications": 2
+  },
+  "live_experiment_ids": {
+    "alternates": null,
+    "semantics": null,
+    "specifications": null
+  },
+  "source_modes": {
+    "comparison": "docs/miner/2026-08-19-qwen-paired-alternate-specs.json; Claude historical projection only; never schedulable",
+    "production": "fresh Qwen 30-row authoritative handoff with exact identity, one attempt, terminal provenance, and source hashes"
+  },
+  "model": {
+    "precision": "BF16",
+    "quantization": null,
+    "repository": "Qwen/Qwen3.8-27B",
+    "revision": "1d4bf0f2ff6012fd82039f2fa52739d0dd7c60c0",
+    "served_alias": "benchme-qwen3.8-27b-bf16",
+    "thinking": false
+  },
+  "prompt_builder": {
+    "path": "miner/prompts.py",
+    "sha256": "8227291a983768f115a8dbe4fd3c71a6eedab3726106b5d74b5968b7fa27ec5c"
+  },
+  "recipe": {
+    "canonical_sha256": "75d7faf34d814551a5005ed89ee742e82d9650f453901b26af5049ab4786d94c",
+    "path": "miner/recipes/qwen3.8-27b-bf16-nonthinking-single-attempt-v3.json",
+    "raw_sha256": "5362a3ec31a6e0a1aec1dc5b85a5f52927b1f2403bf17ba64b52538401a1b57e",
+    "retry_max_attempts": 1
+  },
+  "schema_version": 1,
+  "schemas": {
+    "alternate": "c817634d26a51558e00a53d80ed1a18ac1150aa814cb56b26d39a7e0063bb2c1",
+    "semantic": "020c823e258aa4f879eb36405a4eb06ed9bf4118bf62189f5f43e13212dbc7af",
+    "spec": "4fc70f1342165ea3dea56f1ba64a71c24237a8ae2a0a6c32d9084d85d9657864"
+  },
+  "semantic_angles": [
+    "handle the common case correctly but miss an edge case",
+    "invert or weaken a condition or boundary",
+    "fix the symptom rather than the cause",
+    "handle one input type or shape but not another the fix covers"
+  ],
+  "sources": [
+    "docs/superpowers/specs/2026-08-23-qwen-three-generator-pipeline-design.md",
+    "docs/superpowers/plans/2026-08-23-qwen-three-generator-pipeline.md",
+    "docs/miner/2026-08-19-qwen-paired-alternate-specs.json",
+    "docs/miner/2026-08-19-qwen-pilot-predictions.md",
+    "docs/miner/qwen-inference-records.md"
+  ],
+  "status": "frozen-specification-handoff",
+  "task5_spec_canary": {
+    "capsule_selection": "same mechanically selected three capsules from the registered source",
+    "development_only": true,
+    "jobs": 2,
+    "minimum_substantive": "2/3",
+    "requirements": "3/3 durable, schema-valid, provenance-valid, single-attempt records and at least 2/3 substantive outputs",
+    "single_attempt": true,
+    "task6_import": "never import canary outputs into the fresh 30-row production handoff"
+  },
+  "validator": {
+    "path": "miner/validate_response.py",
+    "sha256": "9e3b689ec32d98b8c42ddc9d71ca3753ad891135e92941d55d8257f3fe3dc801"
+  }
+}

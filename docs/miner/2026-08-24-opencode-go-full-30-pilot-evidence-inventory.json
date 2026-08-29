@@ -1,0 +1,48 @@
+{
+  "schema_version": 1,
+  "created_utc": "2026-08-24T23:40:00Z",
+  "archive": {
+    "path": "miner/out/opencode-go/opencode-go-full30-complete-evidence-v1.tar.gz",
+    "bytes": 58003504,
+    "sha256": "9bf38a3ed72d1f4a29cd00069583a774c766d646cec8561f9d3537df340fbd18",
+    "members": 4345,
+    "regular_files": 3046,
+    "uncompressed_regular_file_bytes": 727537401,
+    "excluded_member_violations": 0
+  },
+  "credential_scan": {
+    "source": "controller-injected exact credential values",
+    "credential_value_count": 1,
+    "selected_file_count": 3046,
+    "selected_bytes": 727537401,
+    "exact_matches": 0,
+    "excluded_path_components": [
+      "workspace",
+      "data",
+      "cache",
+      "config",
+      "container-probe"
+    ],
+    "excluded_file_names": [
+      "benchme-guard.js"
+    ]
+  },
+  "key_files": [
+    {"path":"miner/out/opencode-go/opencode-go-full30-v7/plan.json","bytes":43756,"sha256":"0d24537ec3d95f904117a92c786cfd1ec9d04909d0378a27ac9f4699485ad7f0"},
+    {"path":"miner/out/opencode-go/opencode-go-full30-v7/records.jsonl","bytes":2670471,"sha256":"567ac68d69bf88b3f78ed3ae93412ed1fdc0f8cb4fda159179d140d54cfdd840"},
+    {"path":"miner/out/opencode-go/opencode-go-full30-v7/attempts.jsonl","bytes":2228379,"sha256":"b49a8f349f454aa12ba68d304c565cc9ffc4912334e55c5bcde255aa61558dbe"},
+    {"path":"miner/out/opencode-go/opencode-go-full30-v7/candidates.jsonl","bytes":120730,"sha256":"fc53a8d4ee744c79a4ccee919037e64c734a22d287aaf4f2a74924ae2bedfcb3"},
+    {"path":"miner/out/opencode-go/opencode-go-full30-v7/fresh-spec-handoff.json","bytes":47550,"sha256":"38f34a5c5da911d8cdce7b7080a7ff930ef7d021c1feacbb0c0b1acad5da8366"},
+    {"path":"miner/out/opencode-go/opencode-go-full30-v7/external-validation-v1/external-validation-v1-results.jsonl","bytes":28296,"sha256":"df7f460d38e2b56dba76b4360061b381bb3e5abff165f6db0b41dad5499446fa"},
+    {"path":"miner/out/opencode-go/opencode-go-full30-v7/external-validation-v2/external-validation-v2-alternate-manifest.jsonl","bytes":47316,"sha256":"8a9f1c795680cf131c1a4398f9e6b0c9e7680c4491f0a524a299edc26b4e4149"},
+    {"path":"miner/out/opencode-go/opencode-go-full30-v7/external-validation-v2/external-validation-v2-semantic-manifest.jsonl","bytes":162664,"sha256":"78640be867caf247b08a874b84d872ab023b789fe455396c7f34311fbcfc807f"},
+    {"path":"miner/out/opencode-go/opencode-go-full30-v7/external-validation-v2/external-validation-v2-results.jsonl","bytes":623211258,"sha256":"4c47a6bfdc06720a6d4310ac6c484c71f226ff1faf0578ffb4a3d6758a05253e"},
+    {"path":"miner/out/opencode-go/opencode-go-full30-v7/external-validation-v2/manifest-inventory.json","bytes":39466,"sha256":"2a23bd3a873bbef3304a7b51f3f9beb2d8a0f1a10422f240678641f25fca0352"},
+    {"path":"miner/out/opencode-go/opencode-go-synthetic-gates-v1/synthetic-gates.jsonl","bytes":30152,"sha256":"e6cf0ef9216989aef4ce042b4413cd826c9d5d64ca362f717186532d5c0f18bf"},
+    {"path":"miner/out/opencode-go/opencode-go-synthetic-gates-v1-boundary-recovery-v1/recovery.json","bytes":1674,"sha256":"e7e44c53e96ab9a521dbf5041d2070272d25cd72b22a7e6339c4c8bae7565dd8"},
+    {"path":"miner/out/opencode-go/opencode-go-synthetic-gates-v1-edit-recovery-v1/recovery.json","bytes":3507,"sha256":"fcb04a7c409965bbf66b1c3b0c0bfbd62a3fc5efb28c9c530e56bb5196dd8dce"},
+    {"path":"miner/out/opencode-go/opencode-go-preflight-v11/none/preflight.json","bytes":48445,"sha256":"287ba7961491085e174e35db2177242c1397481679d52a16ef6f8190d01018d8"},
+    {"path":"miner/out/opencode-go/opencode-go-preflight-v11/source_edit/preflight.json","bytes":48683,"sha256":"71a2cd713ba69f6a01a455fba3b535c7fd46b5494727a4364e9447deb06ee7a3"},
+    {"path":"docs/miner/2026-08-24-opencode-go-survivor-adjudication.jsonl","bytes":16747,"sha256":"a2ead6dd0d160b394b2e9a15ea4c4fa3a33a8c870406baa3bdd60fcc9d02a7e6"}
+  ]
+}

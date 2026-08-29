@@ -1,0 +1,40 @@
+{
+  "schema_version": 1,
+  "archive": {
+    "path": "C:/Users/Srijan/bm-runs/archives/opencode-go-census-v1-founder-review-2026-08-29.tar.zst",
+    "size": 816255005,
+    "sha256": "8f04324e3e83c712afb6d742375280f9f19ddb93ce9550ad69b04e606db84239",
+    "member_count": 216529,
+    "listing_verified": true,
+    "missing_required_members": []
+  },
+  "frozen_inputs": [
+    {"evidence_class":"accepted-attempt","path":"r10/attempts.jsonl","sha256":"ba66222455f8be1202aca6d68e20b0c7248dc3eb5e70eafeea35b83268584b37","size":22274247},
+    {"evidence_class":"candidate","path":"r10/candidates.jsonl","sha256":"c051a6fb8e6dbf25e8768b9f4d58a223d4180fe87dfcfea861fabea210635bc8","size":1203472},
+    {"evidence_class":"handoff","path":"r10/fresh-spec-handoff.json","sha256":"34ac83ec0898768fcd2176241b5b46bdf0e8d9b4404bf79aae669d631bd8cda5","size":552327},
+    {"evidence_class":"import-provenance","path":"r10/imported-outcomes.jsonl","sha256":"119032485fba1e6773d98119bf2fb563fc73de4cbc90b238eb435b093454fb8b","size":1887178},
+    {"evidence_class":"launch","path":"r10/launch-attempts.jsonl","sha256":"f5206546b930b917a5cd86f272c67a75d350f03481db84dcb7f7ceff110cb58d","size":196855},
+    {"evidence_class":"physical-run","path":"r10/physical-runs.jsonl","sha256":"3573c0695e3d0df667ec042c8db5808ab0374b2420b038d0a64e08ab29a94751","size":140},
+    {"evidence_class":"plan","path":"r10/plan.json","sha256":"0cf81689c0888e3276b7ef7e8710185b1584145f997e4f2bb92eb58b17dc835e","size":375435},
+    {"evidence_class":"terminal","path":"r10/records.jsonl","sha256":"c3a2d6c35b99ff66b2ceab0532cda46614ca39b9cb45c93468c8238764a195db","size":28929894},
+    {"evidence_class":"treatment-freeze","path":"r10/treatment-freeze.json","sha256":"f6228bf6abb70ef509d3a9d19188e2d70c6845255de066b83358a7470a78043a","size":8582},
+    {"evidence_class":"validation-amendment","path":"validation/control-invalid-amendment-v1.json","sha256":"1a594f4ed3d49d5d2ededefb13e983237814075d6efa73399aebc578f8f0f6da","size":3247},
+    {"evidence_class":"validation-manifest","path":"validation/manifest-control-valid-v1.jsonl","sha256":"0fdf1c3bde3b2f11b7e752e73ff26850e738ace1d2ba195c27d1a1504d06674b","size":1305923},
+    {"evidence_class":"validation-continuation","path":"validation/patchruns-control-valid-v1-continuation.jsonl","sha256":"ef718a0fb9027397ddb733bb3957166fc7c9df0a0f5608262a1f1058af5eac5b","size":902256690},
+    {"evidence_class":"validation-ledger","path":"validation/patchruns-control-valid-v1.jsonl","sha256":"87ce562c2b8f3fd3a7cdd517bf9970a250f2430a727d01191456e95ae5452d6a","size":4042489872}
+  ],
+  "comparison_inputs": [
+    {"evidence_class":"claude-manifest","path":"patches-2026-08-20-census-capsules/manifest.jsonl","sha256":"c02b7ff201912d61bae32900af679fed5ac1a0b540cd505f1386b4c66b4430ed","size":13741876},
+    {"evidence_class":"claude-validation","path":"patchruns-2026-08-20-census-capsules.jsonl","sha256":"7e0723b0979ab0fb0d1a903b0fe50452bfdc391435b093dd2d432408f8be97a4","size":796658767},
+    {"evidence_class":"opencode-30-records","path":"opencode-go-full30-v7/records.jsonl","sha256":"567ac68d69bf88b3f78ed3ae93412ed1fdc0f8cb4fda159179d140d54cfdd840","size":2670471},
+    {"evidence_class":"opencode-30-candidates","path":"opencode-go-full30-v7/candidates.jsonl","sha256":"fc53a8d4ee744c79a4ccee919037e64c734a22d287aaf4f2a74924ae2bedfcb3","size":120730},
+    {"evidence_class":"opencode-30-plan","path":"opencode-go-full30-v7/plan.json","sha256":"0d24537ec3d95f904117a92c786cfd1ec9d04909d0378a27ac9f4699485ad7f0","size":43756},
+    {"evidence_class":"opencode-30-validation","path":"opencode-go-full30-v7/external-validation-v2/external-validation-v2-results.jsonl","sha256":"4c47a6bfdc06720a6d4310ac6c484c71f226ff1faf0578ffb4a3d6758a05253e","size":623211258}
+  ],
+  "report_outputs": [
+    {"path":"docs/miner/2026-08-29-opencode-go-census-generation-validation.json","sha256":"f0d733c38033cd5ac0681822e0693c60bcb0a96d6a159d5facac74cd31876726","size":492306},
+    {"path":"docs/miner/2026-08-29-opencode-go-census-generation-validation.md","sha256":"5a3b2927537d132e81010c7d57c0c7ac3da9ab70632d53123ee518020622aceb","size":3310},
+    {"path":"docs/miner/2026-08-29-opencode-go-census-survivors-unlabeled.jsonl","sha256":"0db9cc4d05c3143c392c48f918c11661ba9a72a4f060c49f7e9143d9f92f76dc","size":390300},
+    {"path":"docs/miner/2026-08-29-opencode-go-census-credential-scan.json","sha256":"89faf52d1575fdbe32a2fb1acbd4e0efc71940a585bc77c71d543d15d791b988","size":1587}
+  ]
+}

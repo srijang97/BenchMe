@@ -1,0 +1,45 @@
+{
+  "schema_version": 2,
+  "identity": {
+    "provider": "qwen",
+    "model_repository": "Qwen/Qwen3.8-27B",
+    "model_revision": "1d4bf0f2ff6012fd82039f2fa52739d0dd7c60c0",
+    "served_model_alias": "benchme-qwen3.8-27b-bf16",
+    "precision": "BF16",
+    "quantization": null
+  },
+  "engine": {
+    "name": "vLLM",
+    "version": "0.27.1"
+  },
+  "server": {
+    "base_url_env": "BENCHME_QWEN_BASE_URL",
+    "api": "openai-compatible",
+    "structured_output": "json_schema",
+    "structured_outputs_enable_in_reasoning": false,
+    "return_token_ids": true
+  },
+  "prompt": {
+    "preserve_thinking": true,
+    "system_instruction": null
+  },
+  "sampling": {
+    "temperature": 1.0,
+    "top_p": 0.95,
+    "top_k": 20,
+    "min_p": 0.0,
+    "presence_penalty": 0.0,
+    "repetition_penalty": 1.0,
+    "enable_thinking": true,
+    "reasoning_effort": "xhigh",
+    "max_tokens": 65536
+  },
+  "retry": {
+    "max_attempts": 3,
+    "connect_timeout_seconds": 10,
+    "read_timeout_seconds": 900
+  },
+  "cost": {
+    "lambda_usd_per_hour": 2.29
+  }
+}

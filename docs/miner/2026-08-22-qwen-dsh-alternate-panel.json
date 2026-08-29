@@ -1,0 +1,52 @@
+{
+  "schema_version": 1,
+  "stage": "alternate",
+  "cases": [
+    {
+      "slot": "shortest",
+      "capsule_sha": "05bc5da8b40540eee8491ec5e81622b36f7db12f",
+      "parent_sha": "a187a65467a588ccc00761d80f325b45381ca819",
+      "quarter": "2026Q3",
+      "subject": "Fix access of annotations in `safe_get_annotations()` in Python <= 3.13 (#13521)",
+      "behavior_spec": "When retrieving annotations for a class (a type object) on Python versions before 3.14, only annotations defined directly on that class itself should be returned, not annotations inherited from a parent/base class. Currently, when a class does not define its own `__annotations__` (i.e., it has none of its own annotated attributes), looking up its annotations incorrectly returns the annotations belonging to one of its base classes instead of an empty result. The fix must ensure that for class objects, annotation lookup checks only the class's own attribute dictionary, and returns an empty mapping when the class itself defines no annotations, even if a base class does. This behavior does not need to change for non-class objects (e.g., modules or functions), which should continue to have their annotations retrieved as before.",
+      "target_path": "pydantic/_internal/_typing_extra.py",
+      "target_before_sha256": "443133beb3448d44bfaa7dcabcd7a852e9abd270746c7629b5ee97361de9081f",
+      "source_prompt_sha256": "d9cc51db6a3492a1a79c820dae50d79d0950d01eebfa3f1e864e0504acb95441",
+      "source_files": {
+        "miner/out/specs/05bc5da8b405.json": "245541f5b55a089e593d32b72ecfc6a0aab74ccb999f697eb96cc92c5551f1be"
+      },
+      "comparison_status": "matched_case_study_not_fresh_holdout"
+    },
+    {
+      "slot": "lower_median",
+      "capsule_sha": "332eac4beb9f620fe8b13dc1aa59ef59ac5c67ae",
+      "parent_sha": "4541142df5e0b007bdac976aaca7b2f6007d67e0",
+      "quarter": "2024Q1",
+      "subject": "Fix default inclusion in `FieldInfo.__repr_args__` (#8801)",
+      "behavior_spec": "When generating the human-readable string representation (repr) of an object that describes a model field's metadata, the output should include a \"default=...\" entry whenever a default value has actually been configured for that field, even if that configured default value is `None`. Previously, if a field's default was explicitly set to `None`, the repr would silently omit the default entirely, making it indistinguishable from a field that has no default at all. After this change, any field with a real (non-missing) default — including a default of `None` — must show `default=None` (or the appropriate value) in its repr output. Fields that have no default configured (i.e., no default was ever set, as opposed to being set to `None`) should continue to omit the default entry, and fields that use a default_factory instead of a static default should continue to display the factory's type as before.",
+      "target_path": "pydantic/fields.py",
+      "target_before_sha256": "d813d8cc32cb50056a1197e5972af774304ee40e347b100fc01fc4f1449530f1",
+      "source_prompt_sha256": "8788c982cd69eb701b2d6df5fda35ff698e5d66fa2db220d5cfad35bfbfc8458",
+      "source_files": {
+        "miner/out/specs/332eac4beb9f.json": "5ee293a311a3b5f8a6070fb0f20a301da5b0d483f49c3009ec7643cc7604616a"
+      },
+      "comparison_status": "matched_case_study_not_fresh_holdout"
+    },
+    {
+      "slot": "longest",
+      "capsule_sha": "061e62ca0900a6d7c09d280792f6532192c06921",
+      "parent_sha": "2fd2e7863294e32bafba87f71787a1fe7dabdbe6",
+      "quarter": "2024Q3",
+      "subject": "Fix JSON Schema `number` type for literal and enum schemas (#10172)",
+      "behavior_spec": "When generating a JSON Schema for a field whose value(s) are all of type float — this applies both to `Literal` fields containing only float values and to `Enum` classes whose members are all float values (or which inherit from `float`) — the generated schema's `type` property must be the string `\"number\"`. Previously the generated schema used the string `\"numeric\"` for this case, which is not a valid JSON Schema type keyword; consumers validating against the schema (e.g. JSON Schema validators) would fail to correctly recognize the type, since `\"numeric\"` is not one of the standard JSON Schema type values (`\"string\"`, `\"number\"`, `\"integer\"`, `\"boolean\"`, `\"array\"`, `\"null\"`, `\"object\"`). All other type mappings (string, integer, boolean, array, null) are unaffected and remain as before.",
+      "target_path": "pydantic/json_schema.py",
+      "target_before_sha256": "1ef213e06b7fd06497c2679c84ad77194d90f4c98e8bcdd800e87eb8779009d8",
+      "source_prompt_sha256": "b855559d3da861e1bb656e09dc4dd02327d34b561635d58baeeec3ee0ba3972c",
+      "source_files": {
+        "miner/out/specs/061e62ca0900.json": "61e702070709dad27d1c39bcc1ef738e76af356b640b11dc062a6e0d9af5e2f5"
+      },
+      "comparison_status": "matched_case_study_not_fresh_holdout"
+    }
+  ],
+  "panel_sha256": "32a0a3dd4013ae7520650a74bbfe07391d936ed6d0a080c3fbbbc7a212676e8f"
+}

@@ -329,7 +329,7 @@ def image_export_mode(tag):
     return proc.stdout.strip() if proc.returncode == 0 else None
 
 
-def build_quarter_image(repo, quarter, log_dir):
+def build_quarter_image(repo, quarter, log_dir, *, required_core_pins=()):
     """Build the quarter's image. Returns a QuarterImage, never raises.
 
     A log is ALWAYS written, including for the failures that never reach
@@ -412,7 +412,9 @@ def build_quarter_image(repo, quarter, log_dir):
                               profile_path=PROFILE_PATH,
                               profile_probes=_profile_probes_cmd(prof),
                               user=tierb.DEFAULT_CONTAINER_USER,
-                              wheels_download=_wheels_download_cmd(quarter)),
+                              wheels_download=_wheels_download_cmd(
+                                  quarter,
+                                  required_core_pins=required_core_pins)),
             encoding="utf-8")
         log.append("--- Dockerfile ---\n" + dockerfile.read_text(encoding="utf-8"))
 
@@ -564,7 +566,7 @@ def remove_image(tag):
                    text=True, env=tierb.docker_env())
 
 
-def _wheels_download_cmd(quarter):
+def _wheels_download_cmd(quarter, *, required_core_pins=()):
     """The Dockerfile layer that pre-downloads every pydantic-core wheel a
     quarter's candidates may need, or "" when the quarter pins none.
 
@@ -595,7 +597,7 @@ def _wheels_download_cmd(quarter):
     core_pin gets NO wheel layer, so an anchor predating the pydantic-core
     pin does not add a no-op RUN to every old image.
     """
-    pins = set()
+    pins = set(required_core_pins)
     if record.CANDIDATES.exists():
         with open(record.CANDIDATES, encoding="utf-8") as f:
             for line in f:

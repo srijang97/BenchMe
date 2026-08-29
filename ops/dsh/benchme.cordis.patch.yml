@@ -1,0 +1,116 @@
+- id: hmr
+  disabled: true
+- id: agent-default-model
+  config:
+    provider: llm-pi-ai
+    model: benchme-qwen3.8-27b-bf16
+- id: agent
+  config:
+    maxParallelToolCalls: 1
+- insert:
+    - id: benchme-budget
+      name: /usr/local/lib/node_modules/@deepseek-ai/dsh/lib/benchme-budget-plugin.mjs
+      config:
+        maxSteps: 16
+- id: llm-pi-ai
+  config:
+    providers:
+      llm-pi-ai:
+        apiKeyEnv: BENCHME_LOCAL_VLLM_NOAUTH
+        api: openai-completions
+        baseURL: http://benchme-qwen38:8000/v1
+        reasoning: off
+        compat:
+          supportsDeveloperRole: false
+          maxTokensField: max_tokens
+          thinkingFormat: qwen-chat-template
+          chatTemplateKwargs:
+            enable_thinking: false
+        models:
+          - id: benchme-qwen3.8-27b-bf16
+            name: benchme-qwen3.8-27b-bf16
+            contextWindow: 131072
+            maxTokens: 8192
+            reasoningEfforts: false
+- id: llm-retry
+  disabled: true
+- id: session-telemetry-otel
+  disabled: true
+- id: session-persistence-jsonl
+  config:
+    root: !!js dshHomePath('sessions')
+    compression: none
+    packChunks: false
+- id: tool-subagent
+  disabled: true
+- id: tool-subagent-fork
+  disabled: true
+- id: tool-workflow
+  disabled: true
+- id: tool-jobs
+  disabled: true
+- id: tool-fs
+  disabled: true
+- id: tool-fs-search
+  disabled: true
+- id: tool-pwsh
+  disabled: true
+- id: tool-ralph
+  disabled: true
+- id: commands
+  disabled: true
+- id: command-feedback
+  disabled: true
+- id: command-compact
+  disabled: true
+- id: command-goal
+  disabled: true
+- id: plan-mode
+  disabled: true
+- id: user-questions
+  disabled: true
+- id: workflow-worker-thread
+  disabled: true
+- id: tool-subagent-report
+  disabled: true
+- id: tool-subagent-control
+  disabled: true
+- id: tool-subagent-list-agents
+  disabled: true
+- id: repeat-tool-reminder
+  disabled: true
+- id: tool-goal
+  disabled: true
+- id: tool-todo
+  disabled: true
+- id: tool-skill
+  disabled: true
+- id: skill-filesystem
+  disabled: true
+- id: tool-web
+  disabled: true
+- id: web-search-deepseek
+  disabled: true
+- id: web
+  disabled: true
+- id: skill
+  disabled: true
+- id: goal
+  disabled: true
+- id: goal-round-driver
+  disabled: true
+- id: jobs
+  disabled: true
+- id: tools
+  config:
+    mode: native
+- id: tool-bash
+  disabled: false
+- id: tool-str-replace-editor
+  disabled: false
+- id: system-prompt
+  config:
+    persona: >-
+      You are a bounded coding agent. Work only in the mounted workspace and
+      obey the task prompt. Never use network access, Git history, credentials,
+      hidden files, or public internet.

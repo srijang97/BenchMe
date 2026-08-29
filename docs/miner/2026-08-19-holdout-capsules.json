@@ -1,0 +1,923 @@
+{
+  "header": {
+    "selection_rule": "25 PREDICTED_WEAK + 25 PREDICTED_STRONG validated capsules, stratified by quarter (proportional allocation, rounding slack 1), deterministic under pinned seed 20260819; pool = validated capsules minus the 30-capsule pilot",
+    "seed": 20260819,
+    "script": "miner/select_holdout.py",
+    "rule": "PREDICTED_WEAK if source_lines_added <= 2 OR test_lines_added <= 10, else PREDICTED_STRONG; fail-closed on missing/non-numeric input",
+    "sla_threshold": 2,
+    "tla_threshold": 10,
+    "pool_size": 372,
+    "pool_counts": {
+      "PREDICTED_WEAK": 122,
+      "PREDICTED_STRONG": 250
+    },
+    "pilot_count": 30,
+    "per_band_quota": 25,
+    "generated_at": "2026-08-18T12:37:45.743587+00:00"
+  },
+  "capsules": [
+    {
+      "sha": "0454fabbc116ea78df0e29756a122cdbeba631d8",
+      "parent": "bcd9c8981919bbd8f902a97880876efbe996c12d",
+      "quarter": "2023Q3",
+      "f2p": [
+        "tests/test_generics.py::test_no_generic_base"
+      ],
+      "source_files": [
+        "pydantic/_internal/_model_construction.py"
+      ],
+      "band": "PREDICTED_WEAK",
+      "source_lines_added": 1,
+      "test_lines_added": 31,
+      "n_oracle_tests": 1,
+      "n_files": 2,
+      "p2p_count": 3360
+    },
+    {
+      "sha": "14e0b7d62da05557eb8a01184f6977ecfa9c6fdc",
+      "parent": "bbf0724722b44113bf8c8e3bd0cf41403a5913e9",
+      "quarter": "2024Q1",
+      "f2p": [
+        "tests/test_internal.py::test_model_name_in_schema_error_message"
+      ],
+      "source_files": [
+        "pydantic/_internal/_generate_schema.py"
+      ],
+      "band": "PREDICTED_WEAK",
+      "source_lines_added": 1,
+      "test_lines_added": 16,
+      "n_oracle_tests": 1,
+      "n_files": 2,
+      "p2p_count": 3944
+    },
+    {
+      "sha": "1546db3cae0179ac7ced4ec16dd723a61609c566",
+      "parent": "f120e7c92871c39a469bb93422de3db71824676e",
+      "quarter": "2023Q3",
+      "f2p": [
+        "tests/test_private_attributes.py::test_private_properties_not_included_in_repr_by_default_cached_property",
+        "tests/test_private_attributes.py::test_private_properties_not_included_in_repr_by_default_property"
+      ],
+      "source_files": [
+        "pydantic/fields.py",
+        "pydantic/main.py"
+      ],
+      "band": "PREDICTED_STRONG",
+      "source_lines_added": 54,
+      "test_lines_added": 58,
+      "n_oracle_tests": 2,
+      "n_files": 4,
+      "p2p_count": 3509
+    },
+    {
+      "sha": "17faa911f438dd1fba9a57e55681e5236f50bb13",
+      "parent": "2155e4d8759e80d8a21339e61c9939c6b042c11b",
+      "quarter": "2023Q4",
+      "f2p": [
+        "tests/test_type_adapter.py::test_annotated_type_disallows_config"
+      ],
+      "source_files": [
+        "pydantic/type_adapter.py"
+      ],
+      "band": "PREDICTED_STRONG",
+      "source_lines_added": 15,
+      "test_lines_added": 36,
+      "n_oracle_tests": 1,
+      "n_files": 2,
+      "p2p_count": 3773
+    },
+    {
+      "sha": "18c3880776aea074a2e237c267d180f5a3855b7b",
+      "parent": "93e4d233e3ca5bce1e4ac018cbade55f26513a6c",
+      "quarter": "2023Q4",
+      "f2p": [
+        "tests/test_computed_fields.py::test_generic_computed_field"
+      ],
+      "source_files": [
+        "pydantic/_internal/_generate_schema.py"
+      ],
+      "band": "PREDICTED_WEAK",
+      "source_lines_added": 3,
+      "test_lines_added": 4,
+      "n_oracle_tests": 1,
+      "n_files": 2,
+      "p2p_count": 3571
+    },
+    {
+      "sha": "2294b52862478f3ef0fa0afd3cfdc9acba3881b0",
+      "parent": "7c40628e1b941f5f3912643e7e397c469c07ad66",
+      "quarter": "2026Q3",
+      "f2p": [
+        "tests/test_main.py::test_extra_generic_class_subclass"
+      ],
+      "source_files": [
+        "pydantic/_internal/_fields.py"
+      ],
+      "band": "PREDICTED_STRONG",
+      "source_lines_added": 29,
+      "test_lines_added": 19,
+      "n_oracle_tests": 1,
+      "n_files": 2,
+      "p2p_count": 12028
+    },
+    {
+      "sha": "25113126a5f9d08758aca81ee0260c306e98a69f",
+      "parent": "af7c6d59c032f64e1f317b791e4c5d2d2b6550eb",
+      "quarter": "2024Q2",
+      "f2p": [
+        "tests/test_config.py::test_with_config_disallowed_with_model"
+      ],
+      "source_files": [
+        "pydantic/config.py",
+        "pydantic/dataclasses.py",
+        "pydantic/errors.py"
+      ],
+      "band": "PREDICTED_STRONG",
+      "source_lines_added": 18,
+      "test_lines_added": 11,
+      "n_oracle_tests": 1,
+      "n_files": 5,
+      "p2p_count": 4366
+    },
+    {
+      "sha": "2b2dffcc5cf8cb01116a87c1c8072a6ee63ba159",
+      "parent": "28662ff52492fa003035000c6e8e471aaf2d26fe",
+      "quarter": "2024Q4",
+      "f2p": [
+        "tests/test_validate_call.py::test_annotated_discriminator"
+      ],
+      "source_files": [
+        "pydantic/_internal/_generate_schema.py"
+      ],
+      "band": "PREDICTED_WEAK",
+      "source_lines_added": 1,
+      "test_lines_added": 96,
+      "n_oracle_tests": 1,
+      "n_files": 2,
+      "p2p_count": 5710
+    },
+    {
+      "sha": "372d4e2f51f348bcb6b4f00966872e8efe9e4d13",
+      "parent": "81b886c2ba811957efda790fde904568f77e94f0",
+      "quarter": "2024Q4",
+      "f2p": [
+        "tests/test_networks.py::test_url_subclasses_any_url"
+      ],
+      "source_files": [
+        "pydantic/networks.py"
+      ],
+      "band": "PREDICTED_WEAK",
+      "source_lines_added": 35,
+      "test_lines_added": 10,
+      "n_oracle_tests": 1,
+      "n_files": 2,
+      "p2p_count": 5786
+    },
+    {
+      "sha": "37b7f081bf0aabc502557729db918ad28781e113",
+      "parent": "2d9421c17348a04924bc21db692b4d3a523f7599",
+      "quarter": "2023Q3",
+      "f2p": [
+        "tests/test_types_namedtuple.py::test_namedtuple_defaults"
+      ],
+      "source_files": [
+        "pydantic/_internal/_generate_schema.py"
+      ],
+      "band": "PREDICTED_WEAK",
+      "source_lines_added": 3,
+      "test_lines_added": 9,
+      "n_oracle_tests": 1,
+      "n_files": 2,
+      "p2p_count": 3365
+    },
+    {
+      "sha": "3a821f121c6b2dbf87f110944321f2ecf2ca4fbc",
+      "parent": "61818e281d3f4f1143ec6bb449615d4301c2894c",
+      "quarter": "2024Q3",
+      "f2p": [
+        "tests/test_json_schema.py::test_json_schema_input_type_with_refs[validator0]"
+      ],
+      "source_files": [
+        "pydantic/functional_validators.py"
+      ],
+      "band": "PREDICTED_STRONG",
+      "source_lines_added": 21,
+      "test_lines_added": 54,
+      "n_oracle_tests": 1,
+      "n_files": 2,
+      "p2p_count": 4685
+    },
+    {
+      "sha": "3d1355f1683c345350891e562ff26ffaab948ebf",
+      "parent": "467266294937dc405bae0492836637e1dc40fa79",
+      "quarter": "2024Q1",
+      "f2p": [
+        "tests/test_type_hints.py::test_generics",
+        "tests/test_type_hints.py::test_obj_type_hints[BaseModel-None-exclude_members0]",
+        "tests/test_type_hints.py::test_obj_type_hints[RootModel-None-exclude_members1]",
+        "tests/test_type_hints.py::test_parent_sub_model",
+        "tests/test_type_hints.py::test_root_model_as_field"
+      ],
+      "source_files": [
+        "pydantic/main.py",
+        "pydantic/root_model.py"
+      ],
+      "band": "PREDICTED_STRONG",
+      "source_lines_added": 13,
+      "test_lines_added": 142,
+      "n_oracle_tests": 5,
+      "n_files": 3,
+      "p2p_count": 3934
+    },
+    {
+      "sha": "4520e61f38b69fd5f93e6f06b433c574777012a5",
+      "parent": "4dd02c171a7102bffe984ac2b0f91767703c33e6",
+      "quarter": "2024Q4",
+      "f2p": [
+        "tests/test_type_adapter.py::test_ta_repr[List-List[int]]",
+        "tests/test_type_adapter.py::test_ta_repr[SimpleDataclass-SimpleDataclass]",
+        "tests/test_type_adapter.py::test_ta_repr[int-int]"
+      ],
+      "source_files": [
+        "pydantic/type_adapter.py"
+      ],
+      "band": "PREDICTED_WEAK",
+      "source_lines_added": 1,
+      "test_lines_added": 1,
+      "n_oracle_tests": 3,
+      "n_files": 2,
+      "p2p_count": 5793
+    },
+    {
+      "sha": "4af968dec92a0ec93e596bf6288b85a19f0b60db",
+      "parent": "f794f6598bf23895bed6d01242efb47aa50ecff6",
+      "quarter": "2024Q1",
+      "f2p": [
+        "tests/test_main.py::test_inherited_class_vars",
+        "tests/test_typing.py::test_is_classvar[ann_type4-True]",
+        "tests/test_typing.py::test_is_classvar[ann_type5-True]"
+      ],
+      "source_files": [
+        "pydantic/_internal/_typing_extra.py"
+      ],
+      "band": "PREDICTED_STRONG",
+      "source_lines_added": 5,
+      "test_lines_added": 22,
+      "n_oracle_tests": 3,
+      "n_files": 3,
+      "p2p_count": 3972
+    },
+    {
+      "sha": "4de8fa423d977510d45db9470d922ab2043ad680",
+      "parent": "21f08e919b342f444c0a9afcc272e264a9756ba8",
+      "quarter": "2023Q3",
+      "f2p": [
+        "tests/test_root_model.py::test_copy_preserves_equality"
+      ],
+      "source_files": [
+        "pydantic/root_model.py"
+      ],
+      "band": "PREDICTED_WEAK",
+      "source_lines_added": 30,
+      "test_lines_added": 10,
+      "n_oracle_tests": 1,
+      "n_files": 2,
+      "p2p_count": 3337
+    },
+    {
+      "sha": "53207640a308806373bdeb1f4dea432f9c005ce2",
+      "parent": "ebc6019898ceb3f31b1a64a03379630a0dfa7cc0",
+      "quarter": "2023Q3",
+      "f2p": [
+        "tests/test_edge_cases.py::test_multiple_errors",
+        "tests/test_edge_cases.py::test_tuple_value_error",
+        "tests/test_types.py::test_decimal_float_precision",
+        "tests/test_types.py::test_default_validators[decimal_check-42.24-result99]"
+      ],
+      "source_files": [
+        "pydantic/_internal/_std_types_schema.py"
+      ],
+      "band": "PREDICTED_STRONG",
+      "source_lines_added": 6,
+      "test_lines_added": 16,
+      "n_oracle_tests": 4,
+      "n_files": 3,
+      "p2p_count": 3307
+    },
+    {
+      "sha": "54710a1e7f44a9897f93eecd75fc9f1442c86e59",
+      "parent": "05daaa968b4a77b6a995a4f68d8ce14d7a0d3333",
+      "quarter": "2025Q1",
+      "f2p": [
+        "tests/test_forward_ref.py::test_implicit_type_alias_recursive_error_message"
+      ],
+      "source_files": [
+        "pydantic/_internal/_typing_extra.py"
+      ],
+      "band": "PREDICTED_STRONG",
+      "source_lines_added": 15,
+      "test_lines_added": 12,
+      "n_oracle_tests": 1,
+      "n_files": 2,
+      "p2p_count": 5828
+    },
+    {
+      "sha": "55a434c41b1ad2af95584ae8c8c17d364add181f",
+      "parent": "6433ea747d86f2b8074a27ab68e4cc6e573ae92f",
+      "quarter": "2025Q1",
+      "f2p": [
+        "tests/test_pipeline.py::test_validate_as_ellipsis_preserves_other_steps"
+      ],
+      "source_files": [
+        "pydantic/experimental/pipeline.py"
+      ],
+      "band": "PREDICTED_WEAK",
+      "source_lines_added": 1,
+      "test_lines_added": 8,
+      "n_oracle_tests": 1,
+      "n_files": 2,
+      "p2p_count": 5936
+    },
+    {
+      "sha": "59c617259da98f550cd83dadbceadd4e89904788",
+      "parent": "3f6724b9a7d54ce7e2bf7241527679eac7a80df2",
+      "quarter": "2023Q4",
+      "f2p": [
+        "tests/test_create_model.py::test_create_model_must_not_reset_parent_namespace"
+      ],
+      "source_files": [
+        "pydantic/main.py"
+      ],
+      "band": "PREDICTED_WEAK",
+      "source_lines_added": 1,
+      "test_lines_added": 33,
+      "n_oracle_tests": 1,
+      "n_files": 2,
+      "p2p_count": 3774
+    },
+    {
+      "sha": "5e1c553cba335a40b701511c339b10a0ec58b08a",
+      "parent": "cfeecd7a0d81ee51649fd814fca73b6954fdb262",
+      "quarter": "2024Q1",
+      "f2p": [
+        "tests/test_deprecated.py::test_modify_schema_error",
+        "tests/test_deprecated.py::test_modify_schema_on_nested_class_error"
+      ],
+      "source_files": [
+        "pydantic/_internal/_generate_schema.py"
+      ],
+      "band": "PREDICTED_STRONG",
+      "source_lines_added": 3,
+      "test_lines_added": 19,
+      "n_oracle_tests": 2,
+      "n_files": 3,
+      "p2p_count": 3955
+    },
+    {
+      "sha": "638d04757f18aa8157c0fd3890127f5a7fac3aa1",
+      "parent": "9d6b2bfd74c8f42cac5a17c8031ff08d50bf5579",
+      "quarter": "2025Q2",
+      "f2p": [
+        "tests/test_main.py::test_field_name_deprecated_method_name"
+      ],
+      "source_files": [
+        "pydantic/_internal/_fields.py"
+      ],
+      "band": "PREDICTED_STRONG",
+      "source_lines_added": 31,
+      "test_lines_added": 15,
+      "n_oracle_tests": 1,
+      "n_files": 2,
+      "p2p_count": 5975
+    },
+    {
+      "sha": "6448214c3e7b862b120f8f78e0e705ea7b992910",
+      "parent": "d9488f14e179023e7e185c6914fcdb8b7159bfb2",
+      "quarter": "2025Q4",
+      "f2p": [
+        "tests/test_decorators.py::test_inspect_validator[<lambda>-plain-False0]",
+        "tests/test_decorators.py::test_inspect_validator[<lambda>-plain-False1]",
+        "tests/test_decorators.py::test_inspect_validator[_one_pos_required_arg_one_optional-plain-False]",
+        "tests/test_decorators.py::test_inspect_validator[_three_pos_required_args-wrap-True]",
+        "tests/test_decorators.py::test_inspect_validator[_two_pos_required_args-plain-True]",
+        "tests/test_decorators.py::test_inspect_validator[_two_pos_required_args-wrap-False]",
+        "tests/test_decorators.py::test_inspect_validator[_two_pos_required_args_extra_optional-plain-True]",
+        "tests/test_decorators.py::test_inspect_validator[_two_pos_required_args_extra_optional-wrap-False]",
+        "tests/test_decorators.py::test_inspect_validator[float-plain-False]",
+        "tests/test_decorators.py::test_inspect_validator[int-plain-False]",
+        "tests/test_decorators.py::test_inspect_validator[str-plain-False]",
+        "tests/test_decorators.py::test_inspect_validator_error[after]",
+        "tests/test_decorators.py::test_inspect_validator_error[before]",
+        "tests/test_decorators.py::test_inspect_validator_error[plain]",
+        "tests/test_decorators.py::test_inspect_validator_error_wrap"
+      ],
+      "source_files": [
+        "pydantic/_internal/_decorators.py",
+        "pydantic/_internal/_generate_schema.py",
+        "pydantic/functional_validators.py"
+      ],
+      "band": "PREDICTED_WEAK",
+      "source_lines_added": 13,
+      "test_lines_added": 5,
+      "n_oracle_tests": 15,
+      "n_files": 4,
+      "p2p_count": 6181
+    },
+    {
+      "sha": "67e4f597028635b73baaaf65fb50db7fda34c92b",
+      "parent": "6eeb99b224ea8acf2a47a5b649ade8fac3f2d9a6",
+      "quarter": "2025Q1",
+      "f2p": [
+        "tests/test_json_schema.py::test_annotated_typealiastype"
+      ],
+      "source_files": [
+        "pydantic/_internal/_generate_schema.py",
+        "pydantic/_internal/_typing_extra.py",
+        "pydantic/fields.py",
+        "pydantic/json_schema.py"
+      ],
+      "band": "PREDICTED_STRONG",
+      "source_lines_added": 25,
+      "test_lines_added": 32,
+      "n_oracle_tests": 1,
+      "n_files": 7,
+      "p2p_count": 5825
+    },
+    {
+      "sha": "68df4af682b79d4cf33915e86dc89cf68a825f93",
+      "parent": "fd0dfffffcb5c4543e18d0ad428bb4f6fffa3fb4",
+      "quarter": "2023Q4",
+      "f2p": [
+        "tests/test_validate_call.py::test_class_method",
+        "tests/test_validate_call.py::test_item_method"
+      ],
+      "source_files": [
+        "pydantic/_internal/_validate_call.py",
+        "pydantic/validate_call_decorator.py"
+      ],
+      "band": "PREDICTED_WEAK",
+      "source_lines_added": 15,
+      "test_lines_added": 4,
+      "n_oracle_tests": 2,
+      "n_files": 3,
+      "p2p_count": 3770
+    },
+    {
+      "sha": "71a02fcf944c4e1918b8c4b223a1431671401986",
+      "parent": "1f051eb2bbaedc91b18728e5d2a358f761b525ee",
+      "quarter": "2025Q3",
+      "f2p": [
+        "tests/test_deprecated.py::test_fields"
+      ],
+      "source_files": [
+        "pydantic/_internal/_model_construction.py",
+        "pydantic/main.py"
+      ],
+      "band": "PREDICTED_WEAK",
+      "source_lines_added": 6,
+      "test_lines_added": 1,
+      "n_oracle_tests": 1,
+      "n_files": 3,
+      "p2p_count": 6124
+    },
+    {
+      "sha": "7ac7881ff6c11a66f0bf09d65062cd798853fb30",
+      "parent": "548feec7d3cc2e9c12b73971e8b97722ec7e2b8c",
+      "quarter": "2024Q1",
+      "f2p": [
+        "tests/test_discriminated_union.py::test_discriminated_union_with_unsubstituted_type_var"
+      ],
+      "source_files": [
+        "pydantic/_internal/_generate_schema.py"
+      ],
+      "band": "PREDICTED_WEAK",
+      "source_lines_added": 1,
+      "test_lines_added": 26,
+      "n_oracle_tests": 1,
+      "n_files": 2,
+      "p2p_count": 4021
+    },
+    {
+      "sha": "7b526de44882ed397f65e2605826019ecd81f3a7",
+      "parent": "8466f78da6b42d404fa721be6b3f57061b99cb30",
+      "quarter": "2023Q3",
+      "f2p": [
+        "tests/test_main.py::test_arbitrary_types_not_a_type"
+      ],
+      "source_files": [
+        "pydantic/_internal/_generate_schema.py"
+      ],
+      "band": "PREDICTED_STRONG",
+      "source_lines_added": 11,
+      "test_lines_added": 16,
+      "n_oracle_tests": 1,
+      "n_files": 3,
+      "p2p_count": 3258
+    },
+    {
+      "sha": "7daa2cd3fd24ac51cc98cb202d28faa9a4c94dd9",
+      "parent": "ee09d11c3aefbf08a35b8152a4bec4991f374200",
+      "quarter": "2024Q3",
+      "f2p": [
+        "tests/test_types_zoneinfo.py::test_zoneinfo_union"
+      ],
+      "source_files": [
+        "pydantic/_internal/_generate_schema.py"
+      ],
+      "band": "PREDICTED_WEAK",
+      "source_lines_added": 1,
+      "test_lines_added": 9,
+      "n_oracle_tests": 1,
+      "n_files": 2,
+      "p2p_count": 4683
+    },
+    {
+      "sha": "82e46640f0af1fd55c1d11bbb018b128e895d753",
+      "parent": "a0f18e33773e5464bc83144442253a5725c5c4e5",
+      "quarter": "2024Q2",
+      "f2p": [
+        "tests/test_json_schema.py::test_pydantic_types_as_default_values[builtin-dataclass]"
+      ],
+      "source_files": [
+        "pydantic/json_schema.py"
+      ],
+      "band": "PREDICTED_WEAK",
+      "source_lines_added": 2,
+      "test_lines_added": 106,
+      "n_oracle_tests": 1,
+      "n_files": 2,
+      "p2p_count": 4093
+    },
+    {
+      "sha": "8364920acb272e2df5c6e261ca67622f3d6d1874",
+      "parent": "9ac7c6c7eb8cd2a93f9404d658bc42f1eea64f6d",
+      "quarter": "2024Q1",
+      "f2p": [
+        "tests/test_json_schema.py::test_recursive_json_schema_build"
+      ],
+      "source_files": [
+        "pydantic/_internal/_generate_schema.py"
+      ],
+      "band": "PREDICTED_WEAK",
+      "source_lines_added": 0,
+      "test_lines_added": 29,
+      "n_oracle_tests": 1,
+      "n_files": 3,
+      "p2p_count": 3878
+    },
+    {
+      "sha": "8b6d5fc48541b7411b5ebfe74c8e5f6951f74203",
+      "parent": "a031acd450da71fae356711f7bd58774d95c6569",
+      "quarter": "2024Q3",
+      "f2p": [
+        "tests/test_deprecated_fields.py::test_computed_field_deprecated_class_access",
+        "tests/test_deprecated_fields.py::test_computed_field_deprecated_subclass"
+      ],
+      "source_files": [
+        "pydantic/_internal/_model_construction.py"
+      ],
+      "band": "PREDICTED_STRONG",
+      "source_lines_added": 4,
+      "test_lines_added": 21,
+      "n_oracle_tests": 2,
+      "n_files": 2,
+      "p2p_count": 4677
+    },
+    {
+      "sha": "929543cf54fff4cd5bc59f66f234fc8d81a941ed",
+      "parent": "ed54f2865c0989044bb1f4380876b7465f5e96fd",
+      "quarter": "2024Q3",
+      "f2p": [
+        "tests/test_annotated.py::test_incompatible_metadata_error",
+        "tests/test_types.py::test_invalid_schema_constraints[kwargs0-int-1]"
+      ],
+      "source_files": [
+        "pydantic/_internal/_known_annotated_metadata.py"
+      ],
+      "band": "PREDICTED_STRONG",
+      "source_lines_added": 25,
+      "test_lines_added": 23,
+      "n_oracle_tests": 2,
+      "n_files": 3,
+      "p2p_count": 4726
+    },
+    {
+      "sha": "a764871df98c8932e9b7bc10d861053d110a99e4",
+      "parent": "5d5b8af26ba92fdaacfe22b8bb508c2e002d7809",
+      "quarter": "2024Q3",
+      "f2p": [
+        "tests/test_config.py::test_empty_config_with_annotations"
+      ],
+      "source_files": [
+        "pydantic/_internal/_config.py"
+      ],
+      "band": "PREDICTED_WEAK",
+      "source_lines_added": 1,
+      "test_lines_added": 7,
+      "n_oracle_tests": 1,
+      "n_files": 2,
+      "p2p_count": 4686
+    },
+    {
+      "sha": "b25095f1b8431a327e1b2cd436de765469577947",
+      "parent": "dd950718fe252875ea08b0d34f796413b407b9ec",
+      "quarter": "2024Q4",
+      "f2p": [
+        "tests/test_forward_ref.py::test_uses_the_correct_globals_to_resolve_forward_refs_on_serializers"
+      ],
+      "source_files": [
+        "pydantic/functional_serializers.py"
+      ],
+      "band": "PREDICTED_STRONG",
+      "source_lines_added": 8,
+      "test_lines_added": 11,
+      "n_oracle_tests": 1,
+      "n_files": 2,
+      "p2p_count": 5819
+    },
+    {
+      "sha": "bcd10f7e93ea06137a904dde3834b35c0ee941bb",
+      "parent": "43bbdc00373cdd7b208d67cfb61ec0c1678e4073",
+      "quarter": "2025Q2",
+      "f2p": [
+        "tests/test_forward_ref.py::test_forward_ref_in_class_parameter"
+      ],
+      "source_files": [
+        "pydantic/_internal/_fields.py"
+      ],
+      "band": "PREDICTED_WEAK",
+      "source_lines_added": 4,
+      "test_lines_added": 4,
+      "n_oracle_tests": 1,
+      "n_files": 2,
+      "p2p_count": 5973
+    },
+    {
+      "sha": "c2102b7c2d76b626eb153eb4556d0af71bd14a77",
+      "parent": "6b0ba1105a93faf2eea4531c923221ce593e77a1",
+      "quarter": "2025Q1",
+      "f2p": [
+        "tests/test_edge_cases.py::test_get_schema_on_classes_with_both_v1_and_v2_apis"
+      ],
+      "source_files": [
+        "pydantic/_internal/_generate_schema.py"
+      ],
+      "band": "PREDICTED_WEAK",
+      "source_lines_added": 1,
+      "test_lines_added": 14,
+      "n_oracle_tests": 1,
+      "n_files": 2,
+      "p2p_count": 5844
+    },
+    {
+      "sha": "c9c31deb5b8b5dda8801ecdfd0aba93941d512ff",
+      "parent": "0851ce7fc67786f038a865bebaca56c2c06e00b4",
+      "quarter": "2025Q4",
+      "f2p": [
+        "tests/test_types.py::test_enum_with_namedtuple_values"
+      ],
+      "source_files": [
+        "pydantic/_internal/_generate_schema.py"
+      ],
+      "band": "PREDICTED_STRONG",
+      "source_lines_added": 5,
+      "test_lines_added": 24,
+      "n_oracle_tests": 1,
+      "n_files": 2,
+      "p2p_count": 11947
+    },
+    {
+      "sha": "cff53856adb56634dc3df4d34689fbd23753c7f0",
+      "parent": "f5e3aa950ffbf2d2ab14d90392d23a980da39ba1",
+      "quarter": "2023Q3",
+      "f2p": [
+        "tests/test_config.py::test_config_model_defer_build",
+        "tests/test_config.py::test_config_model_defer_build_nested"
+      ],
+      "source_files": [
+        "pydantic/_internal/_config.py",
+        "pydantic/_internal/_mock_validator.py",
+        "pydantic/_internal/_model_construction.py",
+        "pydantic/config.py",
+        "pydantic/main.py"
+      ],
+      "band": "PREDICTED_STRONG",
+      "source_lines_added": 25,
+      "test_lines_added": 29,
+      "n_oracle_tests": 2,
+      "n_files": 6,
+      "p2p_count": 3325
+    },
+    {
+      "sha": "d110b47803eb484bbc85cf9a2105e24a5852c2e2",
+      "parent": "bd2b5249a2849325d6a3f2c9b65caf408c95e959",
+      "quarter": "2023Q3",
+      "f2p": [
+        "tests/test_json_schema.py::test_docstring[\\n     foobar\\n    -foobar]",
+        "tests/test_json_schema.py::test_docstring[\\n    foo\\n    bar\\n    -foo\\nbar]",
+        "tests/test_json_schema.py::test_docstring[foo\\n    bar\\n    -foo\\nbar]"
+      ],
+      "source_files": [
+        "pydantic/_internal/_generate_schema.py"
+      ],
+      "band": "PREDICTED_WEAK",
+      "source_lines_added": 1,
+      "test_lines_added": 19,
+      "n_oracle_tests": 3,
+      "n_files": 3,
+      "p2p_count": 3380
+    },
+    {
+      "sha": "d19368adad6a907dd6629d281a4a45b9873cfecb",
+      "parent": "6fe85091aa325c792937b98908ea66c1795cfb49",
+      "quarter": "2024Q4",
+      "f2p": [
+        "tests/test_validate_call.py::test_invalid_signature",
+        "tests/test_validate_call.py::test_validate_call_with_pep_695_syntax"
+      ],
+      "source_files": [
+        "pydantic/_internal/_generate_schema.py",
+        "pydantic/_internal/_namespace_utils.py",
+        "pydantic/validate_call_decorator.py"
+      ],
+      "band": "PREDICTED_STRONG",
+      "source_lines_added": 15,
+      "test_lines_added": 13,
+      "n_oracle_tests": 2,
+      "n_files": 5,
+      "p2p_count": 5810
+    },
+    {
+      "sha": "d398a5f601ee33f148bd09b7d117e430d761ee47",
+      "parent": "d6837e273287b3de161c5e6d62615c79224c1b8f",
+      "quarter": "2026Q3",
+      "f2p": [
+        "tests/test_json_schema.py::test_warn_on_mixed_compose"
+      ],
+      "source_files": [
+        "pydantic/fields.py"
+      ],
+      "band": "PREDICTED_WEAK",
+      "source_lines_added": 4,
+      "test_lines_added": 5,
+      "n_oracle_tests": 1,
+      "n_files": 2,
+      "p2p_count": 12006
+    },
+    {
+      "sha": "d78afb58e0fe96146257cf310599c23b4ff7d0bd",
+      "parent": "99555e9ac9ef9b54ced0e52fdc24f523eecfc244",
+      "quarter": "2023Q3",
+      "f2p": [
+        "tests/test_computed_fields.py::test_computed_field_override_raises"
+      ],
+      "source_files": [
+        "pydantic/_internal/_fields.py"
+      ],
+      "band": "PREDICTED_STRONG",
+      "source_lines_added": 6,
+      "test_lines_added": 13,
+      "n_oracle_tests": 1,
+      "n_files": 2,
+      "p2p_count": 3423
+    },
+    {
+      "sha": "d7931c064db56cef78b62f9ed662469a37638b5a",
+      "parent": "d92d34197a0d34ad0d0358e6de9b284482674a95",
+      "quarter": "2024Q3",
+      "f2p": [
+        "tests/test_dataclasses.py::test_annotated_with_field_default_factory"
+      ],
+      "source_files": [
+        "pydantic/fields.py"
+      ],
+      "band": "PREDICTED_WEAK",
+      "source_lines_added": 2,
+      "test_lines_added": 34,
+      "n_oracle_tests": 1,
+      "n_files": 2,
+      "p2p_count": 4694
+    },
+    {
+      "sha": "dd0efee17c12eac38be2aa83ed5017e336f05dd8",
+      "parent": "202d379ffedf2ef6f8624ea459267ae0c65200f4",
+      "quarter": "2023Q4",
+      "f2p": [
+        "tests/test_json_schema.py::test_repeated_custom_type"
+      ],
+      "source_files": [
+        "pydantic/_internal/_generate_schema.py"
+      ],
+      "band": "PREDICTED_STRONG",
+      "source_lines_added": 8,
+      "test_lines_added": 34,
+      "n_oracle_tests": 1,
+      "n_files": 2,
+      "p2p_count": 3749
+    },
+    {
+      "sha": "de141b5d883cc3f8eac3f61292593eb6b1f8c34e",
+      "parent": "cb1c5330fb3892622c18d0c6bacc0ac579165553",
+      "quarter": "2026Q1",
+      "f2p": [
+        "tests/test_discriminated_union.py::test_discriminated_union_with_root_model_literal"
+      ],
+      "source_files": [
+        "pydantic/_internal/_discriminated_union.py"
+      ],
+      "band": "PREDICTED_STRONG",
+      "source_lines_added": 4,
+      "test_lines_added": 32,
+      "n_oracle_tests": 1,
+      "n_files": 3,
+      "p2p_count": 11958
+    },
+    {
+      "sha": "de50a9e82f61a09d84af03a8981d516c6d562303",
+      "parent": "47ba4a5d196973e88d60bdb5f9e4cd117ee39e87",
+      "quarter": "2024Q4",
+      "f2p": [
+        "tests/test_networks.py::test_max_length_base_multi_host",
+        "tests/test_networks.py::test_max_length_base_url"
+      ],
+      "source_files": [
+        "pydantic/networks.py"
+      ],
+      "band": "PREDICTED_STRONG",
+      "source_lines_added": 6,
+      "test_lines_added": 26,
+      "n_oracle_tests": 2,
+      "n_files": 2,
+      "p2p_count": 5827
+    },
+    {
+      "sha": "dfe84151aadfe12057dfbfd7b79d8140ac16d2ae",
+      "parent": "f6f1264b41ac64e3d12712e8eeedc3226eb95ca4",
+      "quarter": "2024Q3",
+      "f2p": [
+        "tests/test_json_schema.py::test_date_constrained_types_no_constraints[Annotated1]",
+        "tests/test_json_schema.py::test_date_constrained_types_no_constraints[Annotated2]"
+      ],
+      "source_files": [
+        "pydantic/json_schema.py"
+      ],
+      "band": "PREDICTED_WEAK",
+      "source_lines_added": 1,
+      "test_lines_added": 8,
+      "n_oracle_tests": 2,
+      "n_files": 2,
+      "p2p_count": 4730
+    },
+    {
+      "sha": "e0a67308d5a40a24d2a76ab72bd6d9b889788f8a",
+      "parent": "f334963c7e304d1dc4ef4fa5955e87cd6a11c750",
+      "quarter": "2025Q4",
+      "f2p": [
+        "tests/test_json_schema.py::test_serialization_schema_with_exclude_exclude_if"
+      ],
+      "source_files": [
+        "pydantic/json_schema.py"
+      ],
+      "band": "PREDICTED_STRONG",
+      "source_lines_added": 11,
+      "test_lines_added": 67,
+      "n_oracle_tests": 1,
+      "n_files": 2,
+      "p2p_count": 6204
+    },
+    {
+      "sha": "f5efa43b1a6be5c1b5aab3fc8aaa8ff67e4d02fa",
+      "parent": "3039e4cc8b467cce683d9229e8c5a0d9dd23265f",
+      "quarter": "2024Q4",
+      "f2p": [
+        "tests/test_networks.py::test_json_schema"
+      ],
+      "source_files": [
+        "pydantic/networks.py"
+      ],
+      "band": "PREDICTED_WEAK",
+      "source_lines_added": 18,
+      "test_lines_added": 9,
+      "n_oracle_tests": 1,
+      "n_files": 2,
+      "p2p_count": 5818
+    },
+    {
+      "sha": "facbf9300089cda419642907229ce6dbf58f0127",
+      "parent": "ac0cf360341eb9b79939a7c03e34e2b7fc9b409e",
+      "quarter": "2024Q3",
+      "f2p": [
+        "tests/test_forward_ref.py::test_pydantic_extra_forward_ref_separate_module"
+      ],
+      "source_files": [
+        "pydantic/_internal/_generate_schema.py"
+      ],
+      "band": "PREDICTED_STRONG",
+      "source_lines_added": 30,
+      "test_lines_added": 32,
+      "n_oracle_tests": 1,
+      "n_files": 2,
+      "p2p_count": 4705
+    }
+  ]
+}

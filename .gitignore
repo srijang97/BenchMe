@@ -11,6 +11,11 @@ env/
 .pytest_cache/
 .ruff_cache/
 .cache/
+.worktrees/
+
+# Local SDD reports and packages
+.superpowers/sdd/**/task-*-report.md
+.superpowers/sdd/**/review-*.diff
 
 # OS
 .DS_Store
